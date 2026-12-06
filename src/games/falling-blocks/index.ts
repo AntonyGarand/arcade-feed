@@ -1,7 +1,7 @@
 import './style.css';
 import { L, P } from '../../core/i18n';
 import { btn } from '../../core/pad';
-import type { GameDef } from '../../core/types';
+import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { alpha } from '../../kits/arena/color';
 import { outBack, outCubic } from '../../kits/arena/ease';
@@ -15,6 +15,7 @@ import {
   COLS,
   COMBO_TIERS,
   createLevel,
+  DIG_POINTS,
   dropDistance,
   GARBAGE,
   goalFor,
@@ -22,14 +23,19 @@ import {
   hardDrop,
   LINE_POINTS,
   move,
+  progress,
   rotate,
   ROWS,
+  rubbleLeft,
   shapeCells,
+  shown,
   softDrop,
   step,
+  tint,
   type KindId,
   type Reward,
   type StepEvents,
+  type TwistId,
 } from './rules';
 
 /** What each kind of level is called on the start gate. */
@@ -51,6 +57,26 @@ const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
     L('Speed-up', 'Accélération'),
     L('Starts slow, falls faster with every line.', 'Lent au début, plus rapide à chaque ligne.'),
   ],
+  dig: () => [
+    L('Dig out', 'Excavation'),
+    L('Clear every row of rubble before the clock runs out.', 'Effacez tous les débris avant la fin du temps.'),
+  ],
+  pack: () => [L('Challenge', 'Défi'), L('A hand-made rubble board: clear all of it.', 'Des débris faits à la main : effacez-les tous.')],
+  heavy: () => [L('Heavy blocks', 'Blocs lourds'), L('Five-cell blocks join the mix.', 'Des blocs de cinq cases s’ajoutent au lot.')],
+  fog: () => [L('Fog', 'Brouillard'), L('Only the top of the stack shows.', 'Seul le dessus de la pile est visible.')],
+  siege: () => [
+    L('Siege', 'Siège'),
+    L('Rubble rises on a clock; lines buy time.', 'Les débris montent avec le temps; les lignes en redonnent.'),
+  ],
+};
+
+/** The twist stacked on the kind at Expert and Master, as the gate's blurb. */
+const TWIST_BLURBS: Record<TwistId, () => string> = {
+  fog: () => L('Twist: fog, only the stack’s top shows.', 'En plus : brouillard, seul le dessus paraît.'),
+  fast: () => L('Twist: faster fall, quicker locks.', 'En plus : chute plus rapide, blocage plus vif.'),
+  blind: () => L('Twist: the next block is hidden.', 'En plus : le bloc suivant est caché.'),
+  deep: () => L('Twist: two extra rows of rubble.', 'En plus : deux rangées de débris de plus.'),
+  heavy: () => L('Twist: five-cell blocks join the mix.', 'En plus : des blocs de cinq cases s’ajoutent.'),
 };
 
 const REWARD_NAMES: Record<Reward, () => string> = {
@@ -94,8 +120,8 @@ export const fallingBlocks: GameDef = {
       ),
       L('If a block can’t enter at the top, the run is over.', 'Si un bloc ne peut plus entrer par le haut, la partie est finie.'),
       L(
-        'Some levels have bombs in the rubble (clearing their row blasts the rows beside it), rising rubble, wells or a fall that speeds up.',
-        'Certains niveaux ont des bombes dans les débris (effacer leur rangée fait sauter les voisines), des débris qui montent, des puits ou une chute qui accélère.',
+        'Some levels have bombs in the rubble (clearing their row blasts the rows beside it), rising rubble, wells, fog, five-cell blocks or a fall that speeds up. Dig and challenge levels end when all the rubble is gone, against the clock.',
+        'Certains niveaux ont des bombes dans les débris (effacer leur rangée fait sauter les voisines), des débris qui montent, des puits, du brouillard, des blocs de cinq cases ou une chute qui accélère. Les niveaux d’excavation et les défis se gagnent quand tous les débris sont partis, contre la montre.',
       ),
       L(
         'Drag left or right to move, tap to turn, swipe down to drop.',
@@ -108,17 +134,21 @@ export const fallingBlocks: GameDef = {
     ],
     tips: [
       L(
-        `Clearing several rows at once pays more: ${LINE_POINTS.slice(1).join(', ')}.`,
-        `Effacer plusieurs rangées d’un coup rapporte plus : ${LINE_POINTS.slice(1).join(', ')}.`,
+        `Clearing several rows at once pays more: ${LINE_POINTS.slice(1, 5).join(', ')}.`,
+        `Effacer plusieurs rangées d’un coup rapporte plus : ${LINE_POINTS.slice(1, 5).join(', ')}.`,
       ),
       L('Dropping a block early earns 2 points per row.', 'Lâcher un bloc tôt rapporte 2 points par rangée.'),
+      L(
+        `Digging out early earns ${DIG_POINTS} points per second left.`,
+        `Finir l’excavation tôt rapporte ${DIG_POINTS} points par seconde restante.`,
+      ),
       L(
         `Clear lines with block after block for a combo: ${COMBO_TIERS[0]} lines slow the fall, ${COMBO_TIERS[1]} bring a bomb block, ${COMBO_TIERS[2]} two of them. Bombs blast ${BLAST_POINTS} points a row.`,
         `Effacez des lignes bloc après bloc pour un combo : ${COMBO_TIERS[0]} lignes ralentissent la chute, ${COMBO_TIERS[1]} donnent un bloc bombe, ${COMBO_TIERS[2]} en donnent deux. Chaque rangée soufflée vaut ${BLAST_POINTS} points.`,
       ),
     ],
   }),
-  stars: (d) => [goalFor(d) * 110 + 350, goalFor(d) * 160 + 450],
+  stars: (d) => [goalFor(d) * byLevel(d, [115, 125, 135, 145, 150]) + 400, goalFor(d) * byLevel(d, [165, 185, 200, 215, 225]) + 700],
   par: (d) => goalFor(d) * 7 + 20,
   pad: () => ({
     left: [
@@ -131,7 +161,11 @@ export const fallingBlocks: GameDef = {
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant({
+      id: [s.kind, s.layout?.id, s.twist].filter(Boolean).join(':'),
+      name: s.layout ? s.layout.name() : kindName,
+      blurb: s.twist ? TWIST_BLURBS[s.twist]() : kindBlurb,
+    });
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     let done = false;
@@ -159,7 +193,9 @@ export const fallingBlocks: GameDef = {
     const status = () =>
       ctx.status(
         [
-          P(Math.max(0, s.goal - s.lines), ['line to go', 'lines to go'], ['ligne à faire', 'lignes à faire']),
+          ...(s.dig
+            ? [P(rubbleLeft(s), ['rubble row', 'rubble rows'], ['rangée de débris', 'rangées de débris']), `${Math.ceil(s.clock)} s`]
+            : [P(Math.max(0, s.goal - s.lines), ['line to go', 'lines to go'], ['ligne à faire', 'lignes à faire'])]),
           s.clears > 1 ? L(`combo ${s.combo}`, `combo ${s.combo}`) : '',
         ]
           .filter(Boolean)
@@ -209,7 +245,7 @@ export const fallingBlocks: GameDef = {
           for (const r of clearRows)
             for (let col = 0; col < COLS; col++) {
               const i = r * COLS + col;
-              const k = lockCells.includes(i) ? p.k : snap[i];
+              const k = lockCells.includes(i) ? tint(p.k) : snap[i];
               clearCells.push(k);
               const fill = k === GARBAGE ? c.muted : (c.p[k] ?? c.muted);
               fx.burst(FX + (col + 0.5) * CELL, FY + (r + 0.5) * CELL, fill, 3, 120, 3, 0.55);
@@ -237,6 +273,7 @@ export const fallingBlocks: GameDef = {
             fx.flash(n >= 4 ? c.accent : c.paper, n >= 4 ? 0.3 : 0.14, 0.3);
           }
           linesAt = arena.time;
+          if (ev.bonus) fx.text(FX + (COLS * CELL) / 2, my - 40, `+${ev.bonus}`, c.good, 16, 1.2);
           status();
         } else if (snapClears > 1) status();
         for (const b of ev.booms) {
@@ -262,7 +299,7 @@ export const fallingBlocks: GameDef = {
       if (ev.won || ev.over) {
         done = true;
         won = ev.won;
-        barLines = s.lines;
+        barLines = progress(s);
         endAt = arena.time;
         if (won) {
           for (let i = 0; i < 4; i++) fx.burst(FX + (COLS * CELL) / 2, FY + ROWS * CELL * 0.5, c.p[i], 10, 200, 4, 0.9, 'square', 200);
@@ -326,6 +363,12 @@ export const fallingBlocks: GameDef = {
         const x = FX + (i % COLS) * CELL;
         const y = FY + row * CELL;
         const dead = grey >= 0 && ROWS - row <= grey;
+        // Fog hides what's under the top of each column (the whole stack shows once the run ends).
+        if (!done && !shown(s, i)) {
+          g.fillStyle = alpha(c.muted, 0.12);
+          g.fillRect(x + 1, y + 1, CELL - 2, CELL - 2);
+          continue;
+        }
         arena.block(g, x, y, CELL, CELL, dead ? c.muted : tone(k), 2.5, false);
         if (k === BOMB && !dead) drawBomb(g, x, y, CELL);
         if (k === GARBAGE && !dead) {
@@ -370,8 +413,8 @@ export const fallingBlocks: GameDef = {
         const y0 = FY + Math.max(0, streak.from) * CELL;
         const y1 = FY + streak.to * CELL + CELL;
         const trail = g.createLinearGradient(0, y0, 0, y1);
-        trail.addColorStop(0, alpha(tone(prePiece.k), 0));
-        trail.addColorStop(1, alpha(tone(prePiece.k), 0.55));
+        trail.addColorStop(0, alpha(tone(tint(prePiece.k)), 0));
+        trail.addColorStop(1, alpha(tone(tint(prePiece.k)), 0.55));
         g.fillStyle = trail;
         g.globalAlpha = f;
         for (const col of streak.cols) g.fillRect(FX + col * CELL + 2.5, y0, CELL - 5, y1 - y0);
@@ -417,7 +460,7 @@ export const fallingBlocks: GameDef = {
       } else if (!done) {
         const { k, rot, x, y } = s.piece;
         const ghost = y + dropDistance(s);
-        const t = arena.tone(tone(k));
+        const t = arena.tone(tone(tint(k)));
         g.fillStyle = t.glow;
         g.strokeStyle = t.edge;
         g.lineWidth = arena.lw * 0.5;
@@ -433,7 +476,7 @@ export const fallingBlocks: GameDef = {
           }
         g.setLineDash([]);
         for (const [cx, cy] of shapeCells(k, rot))
-          if (y + cy >= 0) arena.block(g, FX + (x + cx) * CELL, FY + (y + cy) * CELL, CELL, CELL, tone(k), 2.5, true);
+          if (y + cy >= 0) arena.block(g, FX + (x + cx) * CELL, FY + (y + cy) * CELL, CELL, CELL, tone(tint(k)), 2.5, true);
       }
 
       // Side panel: the next block in a tray, then progress towards the goal.
@@ -447,20 +490,25 @@ export const fallingBlocks: GameDef = {
       const nk = s.queue[0];
       const nc = shapeCells(nk, 0);
       const bob = Math.sin(arena.time * 3) * 0.8;
-      if (nk === BOMB_PIECE) drawBomb(g, px + pw / 2 - 10, FY + 24 + bob, 20);
+      if (s.blind) {
+        g.fillStyle = c.muted;
+        g.font = `800 18px ${arena.family}`;
+        g.fillText('?', px + pw / 2, FY + 41);
+        g.font = `700 9px ${arena.family}`;
+      } else if (nk === BOMB_PIECE) drawBomb(g, px + pw / 2 - 10, FY + 24 + bob, 20);
       const minX = Math.min(...nc.map(([x]) => x));
       const spanX = Math.max(...nc.map(([x]) => x)) - minX + 1;
       const minY = Math.min(...nc.map(([, y]) => y));
       const spanY = Math.max(...nc.map(([, y]) => y)) - minY + 1;
-      const sz = 10;
-      for (const [x, y] of nk === BOMB_PIECE ? [] : nc)
+      const sz = Math.max(spanX, spanY) > 4 ? 8 : 10;
+      for (const [x, y] of nk === BOMB_PIECE || s.blind ? [] : nc)
         arena.block(
           g,
           px + pw / 2 - (spanX * sz) / 2 + (x - minX) * sz,
           FY + 34 - (spanY * sz) / 2 + (y - minY) * sz + bob,
           sz,
           sz,
-          tone(nk),
+          tone(tint(nk)),
           2,
           false,
         );
@@ -470,9 +518,13 @@ export const fallingBlocks: GameDef = {
           ? [L(`SLOW ${s.slow}`, `LENT ${s.slow}`), c.p[4]]
           : s.rise
             ? [L(`RISE ${s.rise - (s.pieces % s.rise)}`, `MONTÉE ${s.rise - (s.pieces % s.rise)}`), c.bad]
-            : s.kind === 'speed'
-              ? [`×${(gravityFor(s.d) / s.gravity).toFixed(1)}`, c.accent]
-              : null;
+            : s.siege
+              ? [L(`RISE ${Math.ceil(s.siegeLeft)}s`, `MONTÉE ${Math.ceil(s.siegeLeft)}s`), s.siegeLeft < 2 ? c.bad : c.accent]
+              : s.dig
+                ? [`${Math.ceil(s.clock)}s`, s.clock < 10 ? c.bad : c.accent]
+                : s.kind === 'speed'
+                  ? [`×${(gravityFor(s.d) / s.gravity).toFixed(1)}`, c.accent]
+                  : null;
       if (chip) {
         g.fillStyle = chip[1];
         g.font = `800 9px ${arena.family}`;
@@ -486,7 +538,7 @@ export const fallingBlocks: GameDef = {
       const inner = barH - 6;
       const fill = Math.min(1, barLines / s.goal) * inner;
       g.fillStyle = c.muted;
-      g.fillText(L('LINES', 'LIGNES'), px + pw / 2, barTop - 6);
+      g.fillText(s.dig ? L('RUBBLE', 'DÉBRIS') : L('LINES', 'LIGNES'), px + pw / 2, barTop - 6);
       arena.block(g, PANEL + 15, barTop, 24, barH, c.cellAlt, 8, true, 0);
       if (fill > 1) arena.block(g, PANEL + 18, barTop + barH - 3 - fill, 18, fill, c.accent, 6, false);
       g.strokeStyle = alpha(c.ink, 0.35);
@@ -505,7 +557,7 @@ export const fallingBlocks: GameDef = {
       g.fillStyle = bump > 1.02 ? c.accent : c.fg;
       g.font = `800 13px ${arena.family}`;
       g.textBaseline = 'middle';
-      g.fillText(`${s.lines}/${s.goal}`, 0, 0);
+      g.fillText(`${progress(s)}/${s.goal}`, 0, 0);
       g.restore();
       g.textBaseline = 'alphabetic';
       arena.overlay(g);
@@ -549,10 +601,12 @@ export const fallingBlocks: GameDef = {
       draw,
       frame(dt) {
         arena.update(dt);
-        barLines += (s.lines - barLines) * Math.min(1, dt * 8);
+        barLines += (progress(s) - barLines) * Math.min(1, dt * 8);
         if (!done) {
           remember();
+          const sec = Math.ceil(s.clock);
           apply(step(s, dt));
+          if (s.dig && Math.ceil(s.clock) !== sec) status();
         }
         draw();
       },
