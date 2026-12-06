@@ -58,6 +58,7 @@ Tie-break: if every animation were instant and the player took an hour per move,
 | Reflex       | Maze Chase (`chase`)              | eat every seed in a hedge maze while dodging the hunting owls                    |
 | Reflex       | Claim (`claim`)                   | fence off a share of the field while sparks and crawlers hunt your line          |
 | Reflex       | Beat (`beat`)                     | tap the lanes in time with a synthesised song and finish with enough accuracy    |
+| Reflex       | Trails (`trails`)                 | ride a light cycle that leaves a solid trail and outlast every rival             |
 | Run & fly    | Flutter (`flutter`)               | flap through a number of gates                                                   |
 | Run & fly    | Runner (`runner`)                 | jump and duck your way to the finish line                                        |
 | Run & fly    | Lander (`lander`)                 | touch down softly and upright on a pad with limited fuel                         |
@@ -72,6 +73,7 @@ Tie-break: if every animation were instant and the player took an hour per move,
 | Think        | Echo (`echo`)                     | repeat a growing sequence of pads for a number of rounds                         |
 | Think        | Dig (`dig`)                       | dig tunnels to lead a share of the water into the pipe, avoiding rock and sludge |
 | Think        | Pipeline (`pipeline`)             | lay pipes so the flow passes enough of them before it spills                     |
+| Think        | Bastion (`bastion`)               | build and upgrade towers to hold the keep through every wave of creeps           |
 
 ## Layout
 
