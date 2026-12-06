@@ -1,7 +1,8 @@
 /** Drawing for Flutter's level pieces: gusts, cave walls, coins and birds. */
 import { alpha, mix } from '../../kits/arena/color';
 import type { Arena } from '../../kits/arena/arena';
-import { BIRD_R, caveAt, COIN_R, GROUND, W, type State } from './rules';
+import { caveAt, type State } from './rules';
+import { BIRD_R, COIN_R, GROUND, W } from './course';
 
 /** Gusts: a tinted band with chevrons drifting the way the air pushes. */
 export function drawDrafts(g: CanvasRenderingContext2D, arena: Arena, s: State) {
@@ -126,4 +127,35 @@ export function drawBird(g: CanvasRenderingContext2D, arena: Arena, x: number, y
   g.moveTo(x - 6.5, y - 7.5);
   g.lineTo(x - 0.5, y - 5.5);
   g.stroke();
+}
+
+/** Rushes of tailwind: a faint band with speed streaks racing to the left. */
+export function drawRushes(g: CanvasRenderingContext2D, arena: Arena, s: State) {
+  const c = arena.colors;
+  for (const r of s.rushes) {
+    const x0 = r.x0 - s.dist;
+    const x1 = r.x1 - s.dist;
+    if (x1 < -10 || x0 > W + 10) continue;
+    g.fillStyle = alpha(c.p[1], arena.dark ? 0.08 : 0.07);
+    g.fillRect(x0, 0, x1 - x0, GROUND);
+    g.save();
+    g.beginPath();
+    g.rect(x0, 0, x1 - x0, GROUND);
+    g.clip();
+    g.strokeStyle = alpha(arena.dark ? c.p[1] : mix(c.p[1], c.ink, 0.3), 0.5);
+    g.lineWidth = arena.lw;
+    g.lineCap = 'round';
+    const off = (arena.time * 260) % 60;
+    g.beginPath();
+    for (let y = 24; y < GROUND - 10; y += 36) {
+      const sx = x0 + ((((y * 7) % 60) - off + 60) % 60) - 20;
+      for (let x = sx; x < x1 + 20; x += 60) {
+        g.moveTo(x, y);
+        g.lineTo(x + 18, y);
+      }
+    }
+    g.stroke();
+    g.restore();
+    g.lineCap = 'butt';
+  }
 }
