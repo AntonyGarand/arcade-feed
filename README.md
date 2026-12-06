@@ -59,10 +59,12 @@ Tie-break: if every animation were instant and the player took an hour per move,
 | Reflex       | Claim (`claim`)                   | fence off a share of the field while sparks and crawlers hunt your line          |
 | Reflex       | Beat (`beat`)                     | tap the lanes in time with a synthesised song and finish with enough accuracy    |
 | Reflex       | Trails (`trails`)                 | ride a light cycle that leaves a solid trail and outlast every rival             |
+| Reflex       | Sky Raid (`raid`)                 | weave through bullet-pattern waves and shoot down the boss at the end            |
 | Run & fly    | Flutter (`flutter`)               | flap through a number of gates                                                   |
 | Run & fly    | Runner (`runner`)                 | jump and duck your way to the finish line                                        |
 | Run & fly    | Lander (`lander`)                 | touch down softly and upright on a pad with limited fuel                         |
 | Run & fly    | Crossing (`crossing`)             | hop across roads and rivers to fill the home slots in time                       |
+| Run & fly    | Tilt (`tilt`)                     | tilt the board to roll a marble past pits into the goal hole in time             |
 | Run & fly    | Hop (`hop`)                       | bounce from platform to platform up to the finish flag                           |
 | Stack & drop | Falling Blocks (`falling-blocks`) | clear a number of lines from a rubble start without topping out                  |
 | Stack & drop | Fruit Merge (`merge`)             | drop and merge pieces up to a target size before the jar overflows               |
