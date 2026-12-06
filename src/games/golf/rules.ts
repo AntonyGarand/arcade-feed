@@ -1,6 +1,5 @@
-import type { Rng } from '../../core/rng';
-import { byLevel, type Difficulty } from '../../core/types';
-import { dealKind, type Kind } from '../../core/variety';
+import type { Difficulty } from '../../core/types';
+import type { Kind } from '../../core/variety';
 
 /** Playfield in world units, seen from above: the tee at the bottom, the cup near the top. */
 export const W = 300;
@@ -17,7 +16,7 @@ const DRAG = 0.7;
 const SAND_ROLL = 420;
 const SAND_DRAG = 2.4;
 /** Over the cup slower than this, the ball drops in. */
-const SINK_SPEED = 170;
+export const SINK_SPEED = 170;
 const STOP_SPEED = 4;
 const BOUNCE = 0.75;
 /** Bumpers kick the ball back a little harder than it came. */
@@ -35,22 +34,11 @@ const GRID = 5;
 /** Physics runs in fixed sub-steps, so a putt rolls the same at any frame rate. */
 const TICK = 1 / 120;
 
-export const parFor = (d: Difficulty) => byLevel(d, [2, 2, 3, 3, 4]);
-/** Strokes allowed: par plus a few. */
-export const limitFor = (d: Difficulty) => parFor(d) + 3;
-const bandsFor = (d: Difficulty) => byLevel(d, [1, 2, 2, 2, 3]);
-export const gapFor = (d: Difficulty) => byLevel(d, [110, 95, 85, 75, 66]);
-const angledFor = (d: Difficulty) => byLevel(d, [0, 0.3, 0.45, 0.55, 0.65]);
-const bumpersFor = (d: Difficulty) => byLevel(d, [0, 1, 2, 2, 3]);
-const sandFor = (d: Difficulty) => byLevel(d, [0, 1, 1, 2, 2]);
-const waterFor = (d: Difficulty) => byLevel(d, [0, 0, 1, 1, 2]);
-/** Coins on every hole (the same count whatever the kind, so scores stay comparable). */
-export const coinsFor = (d: Difficulty) => byLevel(d, [2, 2, 3, 3, 3]);
 export const COIN_POINTS = 20;
 const COIN_R = 6;
 /** Speed a boost pad adds to a ball rolling along its arrow. */
 const BOOST_KICK = 170;
-const PAD = 28;
+export const PAD = 28;
 /** Impacts harder than this count as a trick (bumpers kick from a gentler touch). */
 const TRICK_WALL = 60;
 const TRICK_BUMPER = 20;
@@ -60,30 +48,45 @@ export const TRICK_TIERS = [3, 5, 8] as const;
 const BOONS = ['guide', 'magnet', 'free'] as const;
 export type Boon = (typeof BOONS)[number];
 
-/** The kinds of hole a level can deal. */
+/** The kinds of hole a level can deal (`designed`: a hand-built hole from the pack). */
 export const KINDS = [
   { id: 'classic', weight: 2 },
   { id: 'pinball' },
   { id: 'gates', min: 2 },
   { id: 'speedway' },
   { id: 'lakes', min: 3 },
+  { id: 'windmill', min: 2 },
+  { id: 'hills', min: 3 },
+  { id: 'portals', min: 3 },
+  { id: 'island', min: 4 },
+  { id: 'designed', weight: 2 },
 ] as const satisfies readonly Kind[];
 export type KindId = (typeof KINDS)[number]['id'];
 
+/** A second modifier stacked on the kind at Expert and Master. */
+export const TWISTS = ['wind', 'fast', 'tiny', 'fog'] as const;
+export type TwistId = (typeof TWISTS)[number];
+/** From this level up, every hole gets a twist. */
+export const TWIST_FROM: Difficulty = 4;
+/** Steepest a slope (plus wind) may pull, as a share of the rolling resistance: a resting ball never creeps. */
+const SLOPE_CAP = 0.8;
+export const PORTAL_R = 10;
+const ARM_R = 4;
+
 /** Something the ball bounces off: a block, a round bumper or an angled rail (a thick segment). */
-type Wall =
+export type Wall =
   | { kind: 'rect'; x: number; y: number; w: number; h: number }
   | { kind: 'disc'; x: number; y: number; r: number }
   | { kind: 'seg'; x1: number; y1: number; x2: number; y2: number; r: number };
 
-interface Zone {
+export interface Zone {
   x: number;
   y: number;
   w: number;
   h: number;
 }
 
-interface Point {
+export interface Point {
   x: number;
   y: number;
 }
@@ -110,15 +113,53 @@ interface Coin extends Point {
   taken: boolean;
 }
 
+/** A windmill: a bar turning about its hub, `arm` long each side. */
+interface Spinner extends Point {
+  arm: number;
+  /** Radians per second. */
+  speed: number;
+  phase: number;
+}
+
+/** A tilted patch of green: a rolling ball is pulled by (ax, ay) per second². */
+interface Slope extends Zone {
+  ax: number;
+  ay: number;
+}
+
+/** Two linked holes in the green: a ball rolling into one comes out of the other, at the same speed. */
+interface Portal {
+  a: Point;
+  b: Point;
+}
+
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** The hand-built hole (pack id) for a `designed` kind, else ''. */
+  hole: string;
+  /** The modifier stacked on the kind (Expert and Master), or null. */
+  twist: TwistId | null;
   walls: Wall[];
   sand: Zone[];
   water: Zone[];
   gates: Gate[];
   pads: Pad[];
   coins: Coin[];
+  spinners: Spinner[];
+  slopes: Slope[];
+  portals: Portal[];
+  /** Wind: a steady pull on the rolling ball (per second²). */
+  wind: Point;
+  /** Rolling resistance multiplier (fast greens roll further). */
+  friction: number;
+  /** The cup's radius and the fastest a ball may roll over it and still drop. */
+  cupR: number;
+  sink: number;
+  /** The aim guide shows only a short stretch (fog). */
+  fog: boolean;
+  /** The portal pair the ball just came through (-1: none), so it doesn't bounce straight back. */
+  warpLock: number;
   /** Seconds since the hole started (moving gates). */
   t: number;
   /** The pad the ball is on (-1: none), so a pad kicks once per pass. */
@@ -156,10 +197,10 @@ export interface State {
   done: boolean;
 }
 
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const inZone = (z: Zone, x: number, y: number) => x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h;
 /** Distance from a point to a zone (0 inside). */
-const zoneDist = (z: Zone, x: number, y: number) => Math.hypot(x - clamp(x, z.x, z.x + z.w), y - clamp(y, z.y, z.y + z.h));
+export const zoneDist = (z: Zone, x: number, y: number) => Math.hypot(x - clamp(x, z.x, z.x + z.w), y - clamp(y, z.y, z.y + z.h));
 
 /** The nearest point of a wall's core to (x, y), and how far the wall reaches beyond it. */
 function nearest(w: Wall, x: number, y: number): { px: number; py: number; rad: number } {
@@ -178,7 +219,7 @@ function nearest(w: Wall, x: number, y: number): { px: number; py: number; rad: 
 }
 
 /** Gap between a point and a wall's surface (negative inside). */
-function clearance(w: Wall, x: number, y: number): number {
+export function clearance(w: Wall, x: number, y: number): number {
   const { px, py, rad } = nearest(w, x, y);
   const d = Math.hypot(x - px, y - py);
   if (w.kind === 'rect' && d === 0) return -Math.min(x - w.x, w.x + w.w - x, y - w.y, w.y + w.h - y);
@@ -186,7 +227,7 @@ function clearance(w: Wall, x: number, y: number): number {
 }
 
 /** Can a resting ball sit here: clear of every wall and out of the water? */
-const open = (s: Pick<State, 'walls' | 'water'>, x: number, y: number, margin = 0.5) =>
+export const open = (s: Pick<State, 'walls' | 'water'>, x: number, y: number, margin = 0.5) =>
   s.walls.every((w) => clearance(w, x, y) > BALL_R + margin) && !s.water.some((z) => inZone(z, x, y));
 
 const COLS = Math.ceil(W / GRID);
@@ -196,10 +237,24 @@ const ROWS = Math.ceil(H / GRID);
  * Walking distance (world units, around walls and water) from every grid cell to the cup; Infinity
  * where the cup can't be reached. Generation uses it to guarantee a playable hole.
  */
-export function distanceField(s: Pick<State, 'walls' | 'water' | 'cup'>): Float64Array {
+export function distanceField(s: Pick<State, 'walls' | 'water' | 'cup' | 'portals'>): Float64Array {
   const dist = new Float64Array(COLS * ROWS).fill(Infinity);
   const free = new Uint8Array(COLS * ROWS);
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) free[r * COLS + c] = open(s, (c + 0.5) * GRID, (r + 0.5) * GRID) ? 1 : 0;
+  // A portal links the cells around one end to the other end's centre (both ways).
+  const link = new Map<number, number[]>();
+  const around = (p: Point) => {
+    const out: number[] = [];
+    for (let dy = -PORTAL_R; dy <= PORTAL_R; dy += GRID / 2)
+      for (let dx = -PORTAL_R; dx <= PORTAL_R; dx += GRID / 2) if (Math.hypot(dx, dy) < PORTAL_R - 2) out.push(cellOf(p.x + dx, p.y + dy));
+    return out;
+  };
+  for (const p of s.portals)
+    for (const [from, to] of [
+      [p.a, p.b],
+      [p.b, p.a],
+    ])
+      for (const k of around(from)) link.set(k, [...(link.get(k) ?? []), cellOf(to.x, to.y)]);
   const start = cellOf(s.cup.x, s.cup.y);
   dist[start] = 0;
   const queue = [start];
@@ -207,6 +262,11 @@ export function distanceField(s: Pick<State, 'walls' | 'water' | 'cup'>): Float6
     const k = queue[i];
     const c = k % COLS;
     const r = (k - c) / COLS;
+    for (const n of link.get(k) ?? [])
+      if (free[n] && dist[n] === Infinity) {
+        dist[n] = dist[k] + GRID;
+        queue.push(n);
+      }
     for (const [dc, dr] of [
       [1, 0],
       [-1, 0],
@@ -240,196 +300,36 @@ export function gateRect(g: Gate, t: number): Wall & { kind: 'rect' } {
   return { kind: 'rect', x: g.lo + (g.hi - g.lo - g.w) * k, y: g.y - GATE_H / 2, w: g.w, h: GATE_H };
 }
 
-/** Is (x, y) within `m` of the strip a gate sweeps? */
-const nearGate = (s: Pick<State, 'gates'>, x: number, y: number, m: number) =>
-  s.gates.some((g) => x > g.lo - m && x < g.hi + m && Math.abs(y - g.y) < GATE_H / 2 + m);
-
-/** Lay out a hole: walls across the course with gaps, then bumpers, sand and water from the seed. */
-function layout(d: Difficulty, rng: Rng, kind: KindId, hazards: boolean): State {
-  const tee = { x: rng.int(60, W - 60), y: H - 40 };
-  const cup = { x: rng.int(50, W - 50), y: rng.int(48, 72) };
-  const walls: Wall[] = [
-    { kind: 'rect', x: 0, y: 0, w: W, h: WALL },
-    { kind: 'rect', x: 0, y: H - WALL, w: W, h: WALL },
-    { kind: 'rect', x: 0, y: 0, w: WALL, h: H },
-    { kind: 'rect', x: W - WALL, y: 0, w: WALL, h: H },
-  ];
-  // Bands across the course, each with one gap; from level 3 the gaps zigzag.
-  const k = kind === 'lakes' || (kind === 'pinball' && d >= 5) ? Math.max(1, bandsFor(d) - 1) : bandsFor(d);
-  const gap = kind === 'gates' ? gapFor(d) + 12 : gapFor(d);
-  const gates: Gate[] = [];
-  // Moving gates: one sliding in every gap.
-  const gated = kind === 'gates';
-  let prev = -1;
-  for (let i = 0; i < k; i++) {
-    const y = Math.round(110 + (205 * (i + 0.5)) / k + rng.int(-10, 10));
-    const lo = WALL + gap / 2;
-    const hi = W - WALL - gap / 2;
-    let gx = lo + rng.next() * (hi - lo);
-    if (d >= 3 && prev >= 0) gx = prev < W / 2 ? W / 2 + 15 + rng.next() * (hi - W / 2 - 15) : lo + rng.next() * (W / 2 - 15 - lo);
-    prev = gx;
-    if (gated)
-      gates.push({
-        y,
-        lo: gx - gap / 2,
-        hi: gx + gap / 2,
-        w: Math.round(gap * 0.35),
-        speed: 0.8 + rng.next() * 0.6,
-        phase: rng.next() * 6.28,
-      });
-    for (const [a, b] of [
-      [WALL, gx - gap / 2],
-      [gx + gap / 2, W - WALL],
-    ]) {
-      if (b - a < 8) continue;
-      if (!gated && rng.chance(angledFor(d))) {
-        const tilt = rng.int(10, 22) * (rng.chance(0.5) ? 1 : -1);
-        walls.push({ kind: 'seg', x1: a, y1: y + tilt, x2: b, y2: y - tilt, r: 4 });
-      } else walls.push({ kind: 'rect', x: a, y: y - 4, w: b - a, h: 8 });
-    }
-  }
-  // From level 4 a short rail guards the cup's front.
-  if (d >= 4) walls.push({ kind: 'rect', x: cup.x - 24 + rng.int(-14, 14), y: cup.y + 22, w: 48, h: 6 });
-
-  const s: State = {
-    d,
-    kind,
-    walls,
-    sand: [],
-    water: [],
-    gates,
-    pads: [],
-    coins: [],
-    t: 0,
-    onPad: -1,
-    tricks: 0,
-    tier: 0,
-    guide: false,
-    magnet: false,
-    free: 0,
-    tee,
-    cup,
-    bx: tee.x,
-    by: tee.y,
-    vx: 0,
-    vy: 0,
-    rest: { ...tee },
-    rolling: false,
-    acc: 0,
-    aim: 0,
-    power: 0.5,
-    turn: 0,
-    pump: 0,
-    turnT: 0,
-    strokes: 0,
-    par: parFor(d),
-    limit: limitFor(d),
-    score: 0,
-    done: false,
-  };
-  // Boost pads (floor markings, so they never block the way): a speedway is full of them.
-  const pads = kind === 'speedway' ? byLevel(d, [2, 3, 3, 4, 4]) : kind === 'classic' && d >= 3 ? 1 : 0;
-  for (let n = pads, tries = 0; n > 0 && tries < 60; tries++) {
-    const x = rng.int(WALL + 4, W - WALL - 4 - PAD);
-    const y = rng.int(90, H - 80 - PAD);
-    const cx = x + PAD / 2;
-    const cy = y + PAD / 2;
-    // Mostly up the course (towards the cup), sometimes across.
-    const dir = rng.chance(0.65) ? -Math.PI / 2 + (rng.next() - 0.5) * 1.2 : rng.chance(0.5) ? 0 : Math.PI;
-    if (
-      Math.hypot(cx - tee.x, cy - tee.y) < 40 ||
-      Math.hypot(cx - cup.x, cy - cup.y) < 50 ||
-      nearGate(s, cx, cy, PAD) ||
-      walls.some((w) => clearance(w, cx, cy) < PAD * 0.75) ||
-      // Room to run along the arrow, so a pad never pins the ball against a wall.
-      walls.some((w) => clearance(w, cx + Math.cos(dir) * 40, cy + Math.sin(dir) * 40) < BALL_R + 2) ||
-      s.pads.some((p) => Math.hypot(p.x - x, p.y - y) < PAD * 1.6)
-    )
-      continue;
-    s.pads.push({ x, y, w: PAD, h: PAD, dir });
-    n--;
-  }
-  if (!hazards) return s;
-  const near = (x: number, y: number, r: number) => Math.hypot(x - tee.x, y - tee.y) < r + 34 || Math.hypot(x - cup.x, y - cup.y) < r + 30;
-  const bumpers = kind === 'pinball' ? bumpersFor(d) + (d >= 3 ? 2 : 3) : kind === 'gates' ? Math.max(0, bumpersFor(d) - 1) : bumpersFor(d);
-  for (let n = bumpers, tries = 0; n > 0 && tries < 80; tries++) {
-    const b: Wall = { kind: 'disc', x: rng.int(30, W - 30), y: rng.int(90, H - 80), r: rng.int(9, 13) };
-    if (
-      near(b.x, b.y, b.r) ||
-      nearGate(s, b.x, b.y, b.r + 10) ||
-      s.pads.some((p) => zoneDist(p, b.x, b.y) < b.r + 6) ||
-      walls.some((w) => clearance(w, b.x, b.y) < b.r + 14)
-    )
-      continue;
-    walls.push(b);
-    n--;
-  }
-  const zone = (wMin: number, wMax: number, hMin: number, hMax: number): Zone => {
-    const w = rng.int(wMin, wMax);
-    const h = rng.int(hMin, hMax);
-    return { x: rng.int(WALL, W - WALL - w), y: rng.int(80, H - 70 - h), w, h };
-  };
-  const onPad = (z: Zone) => s.pads.some((p) => zoneDist(z, p.x + p.w / 2, p.y + p.h / 2) < PAD);
-  for (let n = kind === 'pinball' ? Math.max(0, sandFor(d) - 1) : sandFor(d), tries = 0; n > 0 && tries < 40; tries++) {
-    const z = zone(50, 90, 24, 38);
-    if (zoneDist(z, tee.x, tee.y) < 24 || zoneDist(z, cup.x, cup.y) < 18 || onPad(z)) continue;
-    s.sand.push(z);
-    n--;
-  }
-  const ponds = kind === 'lakes' ? 3 : kind === 'gates' ? Math.max(0, waterFor(d) - 1) : waterFor(d);
-  for (let n = ponds, tries = 0; n > 0 && tries < 60; tries++) {
-    const z = zone(40, 80, 20, 30);
-    if (
-      zoneDist(z, tee.x, tee.y) < 34 ||
-      zoneDist(z, cup.x, cup.y) < 30 ||
-      onPad(z) ||
-      s.gates.some((g) => zoneDist(z, (g.lo + g.hi) / 2, g.y) < (g.hi - g.lo) / 2 + 12) ||
-      s.sand.some((o) => zoneDist(o, z.x + z.w / 2, z.y + z.h / 2) < 30)
-    )
-      continue;
-    s.water.push(z);
-    n--;
-  }
-  return s;
+/** Where a windmill's bar sits at time `t`, as a rail. */
+export function spinnerSeg(p: Spinner, t: number): Wall & { kind: 'seg' } {
+  const a = p.phase + p.speed * t;
+  const dx = Math.cos(a) * p.arm;
+  const dy = Math.sin(a) * p.arm;
+  return { kind: 'seg', x1: p.x - dx, y1: p.y - dy, x2: p.x + dx, y2: p.y + dy, r: ARM_R };
 }
 
-/** Deal a hole that can be played out: the cup must be reachable from the tee around walls and water. */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
-  const kind = kindId ?? dealKind(rng, d, KINDS).id;
-  for (let attempt = 0; ; attempt++) {
-    // After many tries, fall back to the walls alone (their gaps are always wide enough; gates fill half at most).
-    const s = layout(d, rng, kind, attempt < 25);
-    const field = distanceField(s);
-    if (fieldAt(field, s.tee.x, s.tee.y) < Infinity) {
-      placeCoins(s, rng, field);
-      aimAtCup(s);
-      return s;
-    }
-  }
-}
+/** Is (x, y) within `m` of the strip a gate sweeps, or of a windmill's circle? */
+export const nearGate = (s: Pick<State, 'gates' | 'spinners'>, x: number, y: number, m: number) =>
+  s.gates.some((g) => x > g.lo - m && x < g.hi + m && Math.abs(y - g.y) < GATE_H / 2 + m) ||
+  s.spinners.some((p) => Math.hypot(x - p.x, y - p.y) < p.arm + ARM_R + m);
 
-/** Scatter the coins on open, reachable grass, away from the tee, the cup and each other. */
-function placeCoins(s: State, rng: Rng, field: Float64Array) {
-  const n = coinsFor(s.d);
-  for (let tries = 0; s.coins.length < n && tries < 400; tries++) {
-    const x = rng.int(WALL + 14, W - WALL - 14);
-    const y = rng.int(80, H - 70);
-    const loose = tries > 300;
-    if (
-      !open(s, x, y, 3) ||
-      nearGate(s, x, y, BALL_R + 4) ||
-      Math.hypot(x - s.tee.x, y - s.tee.y) < 36 ||
-      Math.hypot(x - s.cup.x, y - s.cup.y) < 28 ||
-      !(fieldAt(field, x, y) < Infinity) ||
-      (!loose && s.coins.some((c) => Math.hypot(c.x - x, c.y - y) < 50))
-    )
-      continue;
-    s.coins.push({ x, y, taken: false });
-  }
+/** The pull of the slope under (x, y) plus the wind, capped so a resting ball never creeps. */
+function pullAt(s: State, x: number, y: number): Point {
+  let ax = s.wind.x;
+  let ay = s.wind.y;
+  for (const z of s.slopes)
+    if (inZone(z, x, y)) {
+      ax += z.ax;
+      ay += z.ay;
+      break;
+    }
+  const m = Math.hypot(ax, ay);
+  const cap = ROLL * s.friction * SLOPE_CAP;
+  return m > cap ? { x: (ax * cap) / m, y: (ay * cap) / m } : { x: ax, y: ay };
 }
 
 /** Point the aim straight at the cup (at the start and after every putt). */
-function aimAtCup(s: State) {
+export function aimAtCup(s: State) {
   s.aim = Math.atan2(s.cup.y - s.by, s.cup.x - s.bx);
 }
 
@@ -467,6 +367,8 @@ export interface StepEvents {
   /** Coins picked up and boost pads ridden this step. */
   coins: Point[];
   boosts: Point[];
+  /** Portal ends the ball went in and came out of this step (pairs: in, out). */
+  warps: Point[];
   /** A trick milestone reached this step (1-based) and the boon it unlocked; 0 / null for none. */
   tier: number;
   unlocked: Boon | null;
@@ -538,6 +440,7 @@ export function step(s: State, dt: number): StepEvents {
     tricks: 0,
     coins: [],
     boosts: [],
+    warps: [],
     tier: 0,
     unlocked: null,
     cleared: false,
@@ -554,6 +457,12 @@ export function step(s: State, dt: number): StepEvents {
       if (clearance(gateRect(g, s.t), s.bx, s.by) >= BALL_R) continue;
       s.by = s.by < g.y ? g.y - GATE_H / 2 - BALL_R - 0.5 : g.y + GATE_H / 2 + BALL_R + 0.5;
     }
+    // So does a windmill's arm sweeping into it (out above or below its circle).
+    for (const p of s.spinners) {
+      if (clearance(spinnerSeg(p, s.t), s.bx, s.by) >= BALL_R) continue;
+      const reach = p.arm + ARM_R + BALL_R + 1;
+      s.by = s.by < p.y ? p.y - reach : p.y + reach;
+    }
     return ev;
   }
   const h = TICK;
@@ -562,15 +471,21 @@ export function step(s: State, dt: number): StepEvents {
     s.t += h;
     const sp = Math.hypot(s.vx, s.vy);
     const sand = s.sand.some((z) => inZone(z, s.bx, s.by));
-    const slow = (sand ? SAND_ROLL + SAND_DRAG * sp : ROLL + DRAG * sp) * h;
+    const slow = (sand ? SAND_ROLL + SAND_DRAG * sp : (ROLL + DRAG * sp) * s.friction) * h;
     const k = sp > 0 ? Math.max(0, sp - slow) / sp : 0;
     s.vx *= k;
     s.vy *= k;
+    // Slopes and wind bend a rolling ball.
+    if (s.slopes.length || s.wind.x || s.wind.y) {
+      const a = pullAt(s, s.bx, s.by);
+      s.vx += a.x * h;
+      s.vy += a.y * h;
+    }
     // The cup's lip draws a slow ball in (from further away with the magnet).
     const cx = s.cup.x - s.bx;
     const cy = s.cup.y - s.by;
     const cd = Math.hypot(cx, cy);
-    if (cd < (CUP_R + BALL_R) * pull && cd > 0.01) {
+    if (cd < (s.cupR + BALL_R) * pull && cd > 0.01) {
       s.vx += (cx / cd) * 500 * pull * h;
       s.vy += (cy / cd) * 500 * pull * h;
     }
@@ -585,6 +500,27 @@ export function step(s: State, dt: number): StepEvents {
       const hit = collide(s, gateRect(g, s.t));
       ev.bump = Math.max(ev.bump, hit);
       if (hit > TRICK_WALL) trick(s, ev);
+    }
+    for (const p of s.spinners) {
+      const hit = collide(s, spinnerSeg(p, s.t));
+      ev.bump = Math.max(ev.bump, hit);
+      if (hit > TRICK_WALL) trick(s, ev);
+    }
+    // Portals: in at one end, out of the other at the same speed (a trick); not back until clear of both.
+    if (s.portals.length) {
+      const lock = s.portals[s.warpLock];
+      if (lock && [lock.a, lock.b].every((p) => Math.hypot(p.x - s.bx, p.y - s.by) > PORTAL_R + BALL_R)) s.warpLock = -1;
+      for (let i = 0; i < s.portals.length && s.warpLock < 0; i++) {
+        const { a, b } = s.portals[i];
+        const into = Math.hypot(a.x - s.bx, a.y - s.by) < PORTAL_R - 2 ? a : Math.hypot(b.x - s.bx, b.y - s.by) < PORTAL_R - 2 ? b : null;
+        if (!into) continue;
+        const out = into === a ? b : a;
+        ev.warps.push({ x: into.x, y: into.y }, { x: out.x, y: out.y });
+        s.bx = out.x;
+        s.by = out.y;
+        s.warpLock = i;
+        trick(s, ev);
+      }
     }
     // Boost pads kick a ball rolling along their arrow, once per pass.
     const pad = s.pads.findIndex((p) => inZone(p, s.bx, s.by));
@@ -611,7 +547,7 @@ export function step(s: State, dt: number): StepEvents {
       s.vx *= MAX_SPEED / v;
       s.vy *= MAX_SPEED / v;
     }
-    if (Math.hypot(s.cup.x - s.bx, s.cup.y - s.by) < CUP_R - 1 + (s.magnet ? 3 : 0) && v < SINK_SPEED * (s.magnet ? 1.4 : 1)) {
+    if (Math.hypot(s.cup.x - s.bx, s.cup.y - s.by) < s.cupR - 1 + (s.magnet ? 3 : 0) && v < s.sink * (s.magnet ? 1.4 : 1)) {
       s.bx = s.cup.x;
       s.by = s.cup.y;
       s.rolling = false;
