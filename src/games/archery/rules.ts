@@ -1,6 +1,7 @@
 import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
 import { dealKind, type Kind } from '../../core/variety';
+import { PACK, type PackRange } from './pack';
 
 /** Playfield in world units: side view, the archer on the left, targets to the right. */
 export const W = 300;
@@ -10,6 +11,8 @@ export const GROUND = 356;
 export const BOW = { x: 40, y: 292 };
 export const ARROW_LEN = 26;
 const GRAVITY = 260;
+/** Gravity with the "heavy arrows" twist. */
+const HEAVY = 310;
 const MIN_SPEED = 170;
 const MAX_SPEED = 410;
 /** Aim limits (radians above the horizon). */
@@ -25,38 +28,55 @@ export const RINGS = [10, 8, 6, 4, 2] as const;
 /** Wind shown to the player in steps of this many units/s². */
 export const WIND_STEP = 10;
 
-export const arrowsFor = (d: Difficulty) => byLevel(d, [5, 6, 6, 7, 7]);
+export const arrowsFor = (d: Difficulty) => byLevel(d, [5, 6, 6, 6, 6]);
 /** Points needed to clear: an average per arrow. */
-export const goalFor = (d: Difficulty) => Math.round(arrowsFor(d) * byLevel(d, [5, 5, 5.5, 5, 5]));
-const targetCount = (d: Difficulty) => byLevel(d, [1, 2, 2, 3, 3]);
-const radiusFor = (d: Difficulty) => byLevel(d, [30, 26, 22, 18, 16]);
+export const goalFor = (d: Difficulty) => Math.round(arrowsFor(d) * byLevel(d, [5, 5.5, 6, 6.35, 6.7]));
+const targetCount = (d: Difficulty) => byLevel(d, [1, 2, 3, 3, 4]);
+const radiusFor = (d: Difficulty) => byLevel(d, [30, 25, 19, 16, 14]);
 /** Nearest a target stands (they spread from here to the far end). */
-const nearFor = (d: Difficulty) => byLevel(d, [140, 150, 160, 170, 180]);
-const FAR = 280;
+const nearFor = (d: Difficulty) => byLevel(d, [140, 150, 165, 175, 185]);
+const FAR = 285;
+/** The smallest face any twist or hand-made range can shrink a target to. */
+const MIN_R = 11;
 /** Wind range (units/s², either way). */
 const windFor = (d: Difficulty) =>
   byLevel(d, [
     [0, 30],
-    [20, 70],
-    [35, 100],
+    [25, 80],
     [50, 130],
-    [60, 160],
+    [70, 165],
+    [80, 180],
   ] as const);
 /** How far up and down moving targets bob (0 = still), and how many of them move. */
-const bobFor = (d: Difficulty) => byLevel(d, [0, 0, 24, 32, 42]);
-const movingCount = (d: Difficulty) => byLevel(d, [0, 0, 1, 2, 3]);
+const bobFor = (d: Difficulty) => byLevel(d, [0, 18, 32, 42, 52]);
+const movingCount = (d: Difficulty) => byLevel(d, [0, 1, 1, 2, 3]);
+/** How far rail targets slide either way. */
+const slideFor = (d: Difficulty) => byLevel(d, [20, 24, 30, 36, 42]);
+/** Seconds to loose each arrow when there's a shot clock. */
+export const clockFor = (d: Difficulty) => byLevel(d, [6, 5.5, 5, 4, 3.5]);
 /** Seconds of flight the aim guide shows (gravity only, no wind). */
-export const previewFor = (d: Difficulty) => byLevel(d, [0.42, 0.34, 0.27, 0.21, 0.16]);
+export const previewFor = (d: Difficulty) => byLevel(d, [0.42, 0.32, 0.22, 0.16, 0.12]);
 
-/** The kinds of range a level can deal. */
+/** The kinds of range a level can deal (`pack` deals a hand-made range from `pack.ts`). */
 export const KINDS = [
   { id: 'range', weight: 2 },
+  { id: 'pack', weight: 2 },
   { id: 'balloons' },
   { id: 'wall', min: 2 },
   { id: 'gusty', min: 2 },
+  { id: 'sliding', min: 2 },
   { id: 'carnival', min: 3 },
+  { id: 'canopy', min: 3 },
+  { id: 'quickdraw', min: 3 },
+  { id: 'pendulum', min: 4 },
 ] as const satisfies readonly Kind[];
 export type KindId = (typeof KINDS)[number]['id'];
+
+/** A second modifier stacked on the kind at Expert and Master. */
+export const TWISTS = ['gusts', 'clock', 'small', 'bobbing', 'heavy'] as const;
+export type TwistId = (typeof TWISTS)[number];
+/** The level that starts adding a twist. */
+const TWIST_FROM = 4;
 
 /** Good shots in a row (a ring worth at least this) build the streak. */
 export const STREAK_MIN = 6;
@@ -92,6 +112,13 @@ interface Wall {
   top: number;
 }
 
+/** An overhang (branches, a roof): arrows flying above `y` between `x0` and `x1` are lost. */
+interface Roof {
+  x0: number;
+  x1: number;
+  y: number;
+}
+
 /** Gusts: the wind swells and drops around its base on a slow wave. */
 interface Gust {
   amp: number;
@@ -100,21 +127,27 @@ interface Gust {
 }
 
 interface Target {
+  /** Rest position of the face's centre. */
   x: number;
-  /** Centre height at rest; it bobs `amp` units at `freq` rad/s from `phase`. */
   y: number;
   r: number;
+  /** Bob: `amp` units up and down at `freq` rad/s from `phase`. */
   amp: number;
   freq: number;
   phase: number;
+  /** Rail: slides `sx` units left and right (at `freq`, out of step with the bob). */
+  sx: number;
+  /** Pendulum: hangs on a rope this long (0: none), swinging up to `swing` radians. */
+  rope: number;
+  swing: number;
 }
 
 /** An arrow at rest: stuck in a target (moves with it) or in the ground. */
 interface Stuck {
-  /** Target index, or -1 for the ground (or the palisade). */
+  /** Target index, or -1 for the ground (or the palisade, the roof). */
   t: number;
+  /** Ground position, or offset from the target's centre. */
   x: number;
-  /** Height (ground) or offset from the target's centre. */
   y: number;
   a: number;
 }
@@ -122,10 +155,18 @@ interface Stuck {
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** The hand-made range (kind `pack`), or null. */
+  layout: string | null;
+  twist: TwistId | null;
   targets: Target[];
   balloons: Balloon[];
   wall: Wall | null;
+  roof: Roof | null;
   gust: Gust | null;
+  grav: number;
+  /** Seconds to loose each arrow (0: no shot clock), and what's left for this one. */
+  clock: number;
+  left: number;
   /** Wind per arrow (units/s², positive = towards the targets), with a spare one for a bonus arrow. */
   winds: number[];
   arrows: number;
@@ -147,7 +188,7 @@ export interface State {
   ay: number;
   vx: number;
   vy: number;
-  /** Clock (targets bob with it) and the result display timer. */
+  /** Clock (targets move with it) and the result display timer. */
   time: number;
   wait: number;
   stuck: Stuck[];
@@ -158,58 +199,190 @@ export interface State {
   extra: number;
 }
 
-/** Deal a range: targets at seeded distances and heights, the wind for every arrow, and the kind's twist. */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
-  const kind = kindId ?? dealKind(rng, d, KINDS).id;
+const still = (x: number, y: number, r: number): Target => ({ x, y, r, amp: 0, freq: 0, phase: 0, sx: 0, rope: 0, swing: 0 });
+
+/** Start a target moving: a seeded speed and phase. */
+function setMotion(t: Target, d: Difficulty, rng: Rng) {
+  t.freq = 1.2 + rng.next() * 0.9 + Math.max(0, d - 3) * 0.15;
+  t.phase = rng.next() * Math.PI * 2;
+}
+
+/** A pendulum's speed follows its rope (a long rope swings slowly), a little faster at the top levels. */
+const ropeFreq = (rope: number, d: Difficulty) => Math.sqrt(GRAVITY / rope) * (0.85 + d * 0.05);
+
+/** A hand-made range from the pack, scaled to the level. */
+function packRange(d: Difficulty, rng: Rng, p: PackRange) {
+  const r = radiusFor(d);
+  const targets = p.targets.map((pt) => {
+    const t = still(pt.x, pt.y, Math.max(MIN_R, Math.round(r * (pt.size ?? 1))));
+    if (pt.bob || pt.slide || pt.rope) setMotion(t, d, rng);
+    // A designed bob or slide grows a little with the level.
+    const grow = 0.85 + d * 0.08;
+    if (pt.bob) t.amp = Math.round(pt.bob * grow);
+    if (pt.slide) t.sx = Math.round(pt.slide * grow);
+    if (pt.rope) {
+      t.rope = pt.rope;
+      t.swing = 0.18 + d * 0.035;
+      t.freq = ropeFreq(pt.rope, d);
+    }
+    return t;
+  });
+  const wall: Wall | null = p.wall ? { x: p.wall.x, w: 9, top: p.wall.top } : null;
+  const roof: Roof | null = p.roof ? { ...p.roof } : null;
+  const balloons = (p.balloons ?? []).map((x, i) => balloon(x, rng, i));
+  return { targets, wall, roof, balloons, gusty: !!p.gusts };
+}
+
+/** A balloon at column `x`; the `i`-th of a designed column starts higher, so they climb as a ladder. */
+function balloon(x: number, rng: Rng, i = -1): Balloon {
+  return {
+    x: Math.round(x),
+    y0: i < 0 ? rng.int(SKY_TOP + 20, GROUND - 20) : GROUND - 20 - ((i * 65 + rng.int(0, 20)) % (GROUND - 40 - SKY_TOP)),
+    rise: rng.int(14, 26),
+    c: rng.pick([0, 2, 4, 5, 6]),
+    popped: false,
+  };
+}
+
+/**
+ * A procedural range. Lessons from the hand-made ones: alternate near and far targets so every arrow
+ * needs a new aim, keep consecutive targets at clearly different heights, and keep one obstacle idea.
+ */
+function procRange(d: Difficulty, rng: Rng, kind: KindId) {
   const n = targetCount(d);
   const r = radiusFor(d);
-  const targets: Target[] = [];
-  // A palisade stands between the archer and the targets: lob over it.
+  // A palisade stands between the archer and the targets: lob over it (taller at the top levels).
   const wall: Wall | null =
-    kind === 'wall' ? { x: rng.int(92, 112), w: 9, top: GROUND - rng.int(byLevel(d, [70, 70, 80, 85, 90]), 105) } : null;
-  // Spread targets over distance bands, near to far, at seeded heights (clear of the palisade).
+    kind === 'wall'
+      ? {
+          x: rng.int(92, 112),
+          w: 9,
+          top: GROUND - rng.int(byLevel(d, [70, 75, 85, 95, 100]), byLevel(d, [100, 105, 110, 118, 124])),
+        }
+      : null;
+  // Low branches over the range: shoot flat under them (lower at the top levels).
+  const roof: Roof | null =
+    kind === 'canopy'
+      ? { x0: rng.int(105, 135), x1: W, y: rng.int(byLevel(d, [165, 170, 175, 185, 195]), byLevel(d, [190, 195, 200, 208, 215])) }
+      : null;
   const near = nearFor(d);
+  const yLo = roof ? roof.y + r + 24 : 110;
   const yHi = wall ? Math.min(GROUND - r - 30, wall.top) : GROUND - r - 30;
-  for (let i = 0; i < n; i++) {
+  // Distance bands, near to far, shot in a near/far zigzag.
+  const xs = Array.from({ length: n }, (_, i) => {
     const lo = near + (i * (FAR - near)) / n;
     const hi = near + ((i + 1) * (FAR - near)) / n;
-    targets.push({ x: Math.round(lo + rng.next() * (hi - lo)), y: rng.int(110, yHi), r, amp: 0, freq: 0, phase: 0 });
+    return Math.round(lo + rng.next() * (hi - lo));
+  });
+  const order: number[] = [];
+  for (let i = 0, j = n - 1; i <= j; i++, j--) {
+    order.push(i);
+    if (j !== i) order.push(j);
   }
-  rng.shuffle(targets);
-  // A carnival range: every target bobs, from Easy up.
-  const carnival = kind === 'carnival';
-  const bob = carnival ? Math.max(30, bobFor(d)) : bobFor(d);
-  for (const t of targets.slice(0, carnival ? n : movingCount(d))) {
-    t.amp = bob;
-    t.y = Math.max(70 + bob, Math.min(GROUND - r - 20 - bob, t.y));
-    t.freq = 1.2 + rng.next() * 0.9;
-    t.phase = rng.next() * Math.PI * 2;
+  if (rng.chance(0.5)) order.reverse();
+  const gap = Math.min(50, (yHi - yLo) / 2);
+  const targets: Target[] = [];
+  let prev = -999;
+  for (const i of order) {
+    let y = rng.int(yLo, yHi);
+    for (let k = 0; k < 8 && Math.abs(y - prev) < gap; k++) y = rng.int(yLo, yHi);
+    prev = y;
+    targets.push(still(xs[i], y, r));
   }
+  if (kind !== 'sliding' && kind !== 'pendulum') {
+    // Bobbing targets: every one on a carnival range, a few from Medium up elsewhere.
+    const carnival = kind === 'carnival';
+    let bob = carnival ? Math.max(30, bobFor(d)) : bobFor(d);
+    if (roof) bob = Math.min(bob, Math.floor((GROUND - r - 20 - yLo) / 2));
+    const moving = rng.shuffle([...targets]).slice(0, carnival ? n : movingCount(d));
+    for (const t of moving) {
+      if (!bob) break;
+      t.amp = bob;
+      // A bobbing target never dips behind the palisade or up into the branches.
+      t.y = Math.max((roof ? yLo : 70) + bob, Math.min((wall ? wall.top : GROUND - r - 20) - bob, t.y));
+      setMotion(t, d, rng);
+    }
+  }
+  if (kind === 'sliding') {
+    const sx = slideFor(d);
+    const xLo = Math.max(130, near - 40) + sx;
+    for (const t of targets) {
+      t.sx = sx;
+      t.x = Math.max(xLo, Math.min(292 - sx, t.x));
+      setMotion(t, d, rng);
+      t.freq *= 0.7;
+    }
+  }
+  if (kind === 'pendulum') {
+    for (const t of targets) {
+      t.rope = rng.int(90, 150);
+      t.y = Math.max(t.rope + 45, Math.min(GROUND - r - 30, t.y));
+      t.swing = 0.2 + d * 0.03;
+      t.x = Math.max(near, Math.min(292 - Math.round(t.rope * Math.sin(t.swing)), t.x));
+      setMotion(t, d, rng);
+      t.freq = ropeFreq(t.rope, d);
+    }
+  }
+  // Balloons drift up through the range: a whole bunch, or a stray one on a classic range from Hard up.
+  const nb = kind === 'balloons' ? 3 : kind === 'range' && d >= 3 ? 1 : 0;
+  const balloons = Array.from({ length: nb }, (_, i) => balloon(90 + ((i + 0.2 + rng.next() * 0.6) * (FAR - 115)) / nb, rng));
+  return { targets, wall, roof, balloons, gusty: kind === 'gusty' };
+}
+
+/** Twists that would repeat (or fight) the kind are left out. */
+function twistsFor(kind: KindId, gusty: boolean): TwistId[] {
+  return TWISTS.filter(
+    (t) =>
+      !(t === 'gusts' && gusty) &&
+      !(t === 'clock' && kind === 'quickdraw') &&
+      !(t === 'bobbing' && (kind === 'carnival' || kind === 'pendulum')),
+  );
+}
+
+/** Deal a range: the kind (or a hand-made range), targets, the wind for every arrow, and a twist at the top levels. */
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, layoutId?: string, twistId?: TwistId | null): State {
+  const kind: KindId = layoutId ? 'pack' : (kindId ?? dealKind(rng, d, KINDS).id);
+  let layout: PackRange | null = null;
+  if (kind === 'pack') {
+    const fit = PACK.filter((p) => d >= p.min && d <= p.max);
+    layout = (layoutId ? PACK.find((p) => p.id === layoutId) : null) ?? rng.pick(fit);
+  }
+  const range = layout ? packRange(d, rng, layout) : procRange(d, rng, kind);
+  const { targets, wall, roof, balloons } = range;
+  const dealt = d >= TWIST_FROM ? rng.pick(twistsFor(kind, range.gusty)) : null;
+  const twist = twistId === undefined ? dealt : twistId;
+  if (twist === 'small') for (const t of targets) t.r = Math.max(MIN_R, Math.round(t.r * 0.85));
+  if (twist === 'bobbing')
+    for (const t of targets.filter((x) => !x.amp && !x.rope)) {
+      t.amp = 26;
+      const lo = roof ? roof.y + t.r + 24 : 70;
+      const hi = wall ? Math.min(wall.top, GROUND - t.r - 20) : GROUND - t.r - 20;
+      t.y = Math.max(lo + t.amp, Math.min(hi - t.amp, t.y));
+      if (!t.sx) setMotion(t, d, rng);
+    }
+  const gusty = range.gusty || twist === 'gusts';
   const [wlo, whi] = windFor(d);
-  // Gusts swell and drop around a gentler base wind.
-  const base = kind === 'gusty' ? 0.6 : 1;
+  // Gusts swell and drop around a gentler base wind; lobs over a palisade fly long, so its wind is milder.
+  const base = (range.gusty ? 0.6 : twist === 'gusts' ? 0.75 : 1) * (wall ? 0.75 : 1);
   const arrows = arrowsFor(d);
   const winds = Array.from({ length: arrows + MAX_EXTRA }, () =>
     Math.round((wlo + rng.next() * (whi - wlo)) * base * (rng.chance(0.5) ? 1 : -1)),
   );
-  const gust: Gust | null =
-    kind === 'gusty' ? { amp: Math.max(40, whi * 0.6), freq: 1.1 + rng.next() * 0.6, phase: rng.next() * Math.PI * 2 } : null;
-  // Balloons drift up through the range: a whole bunch, or a stray one on a classic range from Hard up.
-  const nb = kind === 'balloons' ? 3 : kind === 'range' && d >= 3 ? 1 : 0;
-  const balloons: Balloon[] = Array.from({ length: nb }, (_, i) => ({
-    x: Math.round(90 + ((i + 0.2 + rng.next() * 0.6) * (FAR - 110)) / nb),
-    y0: rng.int(SKY_TOP + 20, GROUND - 20),
-    rise: rng.int(14, 26),
-    c: rng.pick([0, 2, 4, 5, 6]),
-    popped: false,
-  }));
+  const gust: Gust | null = gusty ? { amp: Math.max(40, whi * 0.6), freq: 1.1 + rng.next() * 0.6, phase: rng.next() * Math.PI * 2 } : null;
+  const clock = kind === 'quickdraw' ? clockFor(d) : twist === 'clock' ? clockFor(d) + 1 : 0;
   return {
     d,
     kind,
+    layout: layout?.id ?? null,
+    twist,
     targets,
     balloons,
     wall,
+    roof,
     gust,
+    grav: twist === 'heavy' ? HEAVY : GRAVITY,
+    clock,
+    left: clock,
     winds,
     arrows,
     shot: 0,
@@ -234,15 +407,26 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
   };
 }
 
+/** The hand-made range a state was dealt from, if any. */
+export const layoutOf = (s: State) => PACK.find((p) => p.id === s.layout) ?? null;
 /** The target the current arrow must hit: they take turns. */
 export const current = (s: State) => Math.min(s.shot, s.arrows - 1) % s.targets.length;
-/** The wind right now: the arrow's own, and on a gusty range it swells and drops around it. */
+/** The wind right now: the arrow's own, and with gusts it swells and drops around it. */
 export function wind(s: State, time = s.time): number {
   const w = s.winds[Math.min(s.shot, s.arrows - 1)];
   return s.gust ? Math.round(w + s.gust.amp * Math.sin(s.gust.freq * time + s.gust.phase)) : w;
 }
-/** A target's centre height at the current time. */
-export const targetY = (s: State, t: Target, time = s.time) => t.y + t.amp * Math.sin(t.freq * time + t.phase);
+/** A pendulum's angle at a time. */
+const swingAt = (t: Target, time: number) => t.swing * Math.sin(t.freq * time + t.phase);
+/** A target's centre at a time: bobbing, sliding on its rail or swinging on its rope. */
+export function targetX(s: State, t: Target, time = s.time): number {
+  if (t.rope) return t.x + t.rope * Math.sin(swingAt(t, time));
+  return t.sx ? t.x + t.sx * Math.sin(t.freq * time + t.phase + 1.7) : t.x;
+}
+export function targetY(s: State, t: Target, time = s.time): number {
+  if (t.rope) return t.y - t.rope * (1 - Math.cos(swingAt(t, time)));
+  return t.y + t.amp * Math.sin(t.freq * time + t.phase);
+}
 /** A balloon's height at a time (rising, wrapping back down to the ground). */
 export function balloonY(b: Balloon, time: number): number {
   const span = GROUND - 10 - SKY_TOP;
@@ -288,7 +472,7 @@ export function aimPath(s: State): { x: number; y: number }[] {
   const w = guided(s) ? wind(s) : 0;
   const len = previewFor(s.d) * (guided(s) ? GUIDE_X : 1);
   for (let t = 0; t <= len; t += 0.03)
-    pts.push({ x: x0 + Math.cos(s.angle) * v * t + (w * t * t) / 2, y: y0 - Math.sin(s.angle) * v * t + (GRAVITY * t * t) / 2 });
+    pts.push({ x: x0 + Math.cos(s.angle) * v * t + (w * t * t) / 2, y: y0 - Math.sin(s.angle) * v * t + (s.grav * t * t) / 2 });
   return pts;
 }
 
@@ -306,8 +490,10 @@ export interface StepEvents {
   ring: number;
   x: number;
   y: number;
-  /** The arrow struck the palisade. */
+  /** The arrow struck the palisade or the roof. */
   blocked: boolean;
+  /** The shot clock ran out: the arrow is lost. */
+  timeout: boolean;
   /** Balloons popped this step (centres, points scored). */
   pops: { x: number; y: number; points: number }[];
   /** Streak length after this step (0: broken or none). */
@@ -376,7 +562,15 @@ function settle(s: State, ev: StepEvents) {
   }
 }
 
-/** Advance by `dt` seconds: the aim keys, the targets, the arrow in flight. */
+/** An arrow lost without scoring (ground, palisade, roof, shot clock). */
+function lost(s: State, ev: StepEvents, x: number, y: number, more: Partial<StepEvents> = {}) {
+  s.hits.push(0);
+  breakStreak(s, ev);
+  Object.assign(ev, { landed: true, points: 0, x, y }, more);
+  settle(s, ev);
+}
+
+/** Advance by `dt` seconds: the aim keys and shot clock, the targets, the arrow in flight. */
 export function step(s: State, dt: number): StepEvents {
   const ev: StepEvents = {
     landed: false,
@@ -385,6 +579,7 @@ export function step(s: State, dt: number): StepEvents {
     x: 0,
     y: 0,
     blocked: false,
+    timeout: false,
     pops: [],
     streak: s.streak,
     tier: 0,
@@ -397,12 +592,20 @@ export function step(s: State, dt: number): StepEvents {
   if (s.phase === 'aim') {
     s.angle = clamp(s.angle + s.turn * TURN_SPEED * dt, MIN_ANGLE, MAX_ANGLE);
     s.power = clamp(s.power + s.pull * PULL_SPEED * dt, 0, 1);
+    if (s.clock) {
+      s.left -= dt;
+      if (s.left <= 0) {
+        s.left = 0;
+        lost(s, ev, BOW.x + 20, BOW.y - 40, { timeout: true });
+      }
+    }
     return ev;
   }
   if (s.phase === 'show') {
     s.wait -= dt;
     if (s.wait <= 0) {
       s.phase = 'aim';
+      s.left = s.clock;
       ev.next = true;
     }
     return ev;
@@ -416,9 +619,10 @@ export function step(s: State, dt: number): StepEvents {
   for (let i = 0; i < n; i++) {
     const px = s.ax;
     const py = s.ay;
-    const now = s.time - dt + h * (i + 1);
+    const was = s.time - dt + h * i;
+    const now = was + h;
     s.vx += wind(s, now) * h;
-    s.vy += GRAVITY * h;
+    s.vy += s.grav * h;
     s.ax += s.vx * h;
     s.ay += s.vy * h;
     const a = Math.atan2(s.vy, s.vx);
@@ -437,25 +641,32 @@ export function step(s: State, dt: number): StepEvents {
     if (wl && px < wl.x + wl.w && s.ax >= wl.x && s.ay > wl.top) {
       const x = clamp(s.ax, wl.x, wl.x + wl.w);
       s.stuck.push({ t: -1, x, y: s.ay, a });
-      s.hits.push(0);
-      breakStreak(s, ev);
-      Object.assign(ev, { landed: true, blocked: true, points: 0, x, y: s.ay });
-      settle(s, ev);
+      lost(s, ev, x, s.ay, { blocked: true });
       return ev;
     }
-    // Crossing the current target's face (front to back).
-    if (px < t.x && s.ax >= t.x) {
-      const y = py + ((s.ay - py) * (t.x - px)) / (s.ax - px);
+    // The roof stops any arrow that flies up into it.
+    const rf = s.roof;
+    if (rf && s.ax >= rf.x0 && s.ax <= rf.x1 && s.ay < rf.y) {
+      s.stuck.push({ t: -1, x: s.ax, y: rf.y, a });
+      lost(s, ev, s.ax, rf.y, { blocked: true });
+      return ev;
+    }
+    // Crossing the current target's face (front to back), wherever it has moved to.
+    const tx0 = targetX(s, t, was);
+    const tx1 = targetX(s, t, now);
+    if (px < tx0 && s.ax >= tx1) {
+      const f = (tx0 - px) / (s.ax - tx1 + (tx0 - px) || 1);
+      const y = py + (s.ay - py) * f;
       const dy = y - targetY(s, t, now);
       const ring = ringScore(dy, t.r);
       if (ring) {
         const pts = ring * mult(s);
-        s.stuck.push({ t: ti, x: t.x, y: dy, a });
+        s.stuck.push({ t: ti, x: 0, y: dy, a });
         s.score += pts;
         s.hits.push(pts);
         if (ring >= STREAK_MIN) good(s, ev);
         else breakStreak(s, ev);
-        Object.assign(ev, { landed: true, points: pts, ring, x: t.x, y });
+        Object.assign(ev, { landed: true, points: pts, ring, x: tx1, y });
         settle(s, ev);
         return ev;
       }
@@ -466,10 +677,7 @@ export function step(s: State, dt: number): StepEvents {
         s.ay = GROUND;
         s.stuck.push({ t: -1, x: s.ax, y: GROUND, a });
       }
-      s.hits.push(0);
-      breakStreak(s, ev);
-      Object.assign(ev, { landed: true, points: 0, x: clamp(s.ax, 10, W - 10), y: Math.min(s.ay, GROUND) });
-      settle(s, ev);
+      lost(s, ev, clamp(s.ax, 10, W - 10), Math.min(s.ay, GROUND));
       return ev;
     }
   }
