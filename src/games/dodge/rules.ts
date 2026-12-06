@@ -1,6 +1,7 @@
 import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
 import { dealKind, type Kind } from '../../core/variety';
+import { carveWave, LANES, mirror, packAt, ROW } from './pack';
 
 export const W = 300;
 export const H = 400;
@@ -36,22 +37,39 @@ const SHOWER = 4;
 /** Points per hazard cleared by a blast. */
 export const BLAST_POINTS = 20;
 
-export const durationFor = (d: Difficulty) => byLevel(d, [30, 35, 40, 45, 50]);
-export const livesFor = (d: Difficulty) => byLevel(d, [3, 3, 3, 3, 2]);
-/** Hazards per second at the start (it ramps up 50% by the end). */
-export const rateFor = (d: Difficulty) => byLevel(d, [1.2, 1.4, 1.6, 1.8, 2]);
-const speedFor = (d: Difficulty) => byLevel(d, [1, 1.08, 1.16, 1.24, 1.32]);
+export const durationFor = (d: Difficulty) => byLevel(d, [30, 38, 45, 52, 60]);
+export const livesFor = (d: Difficulty) => byLevel(d, [3, 3, 2, 2, 2]);
+/** Hazards per second at the start (it ramps up by `rampFor` by the end). */
+export const rateFor = (d: Difficulty) => byLevel(d, [1.2, 1.5, 1.9, 2.2, 2.5]);
+const rampFor = (d: Difficulty) => byLevel(d, [0.4, 0.5, 0.6, 0.65, 0.7]);
+const speedFor = (d: Difficulty) => byLevel(d, [1, 1.1, 1.25, 1.4, 1.55]);
+/** Fall speed of maze waves (world units per second), and the pause between two waves of a gauntlet. */
+export const waveSpeedFor = (d: Difficulty) => byLevel(d, [80, 90, 105, 120, 135]);
+const waveGapFor = (d: Difficulty) => byLevel(d, [1.6, 1.4, 1.2, 1, 0.9]);
+/** Lasers: warning time before they fire, and beam thickness. */
+const laserWarnFor = (d: Difficulty) => byLevel(d, [1.1, 1.1, 0.95, 0.85, 0.75]);
+const laserWidthFor = (d: Difficulty) => byLevel(d, [14, 14, 16, 20, 24]);
+/** Lasers fire for this long after their warning. */
+export const LASER_FIRE_S = 0.5;
+/** The swarm twist's extra density and the swift twist's extra speed. */
+const SWARM = 1.2;
+const SWIFT = 1.12;
+/** Width of a lane of a maze wave. */
+const LANE_W = W / LANES;
 /** Roughly how many pickups a run offers (one every 3.5 s on average). */
 export const pickupsFor = (d: Difficulty) => Math.floor((durationFor(d) - 3) / 3.5);
 
 /**
  * What flies at you. `block` falls, `disc` crosses from a side, `bar` comes down with a gap, `sweep` is a
  * wall sliding across with a gap, `seeker` homes in for a while, `bouncer` ricochets off the walls, `bomb`
- * falls and bursts into `shard`s.
+ * falls and bursts into `shard`s. `laser` blinks, then fires a beam across the field; `pellet` comes in
+ * fans from a turret; `aimed` is a shot fired at where you are when it comes in; `wall` is a piece of a
+ * falling maze wave.
  */
-export type Shape = 'block' | 'disc' | 'bar' | 'sweep' | 'seeker' | 'bouncer' | 'bomb' | 'shard';
+export type Shape = 'block' | 'disc' | 'bar' | 'sweep' | 'seeker' | 'bouncer' | 'bomb' | 'shard' | 'laser' | 'pellet' | 'aimed' | 'wall';
+const BOXES: ReadonlySet<Shape> = new Set(['block', 'bar', 'sweep', 'laser', 'wall']);
 /** Shapes that collide as circles (the others are boxes). */
-export const isRound = (k: Shape) => k !== 'block' && k !== 'bar' && k !== 'sweep';
+export const isRound = (k: Shape) => !BOXES.has(k);
 
 /** Which hazards the classic mix deals: falling blocks always, side discs from Medium, gapped bars from Hard. */
 const classicFor = (d: Difficulty): Shape[] =>
@@ -71,20 +89,42 @@ export const KINDS = [
   { id: 'seekers', min: 2 },
   { id: 'bouncers', min: 3 },
   { id: 'shrapnel', min: 3 },
+  { id: 'gauntlet' },
+  { id: 'turrets', min: 2 },
+  { id: 'lasers', min: 3 },
+  { id: 'snipers', min: 4 },
 ] as const satisfies readonly Kind[];
 export type KindId = (typeof KINDS)[number]['id'];
+
+/**
+ * A second modifier stacked on the kind at Expert and Master: faster, denser, seekers or lasers mixed
+ * in, or no warnings at the edges.
+ */
+export const TWISTS = ['swift', 'swarm', 'ambush', 'beams', 'blind'] as const;
+export type TwistId = (typeof TWISTS)[number];
+/** Twists that would be redundant (or unfair, in a maze) on a kind. */
+const NO_TWIST: Partial<Record<KindId, readonly TwistId[]>> = {
+  seekers: ['ambush'],
+  lasers: ['beams'],
+  gauntlet: ['ambush', 'beams'],
+};
+export const twistsFor = (kind: KindId): TwistId[] => TWISTS.filter((t) => !NO_TWIST[kind]?.includes(t));
 
 /** Per kind: the hazard mix and how dense it comes (× the level's rate). */
 const MIX: Record<KindId, (d: Difficulty) => { shapes: Shape[]; rate: number }> = {
   classic: (d) => ({ shapes: classicFor(d), rate: 1 }),
-  rain: () => ({ shapes: ['block'], rate: 1.6 }),
+  rain: (d) => ({ shapes: ['block'], rate: d >= 4 ? 1.8 : 1.6 }),
   sweep: () => ({ shapes: ['sweep', 'block', 'block'], rate: 0.85 }),
   seekers: (d) => ({ shapes: d >= 4 ? ['seeker', 'block', 'disc'] : ['seeker', 'block', 'block'], rate: 1.2 }),
-  bouncers: () => ({ shapes: ['bouncer', 'block', 'block', 'block'], rate: 1 }),
+  bouncers: () => ({ shapes: ['bouncer', 'block', 'block', 'block'], rate: 1.15 }),
   shrapnel: (d) => ({ shapes: d >= 4 ? ['bomb', 'block', 'disc'] : ['bomb', 'block', 'block'], rate: 1.2 }),
+  gauntlet: () => ({ shapes: [], rate: 1 }),
+  turrets: (d) => ({ shapes: d >= 4 ? ['pellet', 'block', 'disc'] : ['pellet', 'block', 'block'], rate: 1 }),
+  lasers: (d) => ({ shapes: d >= 4 ? ['laser', 'block', 'disc'] : ['laser', 'block', 'block'], rate: 1.25 }),
+  snipers: () => ({ shapes: ['aimed', 'aimed', 'block', 'disc'], rate: 1.25 }),
 };
 
-interface Hazard {
+export interface Hazard {
   kind: Shape;
   /** Pair id: the two halves of a bar or sweep share it (one near miss for both). */
   id: number;
@@ -97,8 +137,18 @@ interface Hazard {
   /** Box size (blocks, bar halves) or diameter (round ones). */
   w: number;
   h: number;
-  /** Seekers: seconds of homing left. Bouncers: seconds of bouncing left. Bombs: the height they burst at. */
+  /**
+   * Seekers: seconds of homing left. Bouncers: seconds of bouncing left. Bombs: the height they burst
+   * at. Lasers: seconds of warning before they fire.
+   */
   life: number;
+}
+
+/** A maze wave dealt in the run: which one, and when its first and last rows come in. */
+interface WaveInfo {
+  id: string;
+  t: number;
+  end: number;
 }
 
 interface Pickup {
@@ -111,6 +161,10 @@ interface Pickup {
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** The modifier stacked on the kind at Expert and Master, if any. */
+  twist: TwistId | null;
+  /** The maze waves of the run, in order. */
+  waves: WaveInfo[];
   duration: number;
   time: number;
   /** Hazard clock: runs slower during slow-mo (spawns and moves follow it). */
@@ -149,22 +203,130 @@ export interface State {
   rng: Rng;
 }
 
+/**
+ * The walls of a maze wave whose first (bottom) row comes in at `t0`, falling at `v`: one box per run of
+ * `#` in a row. A row's boxes share an id (one near miss per row), counting up from `id`.
+ */
+export function waveWalls(rows: readonly string[], t0: number, v: number, id: number): Hazard[] {
+  const out: Hazard[] = [];
+  const n = rows.length;
+  for (let r = 0; r < n; r++) {
+    const line = rows[n - 1 - r];
+    const t = t0 + (r * ROW) / v;
+    for (let i = 0; i < LANES;) {
+      if (line[i] !== '#') {
+        i++;
+        continue;
+      }
+      let j = i;
+      while (j < LANES && line[j] === '#') j++;
+      out.push({ kind: 'wall', id: id + r, t, x: i * LANE_W, y: -ROW, vx: 0, vy: v, w: (j - i) * LANE_W, h: ROW, life: 0 });
+      i = j;
+    }
+  }
+  return out;
+}
+
 /** Deal the run: every hazard and pickup with its time, place and speed. */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, twistId?: TwistId | null): State {
   const kind = kindId ?? dealKind(rng, d, KINDS).id;
+  const twist = twistId !== undefined ? twistId : d >= 4 ? rng.pick(twistsFor(kind)) : null;
   const duration = durationFor(d);
-  const { shapes, rate: rateK } = MIX[kind](d);
-  const sp = speedFor(d);
+  const mix = MIX[kind](d);
+  // Ambush and beams mix in one seeker or laser for every few of the kind's own hazards.
+  const extra: Shape | null = twist === 'ambush' ? 'seeker' : twist === 'beams' ? 'laser' : null;
+  const shapes = extra && mix.shapes.length ? [...mix.shapes, ...mix.shapes, extra] : mix.shapes;
+  const rateK = mix.rate * (twist === 'swarm' ? SWARM : 1);
+  const sp = speedFor(d) * (twist === 'swift' ? SWIFT : 1);
   const schedule: Hazard[] = [];
   let id = 0;
   const add = (z: Omit<Hazard, 'id' | 'life'> & { life?: number }) => schedule.push({ life: 0, ...z, id: id++ });
+
+  // Maze waves: the hand-made pack, mirrored half the time, or a carved one.
+  const wv = waveSpeedFor(d) * (twist === 'swift' ? 1.1 : 1);
+  const waves: WaveInfo[] = [];
+  const addWave = (t0: number) => {
+    const pool = packAt(d);
+    let wid = 'carved';
+    let rows: readonly string[];
+    if (rng.chance(0.3)) rows = carveWave(rng, d);
+    else {
+      const w = rng.pick(pool);
+      wid = w.id;
+      rows = rng.chance(0.5) ? mirror(w.rows) : w.rows;
+    }
+    schedule.push(...waveWalls(rows, t0, wv, id));
+    id += rows.length;
+    const end = t0 + (rows.length * ROW) / wv;
+    waves.push({ id: wid, t: t0, end });
+    return end;
+  };
+  // The gauntlet is waves back to back; other kinds get one wave mid-run from Medium on, with a lull
+  // in the other hazards around it.
+  let lullFrom = Infinity;
+  let lullTo = -Infinity;
+  if (kind === 'gauntlet') {
+    const gap = waveGapFor(d) / (twist === 'swarm' ? SWARM : 1);
+    for (let t = 1.5; t < duration - 4;) t = addWave(t) + gap;
+  } else if (d >= 2) {
+    const t0 = duration * (0.35 + 0.2 * rng.next());
+    const end = addWave(t0);
+    lullFrom = t0 - 2;
+    lullTo = end + H / 2 / wv;
+  }
+
   // A short calm at the start, then a ramp.
   let wallAt = 0;
-  for (let t = 1.2; t < duration - 0.5;) {
+  let laserAt = 0;
+  let turretAt = 0;
+  const ramp = rampFor(d);
+  for (let t = 1.2; shapes.length && t < duration - 0.5;) {
+    if (t >= lullFrom && t < lullTo) {
+      t = lullTo;
+      continue;
+    }
     let k = rng.pick(shapes);
     // Bars and sweeps come at most every 2.2 s, so there's time to reach the next gap.
     if ((k === 'bar' || k === 'sweep') && t < wallAt) k = 'block';
-    if (k === 'block') {
+    if ((k === 'laser' && t < laserAt) || (k === 'pellet' && t < turretAt)) k = 'block';
+    if (k === 'laser') {
+      // A beam across the field, sometimes crossed by a second one at Expert and Master.
+      const th = laserWidthFor(d);
+      const warn = laserWarnFor(d);
+      const across = rng.chance(0.5);
+      const beam = (horizontal: boolean) =>
+        horizontal
+          ? add({ kind: 'laser', t, x: 0, y: rng.int(60, H - 40 - th), vx: 0, vy: 0, w: W, h: th, life: warn })
+          : add({ kind: 'laser', t, x: rng.int(20, W - 20 - th), y: 0, vx: 0, vy: 0, w: th, h: H, life: warn });
+      beam(across);
+      if (d >= 4 && rng.chance(0.35)) beam(!across);
+      laserAt = t + warn + LASER_FIRE_S + 0.4;
+    } else if (k === 'pellet') {
+      // A turret just above the field fires a fan of pellets downwards with a hole in it; from Expert,
+      // a second fan follows, offset by half a step.
+      const n = byLevel(d, [9, 10, 12, 13, 14]);
+      const ex = rng.int(40, W - 40);
+      const v = rng.int(100, 125) * sp;
+      const hole = rng.int(1, n - 3);
+      const fan = (at: number, shift: number) => {
+        for (let i = 0; i < n; i++) {
+          if (i === hole || i === hole + 1) continue;
+          const a = ((25 + ((i + shift) * 130) / (n - 1)) * Math.PI) / 180;
+          add({ kind: 'pellet', t: at, x: ex - 5, y: -14, vx: Math.cos(a) * v, vy: Math.sin(a) * v, w: 10, h: 10 });
+        }
+      };
+      fan(t, 0);
+      if (d >= 4) fan(t + 0.4, 0.5);
+      turretAt = t + 1.5;
+    } else if (k === 'aimed') {
+      // A shot that aims at you when it comes in (see `step`), from the top or a side.
+      const w = 12;
+      const v = rng.int(150, 185) * sp;
+      const side = rng.int(0, 2);
+      const x = side === 0 ? rng.int(20, W - 20 - w) : side === 1 ? -w : W;
+      const y = side === 0 ? -w : rng.int(20, H / 3);
+      add({ kind: 'aimed', t, x, y, vx: side === 1 ? v : side === 2 ? -v : 0, vy: side === 0 ? v : 0, w, h: w });
+    } else if (k === 'block') {
       const w = kind === 'rain' ? rng.int(12, 22) : rng.int(18, 34);
       const v = (kind === 'rain' ? rng.int(150, 210) : rng.int(110, 170)) * sp;
       add({ kind: k, t, x: rng.int(0, W - w), y: -w, vx: 0, vy: v, w, h: w });
@@ -175,7 +337,7 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
       add({ kind: k, t, x: left ? -w : W, y: rng.int(80, H - 30), vx: left ? v : -v, vy: rng.int(-20, 20), w, h: w });
     } else if (k === 'bar') {
       // A full-width bar with a gap to slip through.
-      const gap = byLevel(d, [90, 90, 80, 72, 64]);
+      const gap = byLevel(d, [90, 84, 72, 62, 54]);
       const at = rng.int(10, W - gap - 10);
       const vy = rng.int(70, 100) * sp;
       const pair = id;
@@ -186,7 +348,7 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
       wallAt = t + 2.2;
     } else if (k === 'sweep') {
       // A full-height wall sliding in from a side, with a gap to slip through.
-      const gap = byLevel(d, [110, 110, 100, 92, 84]);
+      const gap = byLevel(d, [110, 104, 92, 80, 70]);
       const at = rng.int(40, H - gap - 20);
       const left = rng.chance(0.5);
       const v = rng.int(60, 85) * sp;
@@ -221,15 +383,18 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
         life: rng.int(H * 0.25, H * 0.55),
       });
     }
-    const rate = rateFor(d) * rateK * (1 + (0.5 * t) / duration);
+    const rate = rateFor(d) * rateK * (1 + (ramp * t) / duration);
     t += (0.5 + rng.next()) / rate;
   }
+  schedule.sort((a, b) => a.t - b.t);
   const stars: Pickup[] = [];
   for (let t = 2 + rng.next() * 2; t < duration - 1; t += 2.5 + rng.next() * 2)
     stars.push({ t, x: rng.int(20, W - 20), y: rng.int(H / 3, H - 24), taken: false });
   return {
     d,
     kind,
+    twist,
+    waves,
     duration,
     time: 0,
     clock: 0,
@@ -324,6 +489,7 @@ export function grant(s: State, p: Power, ev?: StepEvents) {
 
 /** Move hazard `z` by `dt` of hazard time: seekers steer at the player, bouncers ricochet, bombs burst. */
 function move(s: State, z: Hazard, dt: number, ev: StepEvents, born: Hazard[]): boolean {
+  if (z.kind === 'laser') return s.clock - z.t < z.life + LASER_FIRE_S;
   if (z.kind === 'seeker' && z.life > 0) {
     z.life -= dt;
     const sp = Math.hypot(z.vx, z.vy);
@@ -403,11 +569,21 @@ export function step(s: State, dt: number): StepEvents {
   s.py = clamp(s.py, PLAYER_R, H - PLAYER_R);
   s.invulnerable = Math.max(0, s.invulnerable - dt);
 
-  while (s.next < s.schedule.length && s.schedule[s.next].t <= s.clock) s.live.push({ ...s.schedule[s.next++] });
+  while (s.next < s.schedule.length && s.schedule[s.next].t <= s.clock) {
+    const z = { ...s.schedule[s.next++] };
+    if (z.kind === 'aimed') {
+      // Fired at where the player is right now.
+      const v = Math.hypot(z.vx, z.vy);
+      const a = Math.atan2(s.py - (z.y + z.h / 2), s.px - (z.x + z.w / 2));
+      z.vx = Math.cos(a) * v;
+      z.vy = Math.sin(a) * v;
+    }
+    s.live.push(z);
+  }
   const born: Hazard[] = [];
   s.live = s.live.filter((z) => move(s, z, hz, ev, born));
   s.live.push(...born);
-  if (!s.invulnerable && s.live.some((z) => gapTo(z, s.px, s.py, PLAYER_R - 1) < 0)) {
+  if (!s.invulnerable && s.live.some((z) => armed(s, z) && gapTo(z, s.px, s.py, PLAYER_R - 1) < 0)) {
     s.invulnerable = INVULNERABLE_S;
     s.chain = s.tier = 0;
     if (s.shield) {
@@ -426,7 +602,7 @@ export function step(s: State, dt: number): StepEvents {
   if (!s.invulnerable)
     for (const z of s.live.slice()) {
       if (!s.live.includes(z)) break; // a blast just cleared the field
-      if (s.grazed.has(z.id) || gapTo(z, s.px, s.py, PLAYER_R) > CLOSE) continue;
+      if (s.grazed.has(z.id) || !armed(s, z) || gapTo(z, s.px, s.py, PLAYER_R) > CLOSE) continue;
       s.grazed.add(z.id);
       s.grazes++;
       ev.grazes.push({ x: z.x + z.w / 2, y: z.y + z.h / 2 });
@@ -458,5 +634,12 @@ export function step(s: State, dt: number): StepEvents {
   return ev;
 }
 
-/** Hazards entering within WARN_S, for the edge markers. */
-export const incoming = (s: State) => s.schedule.slice(s.next).filter((z) => z.t - s.clock < WARN_S);
+/** A laser hurts only once its warning is over; everything else always does. */
+export const armed = (s: State, z: Hazard) => z.kind !== 'laser' || s.clock - z.t >= z.life;
+
+/**
+ * Hazards entering within WARN_S, for the edge markers (none with the blind twist; lasers show their
+ * own warning).
+ */
+export const incoming = (s: State) =>
+  s.twist === 'blind' ? [] : s.schedule.slice(s.next, s.next + 40).filter((z) => z.kind !== 'laser' && z.t - s.clock < WARN_S);
