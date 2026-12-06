@@ -22,7 +22,17 @@ import {
   tileCount,
   tilesIn,
   slide,
+  moveTile,
   STREAK_TIERS,
+  twistsFor,
+  TWIST_MIN,
+  shapesAt,
+  fits,
+  createOnShape,
+  goals,
+  threeTap,
+  type TwistId,
+  type Move,
   TIME_BONUS,
   TILE_POINTS,
   type KindId,
@@ -30,6 +40,8 @@ import {
   type State,
 } from '../src/games/memory/rules';
 import { mountGame } from './support/mount';
+import { SHAPES } from '../src/games/memory/pack';
+import { variantOf } from '../src/games/memory/names';
 
 const DT = 1 / 60;
 
@@ -42,19 +54,23 @@ function watch(s: State, frame: (dt: number) => void = (dt) => step(s, dt)): num
   return s.lit.flatMap((on, k) => (on ? [k] : []));
 }
 
+/** A sharp player taps a little faster than the three-star pace. */
+const sharp = (d: Difficulty) => threeTap(d) - 0.04;
+
 /** Wait `t` seconds of game time. */
 const wait = (s: State, t: number) => {
   for (let x = 0; x < t - 1e-9; x += DT) step(s, DT);
 };
 
 /** Tap back what was seen, one tile every `tap` seconds; `slips` wrong tiles first in round 1. */
-function autopilot(d: Difficulty, seed: number, tap: number, slips = 0, kind?: KindId) {
-  const s = createLevel(d, new Rng(seed), kind);
+function autopilot(d: Difficulty, seed: number, tap: number, slips = 0, kind?: KindId, twist?: TwistId | null, level?: State) {
+  const s = level ?? createLevel(d, new Rng(seed), kind, twist);
   const powers: string[] = [];
   let out: PressResult = '';
   while (out !== 'win' && out !== 'lose') {
-    const seen = watch(s);
+    watch(s);
     if (s.phase === 'done') return { s, out: s.lives > 0 ? 'win' : 'lose', powers };
+    const seen = [...s.order];
     if (s.round === 1)
       for (let k = 0, i = 0; k < slips; i++)
         if (!s.lit[i] && !s.hole[i]) {
@@ -98,9 +114,9 @@ describe('memory rules', () => {
       expect(memory.stars(d)[1]).toBeGreaterThan(memory.stars(lo)[1]);
     }
     for (const d of LEVELS) {
-      expect(showFor(d)).toBeGreaterThanOrEqual(1.2);
+      expect(showFor(d)).toBeGreaterThanOrEqual(1);
       expect(runSeconds(d)).toBeGreaterThan(15);
-      expect(runSeconds(d)).toBeLessThan(60);
+      expect(runSeconds(d)).toBeLessThan(90);
     }
   });
 
@@ -122,7 +138,7 @@ describe('memory rules', () => {
     for (const d of LEVELS) {
       const [, three] = memory.stars(d);
       for (let seed = 1; seed <= 4; seed++) {
-        const r = autopilot(d, seed, 0.45);
+        const r = autopilot(d, seed, sharp(d));
         expect(r.out, `${d}/${seed}`).toBe('win');
         expect(r.s.score, `${d}/${seed}`).toBeGreaterThanOrEqual(three);
       }
@@ -198,29 +214,37 @@ describe('memory kinds', () => {
   });
 
   it('every kind allowed at a level is won by a sharp memory, with three stars', () => {
-    for (const d of [2, 3, 5] as const) {
+    for (const d of [2, 3, 4, 5] as const) {
       const [, three] = memory.stars(d);
       for (const { id } of kindsAt(d, KINDS))
         for (const seed of [1, 2, 3]) {
-          const r = autopilot(d, seed, 0.45, 0, id);
+          const r = autopilot(d, seed, sharp(d), 0, id, null);
           expect(r.out, `${id} ${d}/${seed}`).toBe('win');
           expect(r.s.kind).toBe(id);
           expect(r.s.score, `${id} ${d}/${seed}`).toBeGreaterThanOrEqual(three);
           // ...and a slow one doesn't get them.
-          expect(autopilot(d, seed, 1.2, 1, id).s.score, `${id} ${d}/${seed} slow`).toBeLessThan(three);
+          expect(autopilot(d, seed, 1.2, 1, id, null).s.score, `${id} ${d}/${seed} slow`).toBeLessThan(three);
         }
     }
   });
 
   it('shaped grids cut their corners; nothing lights up in a hole and a hole takes no tap', () => {
-    const s = createLevel(3, new Rng(2), 'shapes');
-    expect(s.side).toBe(sideFor(3) + 1);
-    expect(s.hole[0]).toBe(true);
-    expect(s.hole[s.side * s.side - 1]).toBe(true);
-    expect(s.patterns.flat().some((i) => s.hole[i])).toBe(false);
-    watch(s);
-    expect(press(s, 0)).toBe('');
-    expect(s.lives).toBe(LIVES);
+    let generated = 0;
+    for (let seed = 1; seed <= 20; seed++) {
+      const s = createLevel(3, new Rng(seed), 'shapes');
+      expect(s.patterns.flat().some((i) => s.hole[i])).toBe(false);
+      if (s.shape) continue;
+      generated++;
+      expect(s.side).toBe(sideFor(3) + 1);
+      expect(s.hole[0]).toBe(true);
+      expect(s.hole[s.side * s.side - 1]).toBe(true);
+      // Punched holes come in mirror pairs.
+      for (let i = 0; i < s.side * s.side; i++) expect(s.hole[i]).toBe(s.hole[moveTile(s.side, i, { type: 'flip', dir: 0 })]);
+      watch(s);
+      expect(press(s, 0)).toBe('');
+      expect(s.lives).toBe(LIVES);
+    }
+    expect(generated).toBeGreaterThan(0);
   });
 
   it('a sliding grid moves the lit tiles one step over before the clock runs', () => {
@@ -231,7 +255,7 @@ describe('memory kinds', () => {
     expect(press(s, lit[0])).toBe('');
     wait(s, MOVE_S + DT);
     expect(s.phase).toBe('input');
-    const moved = lit.map((i) => slide(s.side, i, s.shifts[0])).sort((a, b) => a - b);
+    const moved = lit.map((i) => moveTile(s.side, i, s.moves[0]!)).sort((a, b) => a - b);
     expect(s.lit.flatMap((on, i) => (on ? [i] : []))).toEqual(moved);
     expect(slide(4, 3, 1)).toBe(0); // wraps around
     expect(slide(4, 1, 0)).toBe(13);
@@ -262,8 +286,8 @@ describe('memory kinds', () => {
   });
 
   it('a long streak adds time, then a longer look, then a heart back', () => {
-    const r = autopilot(5, 3, 0.45, 0, 'classic');
-    expect(r.powers).toEqual(['time', 'look', 'heart']);
+    const r = autopilot(5, 3, 0.4, 0, 'classic', null);
+    expect(r.powers).toEqual(['time', 'look', 'heart', 'double']);
     expect(STREAK_TIERS[2]).toBeLessThanOrEqual(tileCount(3));
 
     const s = createLevel(2, new Rng(1), 'classic');
@@ -282,18 +306,144 @@ describe('memory kinds', () => {
   });
 });
 
+describe('memory twists, moves, trails and shapes', () => {
+  it('stacks a fitting twist on every kind at the top levels, none below, the same per seed', () => {
+    for (let seed = 0; seed < 40; seed++) {
+      expect(createLevel(3, new Rng(seed)).twist).toBeNull();
+      for (const d of [4, 5] as const) {
+        const s = createLevel(d, new Rng(seed));
+        expect(s.twist).not.toBeNull();
+        expect(twistsFor(s.kind)).toContain(s.twist);
+        expect(createLevel(d, new Rng(seed)).patterns).toEqual(s.patterns);
+        expect(createLevel(d, new Rng(seed)).moves).toEqual(s.moves);
+      }
+    }
+    expect(TWIST_MIN).toBe(4);
+  });
+
+  it('every kind with every twist is won by a sharp memory at Master', () => {
+    const [, three] = memory.stars(5);
+    for (const { id } of kindsAt(5, KINDS))
+      for (const twist of twistsFor(id))
+        for (const seed of [1, 2]) {
+          const r = autopilot(5, seed, sharp(5), 0, id, twist);
+          expect(r.out, `${id}+${twist} ${seed}`).toBe('win');
+          expect(r.s.score, `${id}+${twist} ${seed}`).toBeGreaterThanOrEqual(three);
+        }
+  });
+
+  it('moving twists only go on still square grids, and each kind moves the way it says', () => {
+    expect(twistsFor('shapes')).toEqual(['quick', 'decoys']);
+    expect(twistsFor('spin')).toEqual(['quick', 'decoys']);
+    expect(twistsFor('classic')).toContain('flip');
+    expect(twistsFor('quick')).not.toContain('quick');
+    const types = (s: State) => new Set(s.moves.map((m) => m?.type ?? null));
+    expect(types(createLevel(4, new Rng(1), 'spin', null))).toEqual(new Set(['turn']));
+    expect(types(createLevel(4, new Rng(1), 'mirror', null))).toEqual(new Set(['flip']));
+    expect(types(createLevel(4, new Rng(1), 'shift', null))).toEqual(new Set(['slide']));
+    expect(types(createLevel(4, new Rng(1), 'classic', 'slide'))).toEqual(new Set(['slide']));
+    expect(types(createLevel(4, new Rng(1), 'trail', 'flip'))).toEqual(new Set(['flip']));
+    expect(types(createLevel(4, new Rng(1), 'classic', 'quick'))).toEqual(new Set([null]));
+    expect(createLevel(4, new Rng(1), 'classic', 'decoys').decoys.every((d) => d.length >= 1)).toBe(true);
+  });
+
+  it('turns and flips move every tile to a distinct tile, and undo themselves', () => {
+    for (const side of [4, 5, 6])
+      for (const m of [
+        { type: 'turn', dir: 1 },
+        { type: 'turn', dir: -1 },
+        { type: 'flip', dir: 0 },
+        { type: 'flip', dir: 1 },
+      ] as const) {
+        const to = [...Array(side * side).keys()].map((i) => moveTile(side, i, m));
+        expect(new Set(to).size).toBe(side * side);
+        const back: Move = m.type === 'turn' ? { type: 'turn', dir: m.dir === 1 ? -1 : 1 } : m;
+        for (let i = 0; i < side * side; i++) expect(moveTile(side, moveTile(side, i, m), back)).toBe(i);
+      }
+    // A clockwise turn takes the top-left corner to the top-right one; a left-right flip too.
+    expect(moveTile(4, 0, { type: 'turn', dir: 1 })).toBe(3);
+    expect(moveTile(4, 0, { type: 'turn', dir: -1 })).toBe(12);
+    expect(moveTile(4, 0, { type: 'flip', dir: 0 })).toBe(3);
+    expect(moveTile(4, 0, { type: 'flip', dir: 1 })).toBe(12);
+  });
+
+  it('a spinning grid turns the lit tiles a quarter before the clock runs', () => {
+    const s = createLevel(4, new Rng(5), 'spin', null);
+    const lit = s.patterns[0];
+    watch(s);
+    const moved = lit.map((i) => moveTile(s.side, i, s.moves[0]!)).sort((a, b) => a - b);
+    expect(s.lit.flatMap((on, i) => (on ? [i] : []))).toEqual(moved);
+  });
+
+  it('a trail is a path of side-by-side tiles, tapped back in order', () => {
+    for (let seed = 1; seed <= 10; seed++) {
+      const s = createLevel(5, new Rng(seed), 'trail', null);
+      s.flicks.forEach((path, r) => {
+        expect(path.length).toBe(tilesIn(5, r + 1));
+        expect(new Set(path).size).toBe(path.length);
+        for (let k = 1; k < path.length; k++) {
+          const [a, b] = [path[k - 1], path[k]];
+          const dist = Math.abs((a % s.side) - (b % s.side)) + Math.abs(Math.floor(a / s.side) - Math.floor(b / s.side));
+          expect(dist).toBe(1);
+        }
+      });
+    }
+    const s = createLevel(3, new Rng(2), 'trail', null);
+    watch(s);
+    const [first, second] = s.order;
+    expect(press(s, second)).toBe('slip');
+    expect(s.found[second]).toBe(false);
+    expect(s.lives).toBe(LIVES - 1);
+    expect(press(s, first)).toBe('hit');
+    expect(press(s, second)).toBe('hit');
+  });
+
+  it('has a dozen hand-made shapes, each fitting every level it is tagged for', () => {
+    expect(SHAPES.length).toBeGreaterThanOrEqual(12);
+    expect(new Set(SHAPES.map((p) => p.id)).size).toBe(SHAPES.length);
+    for (const p of SHAPES) for (let d = p.min; d <= p.max; d++) expect(fits(p, d), `${p.id} ${d}`).toBe(true);
+    for (const d of LEVELS) expect(shapesAt(d).length, `level ${d}`).toBeGreaterThanOrEqual(3);
+  });
+
+  it('every hand-made shape is won by a sharp memory at each of its levels, with three stars', () => {
+    for (const p of SHAPES)
+      for (let d = p.min; d <= p.max; d++) {
+        const lv = d;
+        const s = createOnShape(lv, new Rng(d * 7), p);
+        expect(s.patterns.flat().some((i) => s.hole[i])).toBe(false);
+        const r = autopilot(lv, 0, sharp(lv), 0, undefined, undefined, s);
+        expect(r.out, `${p.id} ${d}`).toBe('win');
+        expect(r.s.score, `${p.id} ${d}`).toBeGreaterThanOrEqual(goals(lv)[1]);
+      }
+  });
+
+  it('deals the hand-made shapes alongside generated ones', () => {
+    const seen = new Set<string | null>();
+    for (let seed = 0; seed < 80; seed++) seen.add(createLevel(5, new Rng(seed), 'shapes').shape);
+    expect(seen.has(null)).toBe(true);
+    expect(seen.size).toBeGreaterThanOrEqual(4);
+  });
+});
+
 describe('memory game', () => {
   it('names its kind on the start gate, in both languages', () => {
     for (const locale of ['en', 'fr'] as const) {
       _setLocaleForTests(locale);
       for (let seed = 0; seed < 30; seed++) {
         const m = mountGame(memory, 4, seed);
-        expect(m.variant?.id).toBe(createLevel(4, new Rng(seed)).kind);
+        const s = createLevel(4, new Rng(seed));
+        expect(m.variant?.id).toBe(`${s.kind}+${s.twist}`);
         expect(m.variant!.name.length).toBeLessThanOrEqual(18);
         expect(m.variant!.blurb!.length, m.variant!.blurb).toBeLessThanOrEqual(60);
         m.inst.destroy?.();
         m.root.remove();
       }
+      for (const { id } of KINDS)
+        for (const twist of [null, ...twistsFor(id)]) {
+          const v = variantOf(id, twist);
+          expect(v.name.length, v.name).toBeLessThanOrEqual(18);
+          expect(v.blurb!.length, v.blurb).toBeLessThanOrEqual(60);
+        }
     }
     _setLocaleForTests('en');
   });
@@ -321,11 +471,11 @@ describe('memory game', () => {
       key('ArrowUp'); // shows the cursor in the middle
       let at = Math.floor(s.side / 2) * s.side + Math.floor(s.side / 2);
       while (!m.outcome) {
-        const seen = watch(s, (dt) => {
+        watch(s, (dt) => {
           step(s, dt);
           m.inst.frame?.(dt);
         });
-        for (const k of seen) {
+        for (const k of s.order) {
           for (; at % s.side < k % s.side; at++) key('ArrowRight');
           for (; at % s.side > k % s.side; at--) key('a');
           for (; Math.floor(at / s.side) < Math.floor(k / s.side); at += s.side) key('s');
