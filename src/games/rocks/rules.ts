@@ -1,17 +1,42 @@
 import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
-import { dealKind, type Kind } from '../../core/variety';
+import { dealKind } from '../../core/variety';
+import {
+  angleTo,
+  BIG,
+  dist,
+  edgeRock,
+  family,
+  H,
+  type Incoming,
+  IRON_PAY,
+  layoutsAt,
+  makeRock,
+  type Mine,
+  MOTHER_HP,
+  packField,
+  POINTS,
+  ring,
+  ROCK_R,
+  type Rock,
+  SEEK,
+  SHIP_R,
+  splitsOf,
+  spot,
+  stormGap,
+  type Trait,
+  W,
+  wrap,
+  wrapD,
+} from './field';
+import { type Layout, PACK } from './pack';
+import { blankEvents, KINDS, type KindId, type Power, type State, type StepEvents, TWISTS, type TwistId } from './state';
 
-/** Playfield in world units; everything wraps around its edges. */
-export const W = 300;
-export const H = 400;
-export const SHIP_R = 8;
-export const LIVES = 3;
-/** Rock radius and points by size (1 small, 2 medium, 3 big). */
-export const ROCK_R = [0, 9, 17, 30] as const;
-export const POINTS = [0, 100, 50, 20] as const;
-/** Iron rocks take two hits per piece and score half as much again. */
-const IRON_PAY = 1.5;
+export { angleTo, H, layoutsAt, MOTHER_HP, POINTS, ROCK_R, type Rock, SHIP_R, W, wrapD };
+export { KINDS, type KindId, type Power, type State, TWISTS, type TwistId };
+
+/** Ships per run: three, two at Master. */
+export const livesFor = (d: Difficulty) => byLevel(d, [3, 3, 3, 3, 2]);
 /** Clear bonus: per life left, and per second under par. */
 export const LIFE_BONUS = 250;
 export const TIME_POINTS = 10;
@@ -19,14 +44,18 @@ export const TIME_POINTS = 10;
 const TURN = 4.4;
 const THRUST = 230;
 const DRAG = 0.7;
+/** Drag under the slick twist: the ship barely slows down. */
+const SLICK_DRAG = 0.15;
 const MAX_V = 190;
 const BULLET_V = 330;
 const BULLET_LIFE = 0.75;
+/** Bullet life under the short-range twist. */
+const SHORT_LIFE = 0.48;
 export const BULLET_R = 2.4;
 const MAX_BULLETS = 4;
 const FIRE_GAP = 0.22;
 /** Safe time after a respawn; a respawn waits for a clear centre, or forces a shield after a while. */
-const SAFE_S = 2.2;
+const safeFor = (d: Difficulty) => byLevel(d, [2.4, 2.2, 2, 1.7, 1.5]);
 const RESPAWN_S = 1.1;
 const FORCE_S = 3.2;
 const CLEAR_R = 70;
@@ -37,7 +66,7 @@ const TOUCH_POWER = 0.65;
 /** The saucer hunter: radius, and what it's worth (as much as a big rock and all its pieces). */
 export const UFO_R = 11;
 export const UFO_POINTS = POINTS[3] + 2 * POINTS[2] + 4 * POINTS[1];
-const UFO_SHOT_V = 110;
+const ufoShotV = (d: Difficulty) => 100 + d * 12;
 const UFO_SHOT_LIFE = 3;
 export const SHOT_R = 3;
 /** Mines: radius, blast radius, and points for setting one off. */
@@ -48,11 +77,12 @@ export const MINE_POINTS = 25;
 const PULL = 70;
 export const CORE_R = 12;
 
-/** Seconds between two hits before the combo ends. */
-export const COMBO_WINDOW = 2.2;
+/** Seconds between two hits before the combo ends: shorter at the top levels. */
+const comboWindow = (d: Difficulty) => byLevel(d, [2.4, 2.2, 2, 1.8, 1.6]);
+/** Each combo milestone reached adds this much to every piece's points (×1.25, ×1.5…). */
+export const COMBO_PAY = 0.25;
 /** Hits in a combo that unlock a power: rapid fire, spread shot, shield, smart bomb, then both guns. */
 export const COMBO_TIERS = [5, 10, 16, 24, 34] as const;
-export type Power = 'rapid' | 'spread' | 'shield' | 'bomb' | 'frenzy';
 const TIER_POWERS: readonly Power[] = ['rapid', 'spread', 'shield', 'bomb', 'frenzy'];
 /** Seconds a rapid fire or spread shot lasts. */
 export const POWER_S = 8;
@@ -60,175 +90,50 @@ export const POWER_S = 8;
 export const BOMB_R = 120;
 
 /** Big rocks at the start, their speed, and the par time (seconds) for the time bonus. */
-export const bigFor = (d: Difficulty) => byLevel(d, [4, 5, 6, 7, 8]);
-const speedFor = (d: Difficulty) => byLevel(d, [26, 32, 38, 45, 52]);
-export const parFor = (d: Difficulty) => byLevel(d, [45, 55, 65, 75, 85]);
+export const bigFor = (d: Difficulty) => byLevel(d, [4, 5, 7, 9, 10]);
+const speedFor = (d: Difficulty) => byLevel(d, [26, 34, 44, 56, 66]);
+export const parFor = (d: Difficulty) => byLevel(d, [45, 52, 58, 64, 68]);
 
-/** The kinds of field a level can deal. */
-export const KINDS = [
-  { id: 'belt', weight: 2 },
-  { id: 'swarm' },
-  { id: 'minefield', min: 2 },
-  { id: 'hunter', min: 2 },
-  { id: 'iron', min: 3 },
-  { id: 'well', min: 3 },
-] as const satisfies readonly Kind[];
-export type KindId = (typeof KINDS)[number]['id'];
+/** Rocks fly this much faster under the fast twist. */
+const FAST = 1.2;
 
-export interface Rock {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  /** 3 big, 2 medium, 1 small. */
-  size: number;
-  /** Outline: one radius factor per vertex (irregular polygon). */
-  shape: number[];
-  rot: number;
-  spin: number;
-  /** Iron rock: each piece takes two hits. */
-  iron: boolean;
-  /** Hits left (2 for a fresh iron piece). */
-  hp: number;
+/** The twists that make sense on a field (no second saucer, minefield or well). */
+export function twistsFor(kind: KindId, layout: Layout | null): TwistId[] {
+  const has = (ch: string) => !!layout?.map.some((row) => row.includes(ch));
+  return TWISTS.filter(
+    (t) =>
+      !(t === 'saucer' && kind === 'hunter') &&
+      !(t === 'mines' && (kind === 'minefield' || has('*'))) &&
+      !(t === 'well' && (kind === 'well' || kind === 'mother' || has('@') || has('M'))),
+  );
 }
 
-interface Bullet {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  life: number;
-}
-
-/** The saucer: drifts across, wobbling, and fires at the ship. Must be shot down to clear. */
-export interface Ufo {
-  x: number;
-  y: number;
-  /** Lane it wobbles around. */
-  y0: number;
-  vx: number;
-  hp: number;
-  max: number;
-  cool: number;
-  t: number;
-}
-
-interface Mine {
-  x: number;
-  y: number;
-  /** Phase of its blink. */
-  ph: number;
-}
-
-export interface State {
-  d: Difficulty;
-  kind: KindId;
-  rocks: Rock[];
-  bullets: Bullet[];
-  /** Saucer shots. */
-  shots: Bullet[];
-  ufo: Ufo | null;
-  /** Seconds until the saucer shows up (−1: none to come). */
-  ufoDue: number;
-  mines: Mine[];
-  /** Gravity well centre, or null. */
-  well: { x: number; y: number } | null;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  /** Heading in radians, 0 = up, clockwise. */
-  a: number;
-  alive: boolean;
-  /** Seconds of safety left (blinks, rocks pass through). */
-  safe: number;
-  /** Seconds since the ship was lost (waiting to respawn). */
-  wait: number;
-  cool: number;
-  /** Keyboard: turn -1/0/1, thrust and fire held. */
-  turn: number;
-  thrust: boolean;
-  fire: boolean;
-  /** Touch: where the finger is held (null when not touching). */
-  pointer: { x: number; y: number } | null;
-  /** The ship thrusted this step (for the flame). */
-  burning: boolean;
-  /** Hits in a row, each within `COMBO_WINDOW` of the last; seconds left; milestones reached. */
-  combo: number;
-  comboLeft: number;
-  tier: number;
-  /** Seconds of rapid fire and spread shot left; a shield that soaks one hit. */
-  rapid: number;
-  spread: number;
-  shield: boolean;
-  lives: number;
-  score: number;
-  time: number;
-  rng: Rng;
-}
-
-/** Wrapped difference b − a along an axis of length `size`, in [−size/2, size/2). */
-export const wrapD = (a: number, b: number, size: number) => ((((b - a + size / 2) % size) + size) % size) - size / 2;
-const wrap = (v: number, size: number) => ((v % size) + size) % size;
-/** Wrapped distance between two points of the field. */
-const dist = (ax: number, ay: number, bx: number, by: number) => Math.hypot(wrapD(ax, bx, W), wrapD(ay, by, H));
-/** Smallest signed angle from a to b. */
-export const angleTo = (a: number, b: number) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
-
-function makeRock(rng: Rng, x: number, y: number, size: number, dir: number, speed: number, iron = false): Rock {
-  const n = rng.int(9, 12);
-  const shape: number[] = [];
-  for (let i = 0; i < n; i++) shape.push(0.72 + rng.next() * 0.34);
-  return {
-    x,
-    y,
-    vx: Math.sin(dir) * speed,
-    vy: -Math.cos(dir) * speed,
-    size,
-    shape,
-    rot: rng.next() * Math.PI * 2,
-    spin: (rng.next() - 0.5) * (4 - size) * 0.9,
-    iron,
-    hp: iron ? 2 : 1,
-  };
-}
-
-/** Rocks in a ring around (never on) the centre, mostly heading sideways so none starts on a collision course. */
-function ring(rng: Rng, n: number, size: number, sp: number, from: number, to: number): Rock[] {
-  const rocks: Rock[] = [];
-  const turn0 = rng.next() * Math.PI * 2;
-  for (let i = 0; i < n; i++) {
-    const at = turn0 + (i * Math.PI * 2) / n + (rng.next() - 0.5) * 0.6;
-    const d = from + rng.next() * (to - from);
-    const x = wrap(W / 2 + Math.sin(at) * d, W);
-    const y = wrap(H / 2 - Math.cos(at) * d, H);
-    const dir = at + (rng.chance(0.5) ? 1 : -1) * (Math.PI / 2 + (rng.next() - 0.5) * 0.8);
-    rocks.push(makeRock(rng, x, y, size, dir, sp * (0.8 + rng.next() * 0.4)));
-  }
-  return rocks;
-}
-
-/** A spot at least `min` from the centre and `gap` from every spot in `taken`. */
-function spot(rng: Rng, min: number, gap: number, taken: { x: number; y: number }[]) {
-  for (let i = 0; ; i++) {
-    const p = { x: 20 + rng.next() * (W - 40), y: 24 + rng.next() * (H - 48) };
-    if (i > 200) return p;
-    if (dist(p.x, p.y, W / 2, H / 2) < min) continue;
-    if (taken.some((q) => dist(p.x, p.y, q.x, q.y) < gap)) continue;
-    return p;
-  }
-}
-
-/** Deal a level: its kind, then rocks (and mines, a saucer or a well) around the ship, all from the seed. */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
+/**
+ * Deal a level: its kind (a hand-made field for `pack`), a twist at Expert and Master, then rocks (and
+ * mines, a saucer or a well) around the ship, all from the seed. `opts` pins the twist or the layout.
+ */
+export function createLevel(
+  d: Difficulty,
+  rng: Rng,
+  kindId?: KindId,
+  opts: { twist?: TwistId | null | undefined; layout?: string | undefined } = {},
+): State {
   const kind = kindId ?? dealKind(rng, d, KINDS).id;
   const n = bigFor(d);
   const sp = speedFor(d);
+  const fits = layoutsAt(d);
+  const pinned = PACK.find((l) => l.id === opts.layout);
+  const layout = kind === 'pack' ? (pinned ?? (fits.length ? rng.pick(fits) : PACK[0])) : null;
+  const twist = opts.twist !== undefined ? opts.twist : d >= 4 ? rng.pick(twistsFor(kind, layout)) : null;
   let rocks: Rock[];
-  const mines: Mine[] = [];
+  let mines: Mine[] = [];
   let well: State['well'] = null;
   let ufoDue = -1;
+  const incoming: Incoming[] = [];
   switch (kind) {
+    case 'pack':
+      ({ rocks, mines, well } = packField(rng, layout ?? PACK[0], sp, rockPoints(d)));
+      break;
     case 'swarm':
       // Twice as many medium rocks, a bit quicker: about the same points and hits as the big ones.
       rocks = ring(rng, n * 2, 2, sp * 1.15, 100, 175);
@@ -241,12 +146,12 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     case 'iron': {
       // Two iron rocks (two hits a piece, 1.5× points) in place of three plain ones: same points.
       rocks = ring(rng, n - 1, 3, sp, 120, 170);
-      for (const k of rng.shuffle(rocks.map((_, i) => i)).slice(0, 2)) Object.assign(rocks[k], { iron: true, hp: 2 });
+      for (const k of rng.shuffle(rocks.map((_, i) => i)).slice(0, 2)) Object.assign(rocks[k], { iron: true, hp: 2, max: 2 });
       break;
     }
     case 'minefield': {
       rocks = ring(rng, n, 3, sp, 120, 170);
-      const count = byLevel(d, [4, 4, 5, 6, 6]);
+      const count = byLevel(d, [4, 5, 6, 7, 8]);
       for (let i = 0; i < count; i++) mines.push({ ...spot(rng, 80, 46, mines), ph: rng.next() * Math.PI * 2 });
       break;
     }
@@ -254,13 +159,71 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
       rocks = ring(rng, n, 3, sp * 0.9, 120, 170);
       well = spot(rng, 115, 0, []);
       break;
-    default:
-      rocks = ring(rng, n, 3, sp, 120, 170);
+    case 'crystal': {
+      // Crystal rocks split in three: each one is worth about two plain ones.
+      const c = Math.floor(n / 2);
+      rocks = [...ring(rng, c, 3, sp * 0.9, 125, 170, { crystal: true }), ...ring(rng, n - 2 * c, 3, sp, 120, 170)];
+      break;
+    }
+    case 'seekers':
+      // Two big rocks become four medium seekers that steer at the ship.
+      rocks = [...ring(rng, n - 2, 3, sp, 120, 170), ...ring(rng, 4, 2, sp * 0.8, 130, 175, { seek: true })];
+      break;
+    case 'storm': {
+      // Half the rocks at the start, circling as one wall; the rest blow in from the edges one by one.
+      const now = Math.ceil(n / 2);
+      rocks = ring(rng, now, 3, sp, 120, 170, {}, true);
+      for (let i = now; i < n; i++) incoming.push({ t: stormGap(d), rock: edgeRock(rng, sp) });
+      break;
+    }
+    case 'mother': {
+      // The mother rock takes many hits, then splits into three big ones.
+      const at = rng.next() * Math.PI * 2;
+      const r = 150 + rng.next() * 15;
+      const x = wrap(W / 2 + Math.sin(at) * r, W);
+      const y = wrap(H / 2 - Math.cos(at) * r, H);
+      rocks = [makeRock(rng, x, y, 4, at + Math.PI / 2, sp * 0.4), ...ring(rng, n - 3, 3, sp, 120, 170)];
+      break;
+    }
+    default: {
+      // From Hard up the belt circles the ship as one wall half the time, and a big rock comes as two medium ones.
+      const orbit = d >= 3 && rng.chance(0.5);
+      const pairs = d >= 3 ? 1 : 0;
+      rocks = [...ring(rng, n - pairs, 3, sp, 120, 170, {}, orbit), ...ring(rng, pairs * 2, 2, sp * 1.1, 100, 175)];
+    }
   }
+  let speedK = 1;
+  if (twist === 'fast') {
+    speedK = FAST;
+    for (const r of [...rocks, ...incoming.map((i) => i.rock)]) {
+      r.vx *= FAST;
+      r.vy *= FAST;
+    }
+  } else if (twist === 'saucer') {
+    // The saucer takes the place of one plain big rock.
+    const k = rocks.findIndex((r) => r.size === 3 && !r.iron && !r.crystal);
+    if (k >= 0) rocks.splice(k, 1);
+    else {
+      // No plain one: a crystal rock turns plain instead (it loses about a big rock's worth).
+      const c = rocks.find((r) => r.crystal);
+      if (c) c.crystal = false;
+    }
+    ufoDue = 7;
+  } else if (twist === 'mines') {
+    for (let i = 0; i < 3; i++) mines.push({ ...spot(rng, 90, 46, mines), ph: rng.next() * Math.PI * 2 });
+  } else if (twist === 'well') well = spot(rng, 115, 0, []);
+  const lives = livesFor(d);
   return {
     d,
     kind,
+    layout,
+    twist,
     rocks,
+    incoming,
+    speedK,
+    bulletLife: twist === 'short' ? SHORT_LIFE : BULLET_LIFE,
+    drag: twist === 'slick' ? SLICK_DRAG : DRAG,
+    window: comboWindow(d),
     bullets: [],
     shots: [],
     ufo: null,
@@ -287,44 +250,12 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     rapid: 0,
     spread: 0,
     shield: false,
-    lives: LIVES,
+    lives,
+    maxLives: lives,
     score: 0,
     time: 0,
     rng,
   };
-}
-
-/** Something blew up here: for the card's debris. */
-interface Blast {
-  x: number;
-  y: number;
-  r: number;
-  what: 'rock' | 'ship' | 'mine' | 'ufo';
-  /** Points it scored (0 for the ship). */
-  pts: number;
-  iron?: boolean;
-}
-
-/** What one step changed, for the card. */
-export interface StepEvents {
-  blasts: Blast[];
-  /** Shots that dented an iron rock or the saucer without breaking it. */
-  dents: { x: number; y: number }[];
-  hit: boolean;
-  /** Combo milestone reached this step (1-based) and the power it gave; 0 / null for none. */
-  tier: number;
-  power: Power | null;
-  /** The combo ended this step (it was at least this long). */
-  comboEnd: number;
-  /** The saucer showed up, or fired. */
-  ufoIn: boolean;
-  ufoFired: boolean;
-  /** The shield soaked a hit. */
-  shielded: boolean;
-  died: boolean;
-  respawned: boolean;
-  cleared: boolean;
-  over: boolean;
 }
 
 /** The ship's controls this step, merging keys and the held finger. */
@@ -354,7 +285,7 @@ export function grant(s: State, p: Power, ev?: StepEvents) {
 /** Count `n` hits towards the combo; a milestone grants its power. */
 function comboHit(s: State, n: number, ev: StepEvents) {
   s.combo += n;
-  s.comboLeft = COMBO_WINDOW;
+  s.comboLeft = s.window;
   while (s.tier < COMBO_TIERS.length && s.combo >= COMBO_TIERS[s.tier]) {
     s.tier++;
     const p = TIER_POWERS[s.tier - 1];
@@ -370,7 +301,10 @@ function comboBreak(s: State, ev: StepEvents) {
   s.comboLeft = 0;
 }
 
-/** Break rock `i`: two smaller ones fly apart (small ones just vanish). Returns false for a dent on iron. */
+/** Points scored now: the combo's milestones pay extra. */
+const pay = (s: State, pts: number) => Math.round(pts * (1 + COMBO_PAY * s.tier));
+
+/** Break rock `i`: smaller ones fly apart (small ones just vanish). Returns false for a dent. */
 function breakRock(s: State, i: number, ev: StepEvents, force = false): boolean {
   const r = s.rocks[i];
   if (r.hp > 1 && !force) {
@@ -379,16 +313,20 @@ function breakRock(s: State, i: number, ev: StepEvents, force = false): boolean 
     return false;
   }
   s.rocks.splice(i, 1);
-  const pts = Math.round(POINTS[r.size] * (r.iron ? IRON_PAY : 1));
+  const pts = pay(s, Math.round(POINTS[r.size] * (r.iron ? IRON_PAY : 1)));
   s.score += pts;
   ev.hit = true;
-  ev.blasts.push({ x: r.x, y: r.y, r: ROCK_R[r.size], what: 'rock', pts, iron: r.iron });
-  if (r.size <= 1) return true;
+  ev.blasts.push({ x: r.x, y: r.y, r: ROCK_R[r.size], what: 'rock', pts, rock: r });
+  const kids = splitsOf(r);
+  if (!kids) return true;
   const dir = Math.atan2(r.vx, -r.vy);
-  const sp = Math.max(Math.hypot(r.vx, r.vy) * 1.3, speedFor(s.d) * (r.size === 3 ? 1.3 : 1.7));
-  for (const k of [-1, 1]) {
-    const d2 = dir + k * (0.45 + s.rng.next() * 0.5);
-    s.rocks.push(makeRock(s.rng, r.x, r.y, r.size - 1, d2, sp * (0.9 + s.rng.next() * 0.2), r.iron));
+  const base = speedFor(s.d) * s.speedK * (r.size >= 3 ? 1.3 : 1.7);
+  const sp = Math.max(Math.hypot(r.vx, r.vy) * 1.3, base) * (r.crystal ? 1.15 : 1);
+  const fan = kids === 3 ? [-1, 0, 1] : [-1, 1];
+  const trait: Trait = { iron: r.iron, crystal: r.crystal, seek: r.seek };
+  for (const k of fan) {
+    const d2 = dir + (kids === 3 ? k * 0.85 + (s.rng.next() - 0.5) * 0.3 : k * (0.45 + s.rng.next() * 0.5));
+    s.rocks.push(makeRock(s.rng, r.x, r.y, r.size - 1, d2, sp * (0.9 + s.rng.next() * 0.2), trait));
   }
   return true;
 }
@@ -404,9 +342,10 @@ function hitUfo(s: State, ev: StepEvents, dmg = 1): boolean {
   }
   s.ufo = null;
   s.shots = [];
-  s.score += UFO_POINTS;
+  const pts = pay(s, UFO_POINTS);
+  s.score += pts;
   ev.hit = true;
-  ev.blasts.push({ x: u.x, y: u.y, r: UFO_R * 2, what: 'ufo', pts: UFO_POINTS });
+  ev.blasts.push({ x: u.x, y: u.y, r: UFO_R * 2, what: 'ufo', pts });
   return true;
 }
 
@@ -456,22 +395,6 @@ const centreClear = (s: State) =>
   s.rocks.every((r) => dist(W / 2, H / 2, r.x, r.y) > CLEAR_R + ROCK_R[r.size]) &&
   (!s.ufo || dist(W / 2, H / 2, s.ufo.x, s.ufo.y) > CLEAR_R);
 
-const blankEvents = (): StepEvents => ({
-  blasts: [],
-  dents: [],
-  hit: false,
-  tier: 0,
-  power: null,
-  comboEnd: 0,
-  ufoIn: false,
-  ufoFired: false,
-  shielded: false,
-  died: false,
-  respawned: false,
-  cleared: false,
-  over: false,
-});
-
 /** Saucer: shows up from a side edge, drifts across with a wobble, fires at the ship. */
 function moveUfo(s: State, dt: number, ev: StepEvents) {
   if (!s.ufo && s.ufoDue >= 0) {
@@ -480,8 +403,8 @@ function moveUfo(s: State, dt: number, ev: StepEvents) {
     if (s.ufoDue <= 0) {
       const left = s.rng.chance(0.5);
       const lane = s.rng.pick([0.18, 0.3, 0.7, 0.82]) * H;
-      const hp = byLevel(s.d, [3, 3, 3, 4, 4]);
-      s.ufo = { x: left ? 0 : W, y: lane, y0: lane, vx: (left ? 1 : -1) * (38 + s.d * 5), hp, max: hp, cool: 1.4, t: 0 };
+      const hp = byLevel(s.d, [3, 3, 4, 5, 6]);
+      s.ufo = { x: left ? 0 : W, y: lane, y0: lane, vx: (left ? 1 : -1) * (36 + s.d * 8), hp, max: hp, cool: 1.4, t: 0 };
       s.ufoDue = -1;
       ev.ufoIn = true;
     }
@@ -493,10 +416,42 @@ function moveUfo(s: State, dt: number, ev: StepEvents) {
   u.y = wrap(u.y0 + Math.sin(u.t * 1.7) * 28, H);
   u.cool -= dt;
   if (u.cool <= 0 && s.alive && s.safe <= 0) {
-    u.cool = byLevel(s.d, [2.8, 2.6, 2.4, 2.1, 1.9]);
+    u.cool = byLevel(s.d, [2.8, 2.4, 2, 1.6, 1.3]);
+    const v = ufoShotV(s.d);
     const aim = Math.atan2(wrapD(u.x, s.x, W), -wrapD(u.y, s.y, H)) + (s.rng.next() - 0.5) * 0.35;
-    s.shots.push({ x: u.x, y: u.y, vx: Math.sin(aim) * UFO_SHOT_V, vy: -Math.cos(aim) * UFO_SHOT_V, life: UFO_SHOT_LIFE });
+    s.shots.push({ x: u.x, y: u.y, vx: Math.sin(aim) * v, vy: -Math.cos(aim) * v, life: UFO_SHOT_LIFE });
     ev.ufoFired = true;
+  }
+}
+
+/** Storm: the next rock blows in when its timer runs out (sooner when the field is nearly empty). */
+function moveStorm(s: State, dt: number, ev: StepEvents) {
+  const next = s.incoming[0];
+  if (!next) return;
+  if (s.rocks.length <= 2) next.t = Math.min(next.t, 1);
+  if ((next.t -= dt) > 0) return;
+  s.incoming.shift();
+  const r = next.rock;
+  // Never on top of the ship: come in on the far side instead.
+  if (dist(r.x, r.y, s.x, s.y) < 120) r.x = wrap(r.x + W / 2, W);
+  if (dist(r.x, r.y, s.x, s.y) < 120) r.y = wrap(r.y + H / 2, H);
+  s.rocks.push(r);
+  ev.arrived = true;
+}
+
+/** Seekers steer at the ship (while it flies), up to a little over the level's rock speed. */
+function seek(s: State, r: Rock, dt: number) {
+  if (!r.seek || !s.alive) return;
+  const dx = wrapD(r.x, s.x, W);
+  const dy = wrapD(r.y, s.y, H);
+  const n = Math.hypot(dx, dy) || 1;
+  r.vx += (dx / n) * SEEK * dt;
+  r.vy += (dy / n) * SEEK * dt;
+  const cap = speedFor(s.d) * s.speedK * 1.1;
+  const v = Math.hypot(r.vx, r.vy);
+  if (v > cap) {
+    r.vx *= cap / v;
+    r.vy *= cap / v;
   }
 }
 
@@ -540,7 +495,7 @@ export function step(s: State, dt: number): StepEvents {
     const [gx, gy] = pull(s, s.x, s.y);
     s.vx += gx * dt;
     s.vy += gy * dt;
-    const k = Math.exp(-DRAG * dt);
+    const k = Math.exp(-s.drag * dt);
     s.vx *= k;
     s.vy *= k;
     const v = Math.hypot(s.vx, s.vy);
@@ -563,7 +518,7 @@ export function step(s: State, dt: number): StepEvents {
           y: s.y + hy * SHIP_R,
           vx: bx * BULLET_V + s.vx * 0.4,
           vy: by * BULLET_V + s.vy * 0.4,
-          life: BULLET_LIFE,
+          life: s.bulletLife,
         });
       }
     }
@@ -571,13 +526,16 @@ export function step(s: State, dt: number): StepEvents {
     s.wait += dt;
     const forced = s.wait >= FORCE_S;
     if (s.wait >= RESPAWN_S && (forced || centreClear(s))) {
-      Object.assign(s, { alive: true, x: W / 2, y: H / 2, vx: 0, vy: 0, a: 0, safe: forced ? SAFE_S + 1 : SAFE_S, wait: 0 });
+      const safe = safeFor(s.d) + (forced ? 1 : 0);
+      Object.assign(s, { alive: true, x: W / 2, y: H / 2, vx: 0, vy: 0, a: 0, safe, wait: 0 });
       ev.respawned = true;
     }
   }
 
-  const cap = speedFor(s.d) * 3;
+  moveStorm(s, dt, ev);
+  const cap = speedFor(s.d) * s.speedK * 3;
   for (const r of s.rocks) {
+    seek(s, r, dt);
     if (s.well) {
       const [gx, gy] = pull(s, r.x, r.y);
       r.vx += gx * dt;
@@ -647,7 +605,8 @@ export function step(s: State, dt: number): StepEvents {
     const core = !!s.well && dist(s.well.x, s.well.y, s.x, s.y) < CORE_R;
     if (i >= 0 || m >= 0 || shot >= 0 || ufo || core) {
       const over = crash(s, ev);
-      if (i >= 0) breakRock(s, i, ev, true);
+      // A ramming ship only dents the mother rock.
+      if (i >= 0) breakRock(s, i, ev, s.rocks[i].size <= 3);
       if (m >= 0) detonate(s, m, ev);
       if (shot >= 0) s.shots.splice(shot, 1);
       if (ufo) hitUfo(s, ev);
@@ -666,22 +625,21 @@ export function step(s: State, dt: number): StepEvents {
     }
   }
 
-  if (!s.rocks.length && !s.ufo && s.ufoDue < 0) {
+  if (!s.rocks.length && !s.incoming.length && !s.ufo && s.ufoDue < 0) {
     s.score += s.lives * LIFE_BONUS + Math.max(0, Math.round((parFor(s.d) - s.time) * TIME_POINTS));
     ev.cleared = true;
   }
   return ev;
 }
 
-/** Rocks (and the saucer) still to shoot. */
-export const targetsLeft = (s: State) => s.rocks.length + (s.ufo || s.ufoDue >= 0 ? 1 : 0);
+/** Rocks (and the saucer) still to shoot, counting storm rocks still to come. */
+export const targetsLeft = (s: State) => s.rocks.length + s.incoming.length + (s.ufo || s.ufoDue >= 0 ? 1 : 0);
 
-/** Points still on the field if every rock and the saucer are shot (mines not counted). */
+/** Points still on the field if every rock and the saucer are shot (mines and combo pay not counted). */
 export function worth(s: State): number {
-  const family = (size: number): number => POINTS[size] + (size > 1 ? 2 * family(size - 1) : 0);
-  const rocks = s.rocks.reduce((t, r) => t + Math.round(family(r.size) * (r.iron ? IRON_PAY : 1)), 0);
+  const rocks = [...s.rocks, ...s.incoming.map((i) => i.rock)].reduce((t, r) => t + family(r), 0);
   return rocks + (s.ufo || s.ufoDue >= 0 ? UFO_POINTS : 0);
 }
 
 /** Every rock's points if all of them are shot: big 20, two medium 50, four small 100. */
-export const rockPoints = (d: Difficulty) => bigFor(d) * (POINTS[3] + 2 * POINTS[2] + 4 * POINTS[1]);
+export const rockPoints = (d: Difficulty) => bigFor(d) * BIG;

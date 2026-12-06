@@ -6,18 +6,17 @@ import { comboPop, comboTier } from '../../kits/combo/combo';
 import { keyDir } from '../../kits/gesture/gesture';
 import { glyphPath } from '../../kits/glyph/glyph';
 import { haptic, sfx } from '../../kits/sound/sound';
-import { KIND_NAMES, POWER_NAMES } from './names';
+import { drawWind, marks } from './draw';
+import { POWER_NAMES, variantOf } from './names';
 import {
   COMBO_POINTS,
   createLevel,
   DOUBLE_S,
   drag,
-  FRUIT_POINTS,
-  fruitsFor,
   GOLD_POINTS,
   H,
   LIFE_BONUS,
-  LIVES,
+  visible,
   type Piece,
   press,
   release,
@@ -26,8 +25,6 @@ import {
   step,
   STREAK_TIERS,
   toCome,
-  TOUGH_POINTS,
-  toughFor,
   W,
 } from './rules';
 
@@ -61,9 +58,6 @@ interface Splat {
   t: number;
 }
 
-const round10 = (n: number) => Math.round(n / 10) * 10;
-const base = (d: Parameters<GameDef['stars']>[0]) => fruitsFor(d) * FRUIT_POINTS + toughFor(d) * (TOUGH_POINTS - FRUIT_POINTS);
-
 export const slice: GameDef = {
   id: 'slice',
   get name() {
@@ -84,12 +78,12 @@ export const slice: GameDef = {
         'Des fruits sont lancés d’en bas : tranchez-les avant qu’ils retombent. Chaque fruit raté coûte un cœur.',
       ),
       L(
-        'Dark bombs with a lit fuse must not be sliced: each costs a heart, and on Master it ends the run.',
-        'Ne tranchez pas les bombes foncées à la mèche allumée : chacune coûte un cœur, et en Maître elle termine la partie.',
+        'Dark bombs with a lit fuse must not be sliced: each costs a heart, and from Expert up it ends the run. Spotted poison fruit cost a heart too.',
+        'Ne tranchez pas les bombes foncées à la mèche allumée : chacune coûte un cœur, et dès Expert elle termine la partie. Les fruits tachetés empoisonnés coûtent aussi un cœur.',
       ),
       L(
-        `Fruit with a thick rind needs two cuts. Bonus fruit: gold is worth ${GOLD_POINTS}, frost slows time. Missing them is free.`,
-        `Les fruits à l’écorce épaisse demandent deux coupes. Fruits bonus : l’or vaut ${GOLD_POINTS}, le givre ralentit le temps. Les rater ne coûte rien.`,
+        `Fruit with a thick rind needs two cuts. Bonus fruit: gold is worth ${GOLD_POINTS}, frost slows time. Missing them is free. Some runs bring seamed fruit that burst into seeds, giant melons, wind, or a hand-made pattern; Expert and Master add a twist.`,
+        `Les fruits à l’écorce épaisse demandent deux coupes. Fruits bonus : l’or vaut ${GOLD_POINTS}, le givre ralentit le temps. Les rater ne coûte rien. Certaines parties amènent des fruits à pépins, des melons géants, du vent ou une série dessinée; Expert et Maître ajoutent une variante.`,
       ),
       L('Swipe quickly across the fruit: a slow drag doesn’t cut.', 'Glissez vite à travers les fruits : un glissement lent ne coupe pas.'),
       L(
@@ -112,17 +106,21 @@ export const slice: GameDef = {
       ),
     ],
   }),
-  // Streak rewards (frenzy fruit, double points) are part of a good run's score, so the goals scale with the base.
-  stars: (d) => {
-    const b = base(d);
-    return [round10(b * 1.4) + 2 * LIFE_BONUS, round10(b * 2.3) + 3 * LIFE_BONUS];
-  },
+  // Two: about a clean clear that slices each fruit on its own. Three: the best long-stroke runs of the
+  // hardest kind (frenzies and double points included), well above a clean clear.
+  stars: (d) =>
+    byLevel(d, [
+      [350, 480],
+      [540, 680],
+      [900, 1230],
+      [1050, 1500],
+      [1250, 1850],
+    ] as const),
   // A little longer than the throws: slow motion stretches the run.
   par: (d) => byLevel(d, [28, 28, 28, 26, 26]),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s));
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     const held = new Set<number>();
@@ -346,9 +344,13 @@ export const slice: GameDef = {
 
       for (const h of halves) half(g, h);
       for (const p of s.live) {
+        g.globalAlpha = visible(s, p);
         if (p.kind === 'bomb') bomb(g, p);
         else fruit(g, p);
+        g.globalAlpha = 1;
+        marks(g, arena, p);
       }
+      drawWind(g, arena, s);
       // The blade's trail: a tapering streak, dull when too slow to cut.
       const now = arena.time;
       const sharp = s.hot > 0;
@@ -476,7 +478,7 @@ export const slice: GameDef = {
     };
 
     ctx.score(0);
-    ctx.lives(s.lives, LIVES);
+    ctx.lives(s.lives, s.maxLives);
     status();
     return {
       draw,
@@ -592,7 +594,7 @@ export const slice: GameDef = {
           if (p.kind === 'bomb' && Math.sin(arena.time * 23 + p.x) > 0.8)
             fx.burst(p.x + p.r * 0.45, p.y - p.r * 1.5, c.accent, 1, 50, 2, 0.25, 'spark', 0);
         if (s.score !== score) ctx.score(s.score);
-        if (s.lives !== lives) ctx.lives(s.lives, LIVES);
+        if (s.lives !== lives) ctx.lives(s.lives, s.maxLives);
         status();
         if (ev.won) {
           ended = true;
