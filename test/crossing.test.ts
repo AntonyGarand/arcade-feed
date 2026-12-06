@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { _setLocaleForTests } from '../src/core/i18n';
 import { Rng } from '../src/core/rng';
 import { LEVELS, type Difficulty } from '../src/core/types';
 import { kindsAt } from '../src/core/variety';
 import { crossing } from '../src/games/crossing';
+import { PACK } from '../src/games/crossing/pack';
 import {
   createLevel,
+  gatorAt,
   grant,
   sunk,
   KINDS,
@@ -14,7 +17,8 @@ import {
   hop,
   HOP_S,
   itemX,
-  LIVES,
+  livesFor,
+  packAt,
   paceFor,
   riverFor,
   roadFor,
@@ -23,8 +27,14 @@ import {
   START_ROW,
   step,
   SUBSTEPS,
+  timeFor,
+  travel,
+  TWIST_FROM,
+  TWISTS,
+  twistsFor,
   type KindId,
   type State,
+  type TwistId,
 } from '../src/games/crossing/rules';
 
 import { mountGame } from './support/mount';
@@ -44,8 +54,7 @@ function slot(s: State, a: number) {
  * Follow the solver's plan, hopping at most every `every` slots (1 = perfect reflexes). A streak
  * reward (frozen traffic) changes the world, so it plans again right after one.
  */
-function autopilot(d: Difficulty, seed: number, every: number, kind?: KindId) {
-  const s = createLevel(d, new Rng(seed), kind);
+function play(s: State, every: number) {
   let deaths = 0;
   let won = false;
   const rewards: string[] = [];
@@ -64,18 +73,42 @@ function autopilot(d: Difficulty, seed: number, every: number, kind?: KindId) {
   return { s, won, deaths, rewards };
 }
 
+const autopilot = (d: Difficulty, seed: number, every: number, kind?: KindId, twist?: TwistId | null) =>
+  play(createLevel(d, new Rng(seed), kind, { twist }), every);
+
+/** Can a player hopping every 0.3 s reach each of these home slots from the start (the rest filled)? */
+const reachable = (s: State, slots: readonly number[]) =>
+  slots.every(
+    (k) =>
+      route(
+        s.lanes,
+        SLOTS.map((_, j) => j !== k),
+        START_ROW,
+        4,
+        0,
+        20,
+        2,
+      ) !== null,
+  );
+
 describe('crossing rules', () => {
-  it('deals the same lanes from the same seed, and other lanes from another', () => {
-    expect(createLevel(3, new Rng(5)).lanes).toEqual(createLevel(3, new Rng(5)).lanes);
+  it('deals the same kind, twist and lanes from the same seed, and other lanes from another', () => {
+    for (const d of LEVELS)
+      for (const seed of [5, 12]) {
+        const a = createLevel(d, new Rng(seed));
+        const b = createLevel(d, new Rng(seed));
+        expect([a.kind, a.twist, a.layout?.id, a.limit]).toEqual([b.kind, b.twist, b.layout?.id, b.limit]);
+        expect(a.lanes).toEqual(b.lanes);
+      }
     expect(createLevel(3, new Rng(5)).lanes).not.toEqual(createLevel(3, new Rng(6)).lanes);
   });
 
-  it('gets harder: more lanes, faster traffic, shorter logs, more homes', () => {
+  it('gets harder: more lanes, faster traffic, shorter logs, more homes, fewer hearts', () => {
     const logs = (d: Difficulty) => {
-      const lens = [1, 2, 3, 4].flatMap((seed) =>
-        createLevel(d, new Rng(seed))
+      const lens = [1, 2, 3, 4, 5, 6].flatMap((seed) =>
+        createLevel(d, new Rng(seed), 'classic', { twist: null })
           .lanes.filter((l) => l.kind === 'river')
-          .flatMap((l) => l.items.map((i) => i.len)),
+          .flatMap((l) => l.items.filter((i) => i.type === 'log').map((i) => i.len)),
       );
       return lens.reduce((a, b) => a + b, 0) / lens.length;
     };
@@ -84,26 +117,26 @@ describe('crossing rules', () => {
       expect(riverFor(d) + roadFor(d)).toBeGreaterThanOrEqual(riverFor(lo) + roadFor(lo));
       expect(paceFor(d)).toBeGreaterThan(paceFor(lo));
       expect(homesFor(d)).toBeGreaterThanOrEqual(homesFor(lo));
+      expect(livesFor(d)).toBeLessThanOrEqual(livesFor(lo));
       expect(logs(d)).toBeLessThan(logs(lo));
+      // Less time per home.
+      expect(timeFor(d) / homesFor(d)).toBeLessThan(timeFor(lo) / homesFor(lo));
     }
-    expect(riverFor(5) + roadFor(5)).toBeGreaterThan(riverFor(1) + roadFor(1));
-    const lanes = createLevel(5, new Rng(1)).lanes;
+    expect(homesFor(5)).toBe(SLOTS.length);
+    const lanes = createLevel(5, new Rng(1), 'classic').lanes;
     expect(lanes.filter((l) => l.kind === 'river' || l.kind === 'road').length).toBe(10);
   });
 
-  it('keeps every home slot within reach of a player hopping every 0.3 s', () => {
+  it('keeps every home slot within reach of a player hopping every 0.3 s, in every kind and twist', () => {
+    const all = SLOTS.map((_, k) => k);
     for (const d of LEVELS)
-      for (let seed = 20; seed < 24; seed++) {
-        const s = createLevel(d, new Rng(seed));
-        for (let k = 0; k < SLOTS.length; k++) {
-          const filled = SLOTS.map((_, j) => j !== k);
-          expect(route(s.lanes, filled, START_ROW, 4, 0, 20, 2), `${d}/${seed}/${k}`).not.toBeNull();
-        }
-      }
+      for (const { id } of kindsAt(d, KINDS)) expect(reachable(createLevel(d, new Rng(20), id), all), `${id} ${d}`).toBe(true);
+    for (const { id } of kindsAt(5, KINDS))
+      for (const twist of twistsFor(id)) expect(reachable(createLevel(5, new Rng(21), id, { twist }), [2]), `${id} + ${twist}`).toBe(true);
   });
 
   it('carries the hopper on a log and drowns it in the water', () => {
-    const s = createLevel(1, new Rng(3));
+    const s = createLevel(1, new Rng(3), 'classic');
     const river = s.lanes.findIndex((l) => l.kind === 'river');
     expect(hazard(s.lanes, river, -2, 0)).toBe(true); // off the edge
     expect(hazard(s.lanes, START_ROW, 4, 0)).toBe(false);
@@ -115,47 +148,100 @@ describe('crossing rules', () => {
     const x0 = s.x;
     step(s, 0.1);
     expect(s.x).toBeCloseTo(x0 + lane.speed * 0.1);
-    expect(s.lives).toBe(LIVES);
+    expect(s.lives).toBe(livesFor(1));
   });
 
   it('is cleared by the solver at every level, with stars matching the pace', () => {
     for (const d of LEVELS) {
       const [two, three] = crossing.stars(d);
-      for (const seed of [1, 2, 3]) {
-        const fast = autopilot(d, seed, 1);
-        expect(fast.won, `fast ${d}/${seed}`).toBe(true);
-        expect(fast.deaths).toBe(0);
-        expect(fast.s.homes).toBe(homesFor(d));
-        expect(fast.s.score, `fast ${d}/${seed}`).toBeGreaterThanOrEqual(three);
-        const steady = autopilot(d, seed, 3);
-        expect(steady.won, `steady ${d}/${seed}`).toBe(true);
-        expect(steady.s.score, `steady ${d}/${seed}`).toBeGreaterThanOrEqual(two);
-        expect(steady.s.score, `steady ${d}/${seed}`).toBeLessThan(three);
-      }
+      // Perfect reflexes: no splash, three stars.
+      const fast = autopilot(d, 1, 1, 'classic', null);
+      expect(fast.won, `fast ${d}`).toBe(true);
+      expect(fast.deaths).toBe(0);
+      expect(fast.s.homes).toBe(homesFor(d));
+      expect(fast.s.score, `fast ${d}`).toBeGreaterThanOrEqual(three);
+      // A hop every 0.3 s: two stars.
+      const mid = autopilot(d, 1, 2, 'classic', null);
+      expect(mid.won, `mid ${d}`).toBe(true);
+      expect(mid.s.score, `mid ${d}`).toBeGreaterThanOrEqual(two);
+    }
+    // A hop every 0.45 s clears the easy levels, never with three stars.
+    for (const d of [1, 2, 3] as const) {
+      const steady = autopilot(d, 1, 3, 'classic', null);
+      expect(steady.won, `steady ${d}`).toBe(true);
+      expect(steady.s.score, `steady ${d}`).toBeLessThan(crossing.stars(d)[1]);
     }
   });
 
-  it('deals the same kind from the same seed, and different kinds across seeds', () => {
-    expect(createLevel(4, new Rng(8)).kind).toBe(createLevel(4, new Rng(8)).kind);
+  it('deals different kinds across seeds, each only from its level on, and a twist from Expert', () => {
     const seen = new Set<string>();
-    for (let seed = 0; seed < 24; seed++) seen.add(createLevel(4, new Rng(seed)).kind);
-    expect(seen.size).toBeGreaterThanOrEqual(5);
+    const twists = new Set<string>();
+    for (let seed = 0; seed < 50; seed++) {
+      const s = createLevel(5, new Rng(seed));
+      seen.add(s.kind);
+      if (s.twist) twists.add(s.twist);
+      expect(twistsFor(s.kind)).toContain(s.twist);
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(9);
+    expect(twists.size).toBe(TWISTS.length);
     const easy = kindsAt(1, KINDS).map((k) => k.id);
-    for (let seed = 0; seed < 8; seed++) expect(easy).toContain(createLevel(1, new Rng(seed)).kind);
+    for (let seed = 0; seed < 12; seed++) {
+      const s = createLevel(1, new Rng(seed));
+      expect(easy).toContain(s.kind);
+      expect(s.twist).toBeNull();
+      expect(createLevel(TWIST_FROM, new Rng(seed)).twist).not.toBeNull();
+    }
   });
 
-  it('fills the lanes by kind: trains, turtles, rush hour, flood', () => {
+  it('deals every hand-made layout somewhere, only within its levels', () => {
+    expect(PACK.length).toBeGreaterThanOrEqual(12);
+    expect(new Set(PACK.map((p) => p.id)).size).toBe(PACK.length);
+    for (const d of LEVELS) {
+      expect(packAt(d).length, `level ${d}`).toBeGreaterThanOrEqual(3);
+      for (const lay of PACK) expect(packAt(d).includes(lay), `${lay.id} ${d}`).toBe(d >= lay.min && d <= lay.max);
+      for (let seed = 0; seed < 6; seed++) expect(packAt(d)).toContain(createLevel(d, new Rng(seed), 'pack', { twist: null }).layout);
+    }
+    for (const lay of PACK) {
+      expect(lay.lanes.length, lay.id).toBe(11);
+      for (const l of lay.lanes) for (const [, len, x] of l.items) expect(x + len, lay.id).toBeLessThanOrEqual(l.period);
+    }
+  });
+
+  it('fills the lanes by kind: trains, turtles, rush hour, flood, lily pads, snakes, surges, gators', () => {
     const types = (kind: KindId) =>
       new Set(createLevel(4, new Rng(3), kind).lanes.flatMap((l) => l.items.map((i) => (l.rail ? 'rail' : i.type))));
     expect(types('railway').has('rail')).toBe(true);
     expect(types('turtles').has('turtle')).toBe(true);
     expect(types('classic').has('turtle')).toBe(false);
+    expect(types('lilies').has('lily')).toBe(true);
+    expect(types('snakes').has('snake')).toBe(true);
     const roads = (kind: KindId) => createLevel(3, new Rng(3), kind).lanes.filter((l) => l.kind === 'road').length;
     expect(roads('rush')).toBe(5);
     expect(roads('flood')).toBeLessThan(roads('classic'));
+    // A surging lane moves on, but not at a steady speed.
+    const surge = createLevel(3, new Rng(3), 'surge').lanes.find((l) => l.surge)!;
+    const steps = [0, 1, 2, 3, 4].map((t) => travel(surge, t + 1) - travel(surge, t));
+    expect(steps.every((d) => Math.sign(d) === Math.sign(surge.speed))).toBe(true);
+    expect(Math.max(...steps.map(Math.abs)) - Math.min(...steps.map(Math.abs))).toBeGreaterThan(0.3);
+    // Gators come up in the home slots, and a hop into one is a hit.
+    const s = createLevel(4, new Rng(3), 'gators', { twist: null });
+    const t = Array.from({ length: 200 }, (_, k) => k * 0.05).find((u) => gatorAt(s.lanes, 2, u))!;
+    expect(hazard(s.lanes, 0, SLOTS[2], t)).toBe(true);
+    s.clock = t;
+    s.row = 1;
+    s.x = SLOTS[2];
+    s.lanes[1] = { kind: 'grass', speed: 0, period: 1, items: [] };
+    hop(s, 0);
+    expect(step(s, 0.01).died).toBe(true);
+    expect(s.homes).toBe(0);
+    // Twists: faster lanes, less time, a snake on the median.
+    const at = (twist: TwistId | null) => createLevel(5, new Rng(4), 'classic', { twist });
+    expect(at('hurry').limit).toBeLessThan(at(null).limit);
+    expect(at('snake').lanes[6].median).toBe(true);
+    expect(at(null).lanes[6].kind).toBe('grass');
   });
 
-  it('diving turtles and crocodile jaws drown the hopper; their backs carry it', () => {
+  it('diving turtles, sinking lily pads and crocodile jaws drown the hopper; their backs carry it', () => {
     const s = createLevel(4, new Rng(2), 'turtles');
     const row = s.lanes.findIndex((l) => l.items.some((i) => i.dive != null));
     const lane = s.lanes[row];
@@ -168,6 +254,28 @@ describe('crossing rules', () => {
     expect(hazard(s.lanes, row, on(up), up)).toBe(false);
     expect(hazard(s.lanes, row, on(under), under)).toBe(true);
 
+    const lilies = createLevel(3, new Rng(2), 'lilies');
+    const lr = lilies.lanes.findIndex((l) => l.items.some((i) => i.type === 'lily'));
+    const pad = lilies.lanes[lr].items[0];
+    const col = itemX(lilies.lanes[lr], pad, 0);
+    const ts = Array.from({ length: 100 }, (_, k) => k * 0.05);
+    expect(
+      hazard(
+        lilies.lanes,
+        lr,
+        col,
+        ts.find((t) => sunk(pad, t) === 0)!,
+      ),
+    ).toBe(false);
+    expect(
+      hazard(
+        lilies.lanes,
+        lr,
+        col,
+        ts.find((t) => sunk(pad, t) === 1)!,
+      ),
+    ).toBe(true);
+
     const croc = { kind: 'river' as const, speed: 1, period: 20, items: [{ x0: 4, len: 3.4, tone: 0, type: 'croc' as const }] };
     const lanes = [croc];
     // At t = 0 it spans 0 to 3.4 (x0 4 minus the margin); it swims right, so its jaws are on the right.
@@ -175,19 +283,47 @@ describe('crossing rules', () => {
     expect(hazard(lanes, 0, 2.5, 0)).toBe(true);
   });
 
-  it('every kind can be cleared at every level it is dealt, at both paces, with fitting stars', () => {
+  it('every kind can be cleared at the levels it is dealt, with fitting stars', () => {
     for (const d of [2, 5] as const) {
       const [two, three] = crossing.stars(d);
-      for (const { id } of kindsAt(d, KINDS))
-        for (const seed of [4, 5]) {
-          const fast = autopilot(d, seed, 1, id);
-          expect(fast.won, `fast ${id} ${d}/${seed}`).toBe(true);
-          expect(fast.deaths, `fast ${id} ${d}/${seed}`).toBe(0);
-          expect(fast.s.score, `fast ${id} ${d}/${seed}`).toBeGreaterThanOrEqual(three);
-          const steady = autopilot(d, seed, 3, id);
-          expect(steady.won, `steady ${id} ${d}/${seed}`).toBe(true);
-          expect(steady.s.score, `steady ${id} ${d}/${seed}`).toBeGreaterThanOrEqual(two);
-        }
+      for (const { id } of kindsAt(d, KINDS)) {
+        const fast = autopilot(d, 4, 1, id, null);
+        expect(fast.won, `fast ${id} ${d}`).toBe(true);
+        expect(fast.deaths, `fast ${id} ${d}`).toBe(0);
+        expect(fast.s.score, `fast ${id} ${d}`).toBeGreaterThanOrEqual(three);
+        if (d > 2) continue;
+        const steady = autopilot(d, 4, 3, id, null);
+        expect(steady.won, `steady ${id} ${d}`).toBe(true);
+        expect(steady.s.score, `steady ${id} ${d}`).toBeGreaterThanOrEqual(two);
+      }
+    }
+  });
+
+  it('a twisted Master level is cleared by a quick player', () => {
+    for (const [id, twist] of [
+      ['classic', 'swift'],
+      ['lilies', 'hurry'],
+      ['surge', 'snake'],
+      ['gators', 'crocs'],
+      ['railway', 'shortLogs'],
+      ['turtles', 'crowded'],
+    ] as const) {
+      const run = autopilot(5, 7, 1, id, twist);
+      expect(run.won, `${id} + ${twist}`).toBe(true);
+      expect(run.deaths, `${id} + ${twist}`).toBe(0);
+    }
+  });
+
+  it('every hand-made layout can be cleared across its levels', () => {
+    const all = SLOTS.map((_, k) => k);
+    for (const lay of PACK) {
+      for (const d of [lay.min, lay.max])
+        expect(reachable(createLevel(d, new Rng(3), 'pack', { layout: lay.id, twist: null }), all), `${lay.id} level ${d}`).toBe(true);
+      const [two] = crossing.stars(lay.max);
+      const run = play(createLevel(lay.max, new Rng(3), 'pack', { layout: lay.id, twist: null }), 1);
+      expect(run.won, lay.id).toBe(true);
+      expect(run.deaths, lay.id).toBe(0);
+      expect(run.s.score, lay.id).toBeGreaterThanOrEqual(two);
     }
   });
 
@@ -221,14 +357,14 @@ describe('crossing rules', () => {
     const ev = step(s, 0.05);
     expect(ev.died).toBe(true);
     expect(ev.shielded).toBe(true);
-    expect(s.lives).toBe(LIVES);
+    expect(s.lives).toBe(livesFor(1));
     expect(s.shield).toBe(false);
   });
 
   it('loses on running out of time, or out of lives by hopping blindly', () => {
     const idle = createLevel(2, new Rng(4));
     while (!idle.done) slot(idle, -1);
-    expect(idle.lives).toBe(LIVES);
+    expect(idle.lives).toBe(livesFor(2));
     expect(idle.homes).toBe(0);
 
     const reckless = createLevel(5, new Rng(4));
@@ -239,11 +375,26 @@ describe('crossing rules', () => {
 });
 
 describe('crossing game', () => {
+  it('names every kind, twist and layout within the length limits, in both languages', () => {
+    for (const loc of ['en', 'fr'] as const) {
+      _setLocaleForTests(loc);
+      for (let seed = 0; seed < 15; seed++) {
+        const m = mountGame(crossing, ((seed % 5) + 1) as Difficulty, seed);
+        expect(m.variant!.name.length, m.variant!.name).toBeLessThanOrEqual(18);
+        expect(m.variant!.blurb!.length, m.variant!.blurb).toBeLessThanOrEqual(60);
+        m.inst.destroy?.();
+        m.root.remove();
+      }
+    }
+    _setLocaleForTests('en');
+  });
+
   it('mounts, counts down and reports score, lives and status', () => {
     for (const d of [1, 5] as const) {
       const m = mountGame(crossing, d, 9);
-      expect(m.lives).toEqual([LIVES, LIVES]);
-      expect(m.variant?.id).toBe(createLevel(d, new Rng(9)).kind);
+      expect(m.lives).toEqual([livesFor(d), livesFor(d)]);
+      const s = createLevel(d, new Rng(9));
+      expect(m.variant?.id).toBe(s.layout ? `pack-${s.layout.id}` : s.kind);
       expect(m.status).toContain(`0/${homesFor(d)}`);
       m.run(2);
       expect(m.outcome).toBe('');

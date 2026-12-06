@@ -2,6 +2,7 @@ import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
 import { dealKind, type Kind } from '../../core/variety';
 import { DX, DY, type Dir } from '../../kits/gesture/gesture';
+import { PACK, type Layout } from './pack';
 
 /**
  * A grid hopper: the field is ROWS lanes of COLS cells. The hopper's row is whole, its column is
@@ -11,7 +12,6 @@ import { DX, DY, type Dir } from '../../kits/gesture/gesture';
  */
 export const COLS = 9;
 export const ROWS = 13;
-export const LIVES = 3;
 /** Row of the far bank with the home slots, and of the start bank. */
 export const GOAL_ROW = 0;
 export const START_ROW = ROWS - 1;
@@ -32,37 +32,43 @@ export const TIME_POINTS = 10;
 export const LIFE_BONUS = 50;
 
 /** Home slots to fill. */
-export const homesFor = (d: Difficulty) => byLevel(d, [2, 3, 3, 4, 4]);
+export const homesFor = (d: Difficulty) => byLevel(d, [2, 3, 4, 5, 5]);
 /** Seconds for the whole level. */
-export const timeFor = (d: Difficulty) => byLevel(d, [40, 50, 55, 70, 75]);
+export const timeFor = (d: Difficulty) => byLevel(d, [40, 50, 60, 68, 64]);
+export const livesFor = (d: Difficulty) => byLevel(d, [3, 3, 3, 2, 2]);
 /** River and road lanes in play (the other rows of each zone are grass). */
-export const riverFor = (d: Difficulty) => byLevel(d, [3, 4, 4, 5, 5]);
+export const riverFor = (d: Difficulty) => byLevel(d, [3, 4, 5, 5, 5]);
 export const roadFor = (d: Difficulty) => byLevel(d, [3, 4, 5, 5, 5]);
 /** Speed multiplier for everything that moves. */
-export const paceFor = (d: Difficulty) => byLevel(d, [1, 1.15, 1.3, 1.45, 1.6]);
+export const paceFor = (d: Difficulty) => byLevel(d, [1, 1.2, 1.45, 1.65, 1.85]);
 /** Log length range in cells. */
 const logFor = (d: Difficulty) =>
   byLevel(d, [
     [3, 4.5],
-    [3, 4],
-    [2.5, 3.5],
-    [2, 3.2],
+    [2.8, 3.8],
+    [2.2, 3.2],
     [2, 2.8],
+    [1.8, 2.5],
   ] as const);
 /** Road gap range in cells between two cars. */
 const gapFor = (d: Difficulty) =>
   byLevel(d, [
     [3.5, 7],
-    [3, 6],
-    [2.8, 5],
+    [2.8, 5.5],
     [2.5, 4.5],
-    [2.4, 4],
+    [2.3, 4],
+    [2.1, 3.6],
   ] as const);
+/** Share of river items that are crocodiles. */
+const crocFor = (d: Difficulty) => byLevel(d, [0, 0, 0.25, 0.35, 0.4]);
 
 type LaneKind = 'goal' | 'river' | 'road' | 'grass';
 
-/** What moves in a lane: cars and trains on roads; logs, turtles and crocodiles on the river. */
-type ItemType = 'car' | 'train' | 'log' | 'turtle' | 'croc';
+/**
+ * What moves in a lane: cars and trains on roads; logs, turtles, crocodiles and lily pads on the
+ * river; snakes on the median.
+ */
+export type ItemType = 'car' | 'train' | 'log' | 'turtle' | 'croc' | 'lily' | 'snake';
 
 interface Item {
   /** Position at time 0 along the lane's loop. */
@@ -75,7 +81,7 @@ interface Item {
   dive?: number | undefined;
 }
 
-/** The kinds of level: what fills the lanes. */
+/** The kinds of level: what fills the lanes, or a hand-made layout. */
 export const KINDS = [
   { id: 'classic', weight: 2 },
   { id: 'rush' },
@@ -83,12 +89,38 @@ export const KINDS = [
   { id: 'turtles', min: 2 },
   { id: 'flood', min: 2 },
   { id: 'night', min: 3 },
+  { id: 'lilies', min: 2 },
+  { id: 'snakes', min: 3 },
+  { id: 'surge', min: 3 },
+  { id: 'gators', min: 4 },
+  { id: 'pack', weight: 2 },
 ] as const satisfies readonly Kind[];
 export type KindId = (typeof KINDS)[number]['id'];
+
+/**
+ * A second modifier stacked on the kind at Expert and Master: faster everything, shorter logs, packed
+ * roads, less time, more crocodiles, or a snake on the median.
+ */
+export const TWISTS = ['swift', 'shortLogs', 'crowded', 'hurry', 'crocs', 'snake'] as const;
+export type TwistId = (typeof TWISTS)[number];
+const CLASH: Partial<Record<KindId, readonly TwistId[]>> = {
+  snakes: ['snake'],
+  rush: ['crowded'],
+  turtles: ['crocs'],
+  pack: ['shortLogs', 'crowded', 'crocs'],
+};
+export const twistsFor = (kind: KindId): TwistId[] => TWISTS.filter((t) => !CLASH[kind]?.includes(t));
+/** The level from which a twist is stacked on the kind. */
+export const TWIST_FROM: Difficulty = 4;
 
 /** Diving turtles: seconds per cycle, and how long they stay under at the end of it (sinking before). */
 const DIVE_S = 5;
 const UNDER_S = 1.3;
+/** Lily pads sink on a quicker cycle. */
+const LILY_S = 4;
+/** Gators in the home slots: seconds per cycle, and how long a head is up (deadly) in each. */
+const GATOR_S = 7;
+const GATOR_UP = 2.2;
 /** A crocodile's jaws: this much of its front end bites. */
 export const JAWS = 0.9;
 
@@ -112,6 +144,12 @@ export interface Lane {
   kind: LaneKind;
   /** Train tracks (a road lane with one long, fast train and a signal). */
   rail?: boolean;
+  /** The median, with snakes on it (a road lane drawn as grass). */
+  median?: boolean;
+  /** Surging lane: it speeds up and slows down (`a` share of its speed, `w` radians/s, phase). */
+  surge?: { a: number; w: number; ph: number };
+  /** Goal lane: each slot's phase in the gator cycle. */
+  gators?: number[];
   /** Cells per second, signed (positive = rightwards). */
   speed: number;
   /** Length of the loop the items travel around. */
@@ -121,20 +159,43 @@ export interface Lane {
 
 const mod = (a: number, n: number) => ((a % n) + n) % n;
 
-/** Left edge of an item at lane clock `t` (between -MARGIN and period - MARGIN). */
-export const itemX = (lane: Lane, it: Item, t: number) => mod(it.x0 + lane.speed * t, lane.period) - MARGIN;
+/** How far a lane has moved by lane clock `t` (in cells; a surging lane speeds up and slows down). */
+export function travel(lane: Lane, t: number): number {
+  const u = lane.surge;
+  return lane.speed * (u ? t + (u.a * Math.sin(u.w * t + u.ph)) / u.w : t);
+}
 
-/** How far a diving turtle group has gone under at lane clock `t`: 0 up, 1 under (sinking between). */
+/** Left edge of an item at lane clock `t` (between -MARGIN and period - MARGIN). */
+export const itemX = (lane: Lane, it: Item, t: number) => mod(it.x0 + travel(lane, t), lane.period) - MARGIN;
+
+/** How far a diving turtle group or lily pad has gone under at lane clock `t`: 0 up, 1 under (sinking between). */
 export function sunk(it: Item, t: number): number {
   if (it.dive == null) return 0;
-  const p = mod(t + it.dive, DIVE_S);
-  const start = DIVE_S - UNDER_S - 0.8;
-  return p < start ? 0 : p >= DIVE_S - UNDER_S ? 1 : (p - start) / 0.8;
+  const cycle = it.type === 'lily' ? LILY_S : DIVE_S;
+  const p = mod(t + it.dive, cycle);
+  const start = cycle - UNDER_S - 0.8;
+  return p < start ? 0 : p >= cycle - UNDER_S ? 1 : (p - start) / 0.8;
+}
+
+/** Is a gator's head up in home slot `slot` at lane clock `t`? */
+export function gatorAt(lanes: Lane[], slot: number, t: number): boolean {
+  const g = lanes[GOAL_ROW].gators;
+  return !!g && mod(t + g[slot], GATOR_S) < GATOR_UP;
+}
+
+/** Seconds until a gator's head comes up in home slot `slot` (Infinity without gators), for a warning. */
+export function gatorSoon(lanes: Lane[], slot: number, t: number): number {
+  const g = lanes[GOAL_ROW].gators;
+  return g ? GATOR_S - mod(t + g[slot], GATOR_S) : Infinity;
 }
 
 /** Would a hopper at column `x` (left edge of its cell) of `row` be hit, drowned or swept away at lane clock `t`? */
 export function hazard(lanes: Lane[], row: number, x: number, t: number): boolean {
   const lane = lanes[row];
+  if (lane.kind === 'goal') {
+    const slot = SLOTS.indexOf(Math.round(x));
+    return slot >= 0 && gatorAt(lanes, slot, t);
+  }
   if (lane.kind === 'road')
     return lane.items.some((it) => {
       const ix = itemX(lane, it, t);
@@ -146,7 +207,7 @@ export function hazard(lanes: Lane[], row: number, x: number, t: number): boolea
   return !lane.items.some((it) => {
     const ix = itemX(lane, it, t);
     if (c < ix || c >= ix + it.len) return false;
-    if (it.type === 'turtle') return sunk(it, t) < 1;
+    if (it.type === 'turtle' || it.type === 'lily') return sunk(it, t) < 1;
     // A crocodile's back is safe; its jaws (the end it swims towards) bite.
     if (it.type === 'croc') return lane.speed > 0 ? c < ix + it.len - JAWS : c >= ix + JAWS;
     return true;
@@ -170,6 +231,9 @@ function hopTarget(lanes: Lane[], filled: boolean[], row: number, x: number, dir
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** The stacked modifier (Expert and Master), and the hand-made layout (pack kind). */
+  twist: TwistId | null;
+  layout: Layout | null;
   lanes: Lane[];
   /** Seconds since the start. */
   time: number;
@@ -177,6 +241,8 @@ export interface State {
   clock: number;
   /** Seconds of frozen traffic left. */
   freeze: number;
+  /** A freeze earned by a hop starts once that hop has landed (so it never changes the hop itself). */
+  pending: number;
   /** A shield: the next hit costs no heart. */
   shield: boolean;
   /** Forward hops in a row, each within `STREAK_WINDOW` of the last; seconds left; milestones reached. */
@@ -193,6 +259,7 @@ export interface State {
   /** Seconds left of the splash/squash before respawning (0 = alive). */
   dead: number;
   lives: number;
+  maxLives: number;
   score: number;
   filled: boolean[];
   homes: number;
@@ -202,16 +269,25 @@ export interface State {
   done: boolean;
 }
 
+/** What a lane builder reads: the level, and its twist's knobs. */
+interface Tune {
+  d: Difficulty;
+  pace: number;
+  log: number;
+  gap: number;
+  croc: number;
+}
+
 /** A road lane; rush hour packs the cars closer and drives them faster. */
-function roadLane(d: Difficulty, rng: Rng, dir: number, rush = false): Lane {
-  const truck = d >= 3 && rng.chance(0.35);
-  const speed = dir * paceFor(d) * (truck ? rng.next() * 0.4 + 0.7 : rng.next() * 0.9 + 0.9) * (rush ? 1.1 : 1);
-  const [gMin, gMax] = gapFor(d).map((g) => g * (rush ? 0.85 : 1));
+function roadLane(t: Tune, rng: Rng, dir: number, rush = false): Lane {
+  const truck = t.d >= 3 && rng.chance(0.35);
+  const speed = dir * t.pace * (truck ? rng.next() * 0.4 + 0.7 : rng.next() * 0.9 + 0.9) * (rush ? 1.1 : 1);
+  const [gMin, gMax] = gapFor(t.d).map((g) => g * t.gap * (rush ? 0.85 : 1));
   const items: Item[] = [];
   let at = 0;
   const tone = rng.pick([0, 3, 4, 5, 6]);
   while (at < COLS + 2 * MARGIN) {
-    const len = truck ? rng.pick([2, 3]) : rng.pick(d >= 2 ? [1, 1, 2] : [1, 1, 1, 2]);
+    const len = truck ? rng.pick([2, 3]) : rng.pick(t.d >= 2 ? [1, 1, 2] : [1, 1, 1, 2]);
     items.push({ x0: at, len, tone, type: 'car' });
     at += len + gMin + rng.next() * (gMax - gMin) + Math.abs(speed) * 0.25;
   }
@@ -219,8 +295,8 @@ function roadLane(d: Difficulty, rng: Rng, dir: number, rush = false): Lane {
 }
 
 /** Train tracks: one long, fast train now and then (a signal blinks before it comes). */
-function railLane(d: Difficulty, rng: Rng, dir: number): Lane {
-  const speed = dir * (5.5 + rng.next() * 1.5) * Math.sqrt(paceFor(d));
+function railLane(t: Tune, rng: Rng, dir: number): Lane {
+  const speed = dir * (5.5 + rng.next() * 1.5) * Math.sqrt(t.pace);
   const len = rng.int(6, 8);
   // Seconds between two trains.
   const every = 6 + rng.next() * 3;
@@ -233,25 +309,47 @@ function railLane(d: Difficulty, rng: Rng, dir: number): Lane {
   });
 }
 
-/** A river lane of logs (now and then a crocodile from Expert up), or of turtle groups, some diving. */
-function riverLane(d: Difficulty, rng: Rng, dir: number, turtles = false): Lane {
-  const speed = dir * paceFor(d) * (rng.next() * 0.6 + 0.6);
-  const [lMin, lMax] = logFor(d);
+/** A river lane of logs (now and then a crocodile from Hard up), or of turtle groups, some diving. */
+function riverLane(t: Tune, rng: Rng, dir: number, turtles = false): Lane {
+  const speed = dir * t.pace * (rng.next() * 0.6 + 0.6);
+  const [lMin, lMax] = logFor(t.d).map((l) => l * t.log);
   const items: Item[] = [];
   let at = 0;
   while (at < COLS + 2 * MARGIN) {
     if (turtles) {
       const len = rng.pick([2, 3, 3]);
       items.push({ x0: at, len, tone: 0, type: 'turtle', dive: rng.chance(0.5) ? rng.next() * DIVE_S : undefined });
-      at += len + 1 + rng.next() * (0.5 + d * 0.3);
+      at += len + 1 + rng.next() * (0.5 + t.d * 0.3);
       continue;
     }
-    const croc = d >= 3 && rng.chance(d >= 4 ? 0.3 : 0.2);
+    const croc = rng.chance(t.croc);
     const len = croc ? 3 + rng.next() * 0.6 : lMin + rng.next() * (lMax - lMin);
     items.push({ x0: at, len, tone: 0, type: croc ? 'croc' : 'log' });
-    at += len + 1.2 + rng.next() * (0.6 + d * 0.35);
+    at += len + 1.2 + rng.next() * (0.6 + t.d * 0.35);
   }
   return shift(rng, { kind: 'river', speed, period: at, items });
+}
+
+/**
+ * Lily pads: still pads on most columns, each sinking now and then on its own beat (neighbours out of
+ * step, so there's always a way on).
+ */
+function lilyLane(t: Tune, rng: Rng): Lane {
+  const items: Item[] = [];
+  const gaps = new Set(rng.shuffle([1, 3, 5, 7]).slice(0, t.d >= 4 ? 2 : 1));
+  const beat = rng.next() * LILY_S;
+  for (let c = 0; c < COLS; c++)
+    if (!gaps.has(c)) items.push({ x0: c + MARGIN, len: 1, tone: 0, type: 'lily', dive: mod(beat + c * 1.3 + rng.next() * 0.4, LILY_S) });
+  return { kind: 'river', speed: 0, period: COLS + 2 * MARGIN, items };
+}
+
+/** The median with snakes slithering along it: no safe rest halfway. */
+function snakeLane(t: Tune, rng: Rng): Lane {
+  const n = t.d >= 5 ? 2 : 1;
+  const period = COLS + 2 * MARGIN + 3;
+  const items: Item[] = Array.from({ length: n }, (_, k) => ({ x0: (k * period) / n, len: 1.6, tone: 2, type: 'snake' as const }));
+  const speed = (rng.chance(0.5) ? 1 : -1) * t.pace * (0.9 + rng.next() * 0.4);
+  return shift(rng, { kind: 'road', median: true, speed, period, items });
 }
 
 /** Start the loop at a random phase. */
@@ -261,8 +359,10 @@ function shift(rng: Rng, lane: Lane): Lane {
   return lane;
 }
 
-function makeLanes(d: Difficulty, rng: Rng, kind: KindId): Lane[] {
-  const grass = (): Lane => ({ kind: 'grass', speed: 0, period: 1, items: [] });
+const grass = (): Lane => ({ kind: 'grass', speed: 0, period: 1, items: [] });
+
+function makeLanes(t: Tune, rng: Rng, kind: KindId): Lane[] {
+  const d = t.d;
   const lanes: Lane[] = [{ kind: 'goal', speed: 0, period: 1, items: [] }];
   // Rows 1-5: river; 6: median; 7-11: road; 12: start. Lanes left out of play become grass strips.
   // Rush hour fills the road and dries a river lane; a flood turns road lanes into river.
@@ -272,16 +372,18 @@ function makeLanes(d: Difficulty, rng: Rng, kind: KindId): Lane[] {
   const dryRoad = new Set(rng.shuffle([7, 8, 9, 10, 11]).slice(0, 5 - roads));
   const open = [7, 8, 9, 10, 11].filter((r) => !dryRoad.has(r));
   const special = new Set(rng.shuffle(open).slice(0, kind === 'railway' ? 2 : kind === 'flood' ? Math.max(2, open.length - 2) : 0));
+  const wet = [1, 2, 3, 4, 5].filter((r) => !dryRiver.has(r));
+  const lily = new Set(kind === 'lilies' ? rng.shuffle(wet).slice(0, 2) : []);
   let dir = rng.chance(0.5) ? 1 : -1;
   for (let r = 1; r <= 5; r++) {
-    lanes.push(dryRiver.has(r) ? grass() : riverLane(d, rng, dir, kind === 'turtles' && r % 2 === 1));
+    lanes.push(dryRiver.has(r) ? grass() : lily.has(r) ? lilyLane(t, rng) : riverLane(t, rng, dir, kind === 'turtles' && r % 2 === 1));
     dir = -dir;
   }
   lanes.push(grass());
   for (let r = 7; r <= 11; r++) {
     if (dryRoad.has(r)) lanes.push(grass());
-    else if (!special.has(r)) lanes.push(roadLane(d, rng, dir, kind === 'rush'));
-    else lanes.push(kind === 'railway' ? railLane(d, rng, dir) : riverLane(d, rng, dir));
+    else if (!special.has(r)) lanes.push(roadLane(t, rng, dir, kind === 'rush'));
+    else lanes.push(kind === 'railway' ? railLane(t, rng, dir) : riverLane(t, rng, dir));
 
     dir = -dir;
   }
@@ -289,35 +391,91 @@ function makeLanes(d: Difficulty, rng: Rng, kind: KindId): Lane[] {
   return lanes;
 }
 
+/** Lanes of a hand-made layout at the level's pace (each moving loop starts at a seeded phase). */
+function layoutLanes(lay: Layout, t: Tune, rng: Rng): Lane[] {
+  const lanes = lay.lanes.map((spec): Lane => {
+    if (spec.type === 'grass') return grass();
+    const pace = spec.type === 'rail' ? Math.sqrt(t.pace) : t.pace;
+    const items: Item[] = spec.items.map(([type, len, x0, dives]) => ({
+      x0,
+      len,
+      tone: type === 'car' ? rng.pick([0, 3, 4, 5, 6]) : type === 'train' ? 7 : type === 'snake' ? 2 : 0,
+      type,
+      dive: dives ? rng.next() * (type === 'lily' ? LILY_S : DIVE_S) : undefined,
+    }));
+    const lane: Lane = { kind: spec.type === 'river' ? 'river' : 'road', speed: spec.speed * pace, period: spec.period, items };
+    if (spec.type === 'rail') lane.rail = true;
+    if (spec.type === 'snake') lane.median = true;
+    // Lily lanes stand still: the pads stay on their columns.
+    return spec.speed ? shift(rng, lane) : lane;
+  });
+  return [{ kind: 'goal', speed: 0, period: 1, items: [] }, ...lanes, grass()];
+}
+
+/** Hand-made layouts dealt at level `d`. */
+export const packAt = (d: Difficulty) => PACK.filter((p) => d >= p.min && d <= p.max);
+
+/** Options for tests: force the twist (null: none) or the hand-made layout. */
+interface Deal {
+  twist?: TwistId | null | undefined;
+  layout?: string;
+}
+
 /**
  * Deal a level. Lanes are drawn from the seed, then checked with the solver: every home slot must be
  * reachable from the start (from a few start times), or the lanes are dealt again a little slower.
  */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, deal: Deal = {}): State {
   const kind = kindId ?? dealKind(rng, d, KINDS).id;
-  let lanes = makeLanes(d, rng, kind);
+  const sites = packAt(d);
+  const layout = kind === 'pack' ? (PACK.find((p) => p.id === deal.layout) ?? (sites.length ? rng.pick(sites) : PACK[0])) : null;
+  const twist = deal.twist !== undefined ? deal.twist : d >= TWIST_FROM ? rng.pick(twistsFor(kind)) : null;
+  const t: Tune = {
+    d,
+    pace: paceFor(d) * (twist === 'swift' ? 1.12 : 1),
+    log: twist === 'shortLogs' ? 0.8 : 1,
+    gap: twist === 'crowded' ? 0.8 : 1,
+    croc: Math.min(0.6, crocFor(d) + (twist === 'crocs' ? 0.3 : 0)),
+  };
+  const lay = () => {
+    const lanes = layout ? layoutLanes(layout, t, rng) : makeLanes(t, rng, kind);
+    if (kind === 'snakes' || twist === 'snake') lanes[6] = snakeLane(t, rng);
+    if (kind === 'surge')
+      for (const l of lanes)
+        if (l.speed && !l.rail)
+          l.surge = { a: 0.55 + rng.next() * 0.3, w: (Math.PI * 2) / (4 + rng.next() * 3), ph: rng.next() * Math.PI * 2 };
+    if (kind === 'gators') lanes[GOAL_ROW].gators = SLOTS.map((_, k) => mod(k * 2.9 + rng.next() * 1.5, GATOR_S));
+    return lanes;
+  };
+  let lanes = lay();
   for (let tries = 0; tries < 30 && !fair(lanes); tries++) {
-    lanes = makeLanes(d, rng, kind);
-    if (tries > 10) for (const l of lanes) l.speed *= 0.9 ** (tries - 10);
+    // Dealt again, then a little slower each time (a hand-made layout keeps its lanes and only slows).
+    if (!layout) lanes = lay();
+    if (layout || tries > 10) for (const l of lanes) l.speed *= 0.9 ** (layout ? 1 : tries - 10);
   }
+  const lives = livesFor(d);
   return {
     d,
     kind,
+    twist,
+    layout,
     lanes,
     time: 0,
     clock: 0,
     freeze: 0,
+    pending: 0,
     shield: false,
     streak: 0,
     streakLeft: 0,
     tier: 0,
     reward: null,
-    limit: timeFor(d),
+    limit: Math.round(timeFor(d) * (twist === 'hurry' ? 0.88 : 1)),
     row: START_ROW,
     x: START_COL,
     cool: 0,
     dead: 0,
-    lives: LIVES,
+    lives,
+    maxLives: lives,
     score: 0,
     filled: SLOTS.map(() => false),
     homes: 0,
@@ -369,14 +527,12 @@ export function route(
   for (let k = 0; k * HOP_S < maxS && layer.length; k++) {
     // Lane clock after each of this slot's substeps (and how far the river moved), accumulated like the game does.
     const times: number[] = [];
-    const moves: number[] = [];
     let tt = t;
     for (let j = 0; j < SUBSTEPS; j++) {
       const k2 = tick(tt, frz, SUB);
       tt = k2.clock;
       frz = k2.freeze;
       times.push(tt);
-      moves.push(k2.moved);
     }
     const seen = new Set<number>();
     const next: number[] = [];
@@ -386,15 +542,17 @@ export function route(
         const to = a === -1 ? { row: n.row, x: n.x, slot: -1 } : hopTarget(lanes, filled, n.row, n.x, a);
         if (!to) continue;
         if (to.slot >= 0) {
+          if (gatorAt(lanes, to.slot, t)) continue;
           const plan: (Dir | -1)[] = [a];
           for (let p = i; nodes[p].prev >= 0; p = nodes[p].prev) plan.push(nodes[p].act);
           return plan.reverse();
         }
         let nx = to.x;
         let dead = false;
-        const speed = lanes[to.row].kind === 'river' ? lanes[to.row].speed : 0;
+        const lane = lanes[to.row];
+        const drifts = lane.kind === 'river' && lane.speed !== 0;
         for (let j = 0; j < SUBSTEPS; j++) {
-          nx += speed * moves[j];
+          if (drifts) nx += travel(lane, times[j]) - travel(lane, j ? times[j - 1] : t);
           if (hazard(lanes, to.row, nx, times[j])) {
             dead = true;
             break;
@@ -434,7 +592,8 @@ export function hop(s: State, dir: Dir): HopResult {
     s.streakLeft = STREAK_WINDOW;
     if (s.tier < STREAK_TIERS.length && s.streak >= STREAK_TIERS[s.tier]) {
       s.reward = REWARDS[s.tier++];
-      grant(s, s.reward);
+      if (s.reward === 'shield') grant(s, s.reward);
+      else s.pending = s.reward === 'freeze' ? FREEZE_S : BIG_FREEZE_S;
     }
   }
   if (to.row < s.best) {
@@ -442,6 +601,12 @@ export function hop(s: State, dir: Dir): HopResult {
     s.best = to.row;
   }
   if (to.slot < 0) {
+    s.row = to.row;
+    s.x = to.x;
+    return 'move';
+  }
+  if (gatorAt(s.lanes, to.slot, s.clock)) {
+    // Into a gator's mouth: the next step finds the hopper in the slot, and that's a hit.
     s.row = to.row;
     s.x = to.x;
     return 'move';
@@ -476,9 +641,14 @@ export function step(s: State, dt: number): StepEvents {
   if (s.done) return ev;
   s.time += dt;
   const k = tick(s.clock, s.freeze, dt);
+  const before = s.clock;
   s.clock = k.clock;
   s.freeze = k.freeze;
   s.cool = Math.max(0, s.cool - dt);
+  if (s.pending && s.cool <= 1e-6) {
+    s.freeze = Math.max(s.freeze, s.pending);
+    s.pending = 0;
+  }
   if (s.streak && (s.streakLeft -= dt) <= 0) endStreak(s, ev);
   if (s.time >= s.limit) {
     s.done = true;
@@ -496,7 +666,7 @@ export function step(s: State, dt: number): StepEvents {
     return ev;
   }
   const lane = s.lanes[s.row];
-  if (lane.kind === 'river') s.x += lane.speed * k.moved;
+  if (lane.kind === 'river' && lane.speed) s.x += travel(lane, s.clock) - travel(lane, before);
   if (hazard(s.lanes, s.row, s.x, s.clock)) {
     ev.died = true;
     endStreak(s, ev);
