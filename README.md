@@ -57,6 +57,7 @@ Tie-break: if every animation were instant and the player took an hour per move,
 | Reflex       | Slice (`slice`)                   | swipe through every tossed fruit without slicing the bombs                       |
 | Reflex       | Maze Chase (`chase`)              | eat every seed in a hedge maze while dodging the hunting owls                    |
 | Reflex       | Claim (`claim`)                   | fence off a share of the field while sparks and crawlers hunt your line          |
+| Reflex       | Beat (`beat`)                     | tap the lanes in time with a synthesised song and finish with enough accuracy    |
 | Run & fly    | Flutter (`flutter`)               | flap through a number of gates                                                   |
 | Run & fly    | Runner (`runner`)                 | jump and duck your way to the finish line                                        |
 | Run & fly    | Lander (`lander`)                 | touch down softly and upright on a pad with limited fuel                         |
@@ -65,6 +66,7 @@ Tie-break: if every animation were instant and the player took an hour per move,
 | Stack & drop | Falling Blocks (`falling-blocks`) | clear a number of lines from a rubble start without topping out                  |
 | Stack & drop | Fruit Merge (`merge`)             | drop and merge pieces up to a target size before the jar overflows               |
 | Stack & drop | Tower (`tower`)                   | time each drop to stack a tower to a target height                               |
+| Stack & drop | Gem Fall (`gemfall`)              | drop sticks of three gems to line up colours and clear a number before overflow  |
 | Think        | Mines (`mines`)                   | open every safe cell of a no-guess mine field against the clock                  |
 | Think        | Memory (`memory`)                 | tap back the tiles that flashed, round after round, before the clock runs out    |
 | Think        | Echo (`echo`)                     | repeat a growing sequence of pads for a number of rounds                         |
