@@ -1,6 +1,7 @@
-import type { Rng } from '../../core/rng';
+import { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
 import { dealKind, type Kind } from '../../core/variety';
+import { PACK, packPieces, type Mark, type PackField } from './pack';
 
 /** Playfield in world units. */
 export const W = 300;
@@ -28,6 +29,12 @@ const STUCK_S = 1.2;
 /** Bumpers: never cleared, they kick the ball away at least this fast. */
 export const BUMPER_R = 10;
 const BUMP_SPEED = 280;
+/** Portals: a ball that touches one comes out of its twin with the same speed. */
+export const PORTAL_R = 11;
+const WARP_COOLDOWN = 0.3;
+/** Blinking pegs: each group is a ghost the ball passes through for `BLINK_S` in every `BLINK_CYCLE`. */
+const BLINK_S = 1.2;
+const BLINK_CYCLE = 3.6;
 /** A bomb peg lights every peg this close when it lights. */
 const BLAST_R = 48;
 /** The combo blast (a shot milestone) is bigger. */
@@ -41,11 +48,19 @@ export type Power = (typeof POWERS)[number];
 /** How much wider the bucket gets for the rest of the shot. */
 const WIDE_BUCKET = 1.7;
 
-export const ballsFor = (d: Difficulty) => byLevel(d, [10, 9, 9, 8, 8]);
-export const targetsFor = (d: Difficulty) => byLevel(d, [6, 8, 10, 12, 14]);
-const pegsFor = (d: Difficulty) => byLevel(d, [34, 40, 46, 50, 54]);
-const bucketWidth = (d: Difficulty) => byLevel(d, [84, 70, 60, 52, 44]);
-const bucketSpeed = (d: Difficulty) => byLevel(d, [50, 65, 80, 95, 110]);
+export const ballsFor = (d: Difficulty) => byLevel(d, [10, 9, 8, 8, 8]);
+export const targetsFor = (d: Difficulty) => byLevel(d, [6, 9, 13, 14, 16]);
+const pegsFor = (d: Difficulty) => byLevel(d, [34, 42, 48, 54, 58]);
+const bucketWidth = (d: Difficulty) => byLevel(d, [84, 66, 50, 46, 40]);
+const bucketSpeed = (d: Difficulty) => byLevel(d, [50, 70, 90, 110, 130]);
+/** Armoured targets on most fields (a fortress armours half). */
+export const armourFor = (d: Difficulty) => byLevel(d, [0, 0, 1, 2, 3]);
+/** Green pegs (a ball back each): none on Master. */
+const goldFor = (d: Difficulty) => byLevel(d, [1, 1, 1, 1, 1]);
+/** Bomb pegs on most fields. */
+const bombsFor = (d: Difficulty) => byLevel(d, [0, 1, 1, 1, 1]);
+/** From Hard up, targets are spread at least this far apart (no easy clusters). */
+const spreadFor = (d: Difficulty) => byLevel(d, [0, 0, 40, 48, 54]);
 
 /** A peg's special trait: `bomb` lights its neighbours, `gold` gives a ball back. */
 type Trait = 'plain' | 'bomb' | 'gold';
@@ -60,6 +75,15 @@ interface Orbit {
   w: number;
 }
 
+/** A peg sliding side to side about `x0` (drifting rows). */
+interface Slide {
+  x0: number;
+  amp: number;
+  /** Phase at t = 0, and speed in radians per second. */
+  a: number;
+  w: number;
+}
+
 interface Peg {
   x: number;
   y: number;
@@ -69,6 +93,9 @@ interface Peg {
   /** Hits left before it lights (2: an armoured target, cracked by the first hit). */
   hp: number;
   orbit: Orbit | null;
+  slide?: Slide | null;
+  /** Blinking group (0 or 1): solid only while the blink phase matches. */
+  blink?: number;
   /** Hit by the ball in flight: it vanishes when the ball leaves play. */
   lit: boolean;
   gone: boolean;
@@ -83,18 +110,53 @@ interface Bumper {
 /** The kinds of peg field a level can deal. */
 export const KINDS = [
   { id: 'scatter', weight: 2 },
+  { id: 'pack', weight: 3 },
   { id: 'rings' },
   { id: 'wheels', min: 2 },
   { id: 'mines', min: 2 },
+  { id: 'drift', min: 2 },
+  { id: 'portals', min: 2 },
   { id: 'fortress', min: 3 },
+  { id: 'restless', min: 3 },
+  { id: 'blink', min: 4 },
 ] as const satisfies readonly Kind[];
 export type KindId = (typeof KINDS)[number]['id'];
+
+/**
+ * A second modifier stacked on the kind at Expert and Master: `wind` pushes the ball sideways,
+ * `heavy` adds gravity, `tight` shrinks and speeds the bucket, `armour` plates more targets,
+ * `hurry` gives each shot an aim clock.
+ */
+export const TWISTS = ['wind', 'heavy', 'tight', 'armour', 'hurry'] as const;
+export type TwistId = (typeof TWISTS)[number];
+/** Level from which a twist is always stacked. */
+const TWIST_FROM: Difficulty = 4;
+const WIND = 70;
+const HEAVY = 1.25;
+/** Seconds to aim each shot under `hurry` (it fires itself after). */
+export const HURRY_S = 5;
 
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** The hand-made field dealt (kind `pack`), else ''. */
+  field: string;
+  twist: TwistId | null;
   pegs: Peg[];
   bumpers: Bumper[];
+  /** Two linked portals, or none. */
+  portals: { x: number; y: number }[];
+  /** Seconds before a portal can warp the ball again. */
+  warp: number;
+  gravity: number;
+  /** Sideways push on the ball (px/s², `wind`). */
+  wind: number;
+  /** Seconds to aim each shot (0: no clock), and what is left of it. */
+  hurry: number;
+  aimLeft: number;
+  /** Seed for the targets shuffling between shots (`restless`), and shots taken. */
+  seed: number;
+  shots: number;
   /** Seconds since the level started (spinning wheels). */
   t: number;
   /** Aim angle from straight down, radians (negative = left). */
@@ -126,19 +188,28 @@ interface Spot {
   x: number;
   y: number;
   orbit: Orbit | null;
+  slide?: Slide | null;
+  /** A hand-made mark (pack fields). */
+  mark?: Mark;
 }
 
 const dist = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y);
 
-/** Staggered rows with a seeded jitter, shuffled. */
-function grid(rng: Rng): Spot[] {
-  const spots: Spot[] = [];
+/** Staggered rows with a seeded jitter, shuffled; `sym` mirrors the left half onto the right. */
+function grid(rng: Rng, sym = false): Spot[] {
+  // Groups of one spot, or a mirrored pair, shuffled as a unit so a cut keeps the symmetry.
+  const groups: Spot[][] = [];
   for (let r = 0; r < 9; r++) {
     const y = 104 + r * 30;
     const off = r % 2 ? 17 : 0;
-    for (let x = 26 + off; x <= W - 26; x += 34) spots.push({ x: x + rng.int(-5, 5), y: y + rng.int(-4, 4), orbit: null });
+    for (let x = 26 + off; x <= W - 26; x += 34) {
+      if (sym && x > W / 2 + 8) continue;
+      const p: Spot = { x: x + rng.int(-5, 5), y: y + rng.int(-4, 4), orbit: null };
+      if (sym && Math.abs(x - W / 2) < 12) p.x = W / 2;
+      groups.push(sym && p.x !== W / 2 ? [p, { x: W - p.x, y: p.y, orbit: null }] : [p]);
+    }
   }
-  return rng.shuffle(spots);
+  return rng.shuffle(groups).flat();
 }
 
 /** `k` pegs evenly around a circle from a seeded phase, spinning at `w` (0: still). */
@@ -150,11 +221,13 @@ function ring(rng: Rng, cx: number, cy: number, r: number, k: number, w = 0): Sp
   });
 }
 
-/** Where a kind puts its `n` pegs (its shape first, then grid fill) and its bumpers. */
-function layout(kind: KindId, n: number, rng: Rng): { spots: Spot[]; bumpers: Bumper[] } {
+/** Where a kind puts its `n` pegs (its shape first, then grid fill), its bumpers and portals. */
+function layout(kind: KindId, n: number, rng: Rng): { spots: Spot[]; bumpers: Bumper[]; portals: Bumper[] } {
   const shape: Spot[] = [];
   const bumpers: Bumper[] = [];
+  const portals: Bumper[] = [];
   let keepOut = 0;
+  let sym = false;
   if (kind === 'rings') {
     // Two or three hubs, each a bumper inside two rings of pegs.
     const hubs =
@@ -188,16 +261,70 @@ function layout(kind: KindId, n: number, rng: Rng): { spots: Spot[]; bumpers: Bu
       shape.push(...ring(rng, x, hy, 48, 10, flip ? -w : w));
     }
     keepOut = 72;
+  } else if (kind === 'portals') {
+    // A low portal by the drain sends the ball back up high on the other side.
+    const flip = rng.chance(0.5);
+    const low = { x: 34, y: 350 + rng.int(-10, 6) };
+    const high = { x: W - 34, y: 128 + rng.int(-6, 10) };
+    portals.push(flip ? { x: W - low.x, y: low.y } : low, flip ? { x: W - high.x, y: high.y } : high);
+  } else sym = kind === 'scatter' ? rng.chance(0.5) : kind === 'fortress' || kind === 'blink';
+  const clear = [...bumpers.map((b) => ({ ...b, r: keepOut })), ...portals.map((p) => ({ ...p, r: 30 }))];
+  const fill = grid(rng, sym).filter((p) => shape.every((q) => dist(p, q) >= 26) && clear.every((b) => dist(p, b) >= b.r));
+  const spots = [...shape, ...fill].slice(0, n);
+  if (kind === 'drift') {
+    // Every row slides side to side, each the other way from the one above.
+    for (const p of spots) {
+      const row = Math.round((p.y - 104) / 30);
+      const amp = 16;
+      p.slide = { x0: Math.max(12 + amp, Math.min(W - 12 - amp, p.x)), amp, a: row * 0.9, w: row % 2 ? 1.1 : -1.1 };
+    }
   }
-  const fill = grid(rng).filter((p) => shape.every((q) => dist(p, q) >= 26) && bumpers.every((b) => dist(p, b) >= keepOut));
-  return { spots: [...shape, ...fill].slice(0, n), bumpers };
+  return { spots, bumpers, portals };
+}
+
+/** The hand-made fields allowed at level `d`. */
+export const packAt = (d: Difficulty): PackField[] => PACK.filter((f) => d >= f.min && d <= f.max);
+
+/** A hand-made field's pegs (with their marks), bumpers and no portals. */
+function packLayout(f: PackField, rng: Rng): { spots: Spot[]; bumpers: Bumper[]; portals: Bumper[] } {
+  const spots: Spot[] = [];
+  const bumpers: Bumper[] = [];
+  for (const p of packPieces(f, rng.chance(0.5))) {
+    if (p.mark === 'B') bumpers.push({ x: p.x, y: p.y });
+    else spots.push({ x: p.x, y: p.y, orbit: null, mark: p.mark });
+  }
+  return { spots, bumpers, portals: [] };
+}
+
+/** Pick `k` of `pool` (in its order) at least `gap` apart where possible, then fill up. */
+function spread<T extends { x: number; y: number }>(pool: T[], k: number, gap: number): T[] {
+  const out: T[] = [];
+  if (gap > 0) for (const p of pool) if (out.length < k && out.every((q) => dist(p, q) >= gap)) out.push(p);
+  for (const p of pool) if (out.length < k && !out.includes(p)) out.push(p);
+  return out;
+}
+
+export interface Deal {
+  /** Force a hand-made field (kind `pack`). */
+  field?: string;
+  /** Force a twist, or none (`null`); dealt from Expert up when left out. */
+  twist?: TwistId | null;
 }
 
 /** Deal a peg field of the given kind (or one the seed picks): pegs, targets, special pegs and bumpers. */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, deal: Deal = {}): State {
   const kind = kindId ?? dealKind(rng, d, KINDS).id;
   const n = pegsFor(d);
-  const { spots, bumpers } = layout(kind, n, rng);
+  let field = '';
+  let built;
+  if (kind === 'pack') {
+    const allowed = packAt(d);
+    const f = (deal.field && PACK.find((x) => x.id === deal.field)) || rng.pick(allowed.length ? allowed : PACK);
+    field = f.id;
+    built = packLayout(f, rng);
+  } else built = layout(kind, n, rng);
+  const { spots, bumpers, portals } = built;
+  const twist = deal.twist !== undefined ? deal.twist : d >= TWIST_FROM ? rng.pick(TWISTS) : null;
   const pegs: Peg[] = spots.map((p) => ({
     x: p.x,
     y: p.y,
@@ -205,27 +332,65 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     trait: 'plain',
     hp: 1,
     orbit: p.orbit,
+    slide: p.slide ?? null,
     lit: false,
     gone: false,
   }));
-  // Targets anywhere, or tucked into the lower half behind a screen of pegs in a fortress.
-  const order = rng.shuffle(pegs.slice());
-  if (kind === 'fortress') order.sort((a, b) => Number(a.y < 230) - Number(b.y < 230));
-  const targets = order.slice(0, targetsFor(d));
-  for (const p of targets) p.target = true;
-  // Armour: half the fortress, a couple of targets elsewhere from Expert up.
-  const armoured = kind === 'fortress' ? Math.ceil(targets.length / 2) : d >= 4 ? 2 : 0;
-  for (const p of rng.shuffle(targets.slice()).slice(0, armoured)) p.hp = 2;
-  const plain = rng.shuffle(pegs.filter((p) => !p.target));
-  const bombs = kind === 'mines' ? Math.round(n / 6) : kind === 'fortress' ? 2 : d >= 2 ? 1 : 0;
-  for (let i = 0; i < bombs && plain.length; i++) plain.pop()!.trait = 'bomb';
-  if (kind !== 'mines' && plain.length) plain.pop()!.trait = 'gold';
+  const want = targetsFor(d);
+  let armoured = armourFor(d) + (twist === 'armour' ? 3 : 0);
+  if (kind === 'pack') {
+    // Marked spots first (a level needing fewer keeps a seeded few), then plain pegs, spread out.
+    const marked = rng.shuffle(pegs.filter((_, i) => spots[i].mark === 'X' || spots[i].mark === '#'));
+    const plain = rng.shuffle(pegs.filter((_, i) => spots[i].mark === 'o'));
+    const targets = [...marked.slice(0, want), ...spread(plain, Math.max(0, want - marked.length), spreadFor(d))];
+    for (const p of targets) p.target = true;
+    if (d >= 3) for (const p of targets) if (spots[pegs.indexOf(p)].mark === '#' && armoured-- > 0) p.hp = 2;
+    for (const p of rng.shuffle(targets.filter((t) => t.hp < 2)).slice(0, Math.max(0, armoured))) p.hp = 2;
+    pegs.forEach((p, i) => {
+      if (p.target) return;
+      if (spots[i].mark === '*') p.trait = 'bomb';
+      else if (spots[i].mark === '+' && goldFor(d)) p.trait = 'gold';
+    });
+  } else {
+    // Targets anywhere (spread out from Hard up), or tucked into the lower half behind a screen of
+    // pegs in a fortress.
+    const order = rng.shuffle(pegs.slice());
+    if (kind === 'fortress') order.sort((a, b) => Number(a.y < 230) - Number(b.y < 230));
+    const targets = kind === 'fortress' ? order.slice(0, want) : spread(order, want, spreadFor(d));
+    for (const p of targets) p.target = true;
+    if (kind === 'fortress') armoured = Math.max(armoured, Math.ceil(targets.length / 2));
+    for (const p of rng.shuffle(targets.slice()).slice(0, armoured)) p.hp = 2;
+    const plain = rng.shuffle(pegs.filter((p) => !p.target));
+    const bombs = kind === 'mines' ? Math.round(n / 6) : kind === 'fortress' ? 2 : bombsFor(d);
+    for (let i = 0; i < bombs && plain.length; i++) plain.pop()!.trait = 'bomb';
+    if (kind !== 'mines') for (let i = 0; i < goldFor(d) && plain.length; i++) plain.pop()!.trait = 'gold';
+  }
+  if (kind === 'blink') {
+    // Targets and every other plain peg blink in two groups that take turns as ghosts.
+    let t = 0;
+    let k = 0;
+    for (const p of rng.shuffle(pegs.slice()))
+      if (p.target) p.blink = t++ % 2;
+      else if (k++ % 2) p.blink = (k >> 1) % 2;
+  }
   pegs.sort((a, b) => a.y - b.y || a.x - b.x);
+  const bw = bucketWidth(d) * (twist === 'tight' ? 0.8 : 1);
+  const hurry = twist === 'hurry' ? HURRY_S : 0;
   return {
     d,
     kind,
+    field,
+    twist,
     pegs,
     bumpers,
+    portals,
+    warp: 0,
+    gravity: GRAVITY * (twist === 'heavy' ? HEAVY : 1),
+    wind: twist === 'wind' ? (rng.chance(0.5) ? WIND : -WIND) : 0,
+    hurry,
+    aimLeft: hurry,
+    seed: rng.int(0, 2 ** 30),
+    shots: 0,
     t: 0,
     aim: 0,
     turn: 0,
@@ -238,9 +403,9 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     tier: 0,
     stuck: 0,
     bucketX: W / 2,
-    bucketW: bucketWidth(d),
-    bucketW0: bucketWidth(d),
-    bucketV: bucketSpeed(d),
+    bucketW: bw,
+    bucketW0: bw,
+    bucketV: bucketSpeed(d) * (twist === 'tight' ? 1.2 : 1),
     balls: ballsFor(d),
     maxBalls: ballsFor(d),
     score: 0,
@@ -250,6 +415,9 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
 export const targetsLeft = (s: State) => s.pegs.filter((p) => p.target && !p.gone).length;
 /** Points multiplier for this shot: +1 every 4 pegs hit, up to ×5. */
 export const multiplier = (s: State) => Math.min(MAX_MULT, 1 + Math.floor(s.hits / 4));
+/** A blinking peg in its ghost phase: the ball passes through it (the two groups take turns). */
+export const ghost = (s: State, p: Peg) =>
+  p.blink !== undefined && (s.t + p.blink * BLINK_CYCLE * 0.5) % BLINK_CYCLE >= BLINK_CYCLE - BLINK_S;
 
 /** Aim at a point (pointer): the angle from the launcher, clamped to the allowed cone. */
 export function aimAt(s: State, x: number, y: number) {
@@ -268,6 +436,8 @@ export function shoot(s: State): boolean {
   s.hits = 0;
   s.tier = 0;
   s.stuck = 0;
+  s.warp = 0;
+  s.shots++;
   return true;
 }
 
@@ -281,11 +451,12 @@ export function aimPath(s: State, seconds = 0.32): { x: number; y: number }[] {
   const dt = 1 / 60;
   for (let t = 0; t <= seconds; t += dt) {
     pts.push({ x, y });
-    vy += GRAVITY * dt;
+    vy += s.gravity * dt;
+    vx += s.wind * dt;
     x += vx * dt;
     y += vy * dt;
     if (x < BALL_R || x > W - BALL_R) vx = -vx;
-    if (s.pegs.some((p) => !p.gone && (p.x - x) ** 2 + (p.y - y) ** 2 < (PEG_R + BALL_R) ** 2)) break;
+    if (s.pegs.some((p) => !p.gone && !ghost(s, p) && (p.x - x) ** 2 + (p.y - y) ** 2 < (PEG_R + BALL_R) ** 2)) break;
     if (s.bumpers.some((b) => (b.x - x) ** 2 + (b.y - y) ** 2 < (BUMPER_R + BALL_R) ** 2)) break;
   }
   return pts;
@@ -303,6 +474,12 @@ export interface StepEvents {
   free: number;
   /** Shot milestones reached this step (1-based) and what they unlocked. */
   unlocks: { tier: number; power: Power }[];
+  /** The ball went through a portal (index of the one it entered). */
+  warped: number;
+  /** The aim clock ran out and fired the shot. */
+  autoShot: boolean;
+  /** Targets that moved after the shot (`restless`). */
+  shifted: number;
   /** The ball left play: through the bottom (`lost`) or into the bucket (`caught`). */
   ended: boolean;
   caught: boolean;
@@ -351,7 +528,19 @@ function light(s: State, p: Peg, ev: StepEvents) {
   if (p.trait === 'bomb') blast(s, p.x, p.y, BLAST_R, ev);
 }
 
-/** Advance by `dt` seconds: the aim, the bucket, the wheels and the ball in flight. */
+/** After a shot on a restless field: about half the targets left swap places with plain pegs. */
+function shuffleTargets(s: State, ev: StepEvents) {
+  const rng = new Rng(s.seed + s.shots * 7919);
+  const free = rng.shuffle(s.pegs.filter((p) => !p.gone && !p.target && p.trait === 'plain' && !p.orbit));
+  for (const t of rng.shuffle(s.pegs.filter((p) => p.target && !p.gone))) {
+    if (!free.length || rng.chance(0.5)) continue;
+    const p = free.pop()!;
+    [p.target, t.target, p.hp, t.hp] = [true, false, t.hp, p.hp];
+    ev.shifted++;
+  }
+}
+
+/** Advance by `dt` seconds: the aim, the bucket, the moving pegs and the ball in flight. */
 export function step(s: State, dt: number): StepEvents {
   const ev: StepEvents = {
     hit: false,
@@ -360,6 +549,9 @@ export function step(s: State, dt: number): StepEvents {
     bumps: [],
     free: 0,
     unlocks: [],
+    warped: -1,
+    autoShot: false,
+    shifted: 0,
     ended: false,
     caught: false,
     lost: false,
@@ -369,9 +561,10 @@ export function step(s: State, dt: number): StepEvents {
   s.t += dt;
   for (const p of s.pegs) {
     const o = p.orbit;
-    if (!o) continue;
-    p.x = o.cx + Math.cos(o.a + o.w * s.t) * o.r;
-    p.y = o.cy + Math.sin(o.a + o.w * s.t) * o.r;
+    if (o) {
+      p.x = o.cx + Math.cos(o.a + o.w * s.t) * o.r;
+      p.y = o.cy + Math.sin(o.a + o.w * s.t) * o.r;
+    } else if (p.slide) p.x = p.slide.x0 + Math.sin(p.slide.a + p.slide.w * s.t) * p.slide.amp;
   }
   if (!s.flying && s.turn) s.aim = Math.max(-MAX_AIM, Math.min(MAX_AIM, s.aim + s.turn * AIM_SPEED * dt));
   // Bucket glides edge to edge.
@@ -384,12 +577,21 @@ export function step(s: State, dt: number): StepEvents {
     s.bucketX = half;
     s.bucketV = Math.abs(s.bucketV);
   }
-  if (!s.flying) return ev;
+  if (!s.flying) {
+    // The aim clock: when it runs out, the shot fires itself.
+    if (s.hurry && s.balls > 0) {
+      s.aimLeft -= dt;
+      if (s.aimLeft <= 0 && shoot(s)) ev.autoShot = true;
+    }
+    if (!s.flying) return ev;
+  }
+  s.warp = Math.max(0, s.warp - dt);
 
   const n = Math.max(1, Math.ceil((Math.hypot(s.vx, s.vy) * dt) / (BALL_R / 2)));
   const h = dt / n;
   for (let i = 0; i < n; i++) {
-    s.vy += GRAVITY * h;
+    s.vy += s.gravity * h;
+    s.vx += s.wind * h;
     s.bx += s.vx * h;
     s.by += s.vy * h;
     if (s.bx < BALL_R) {
@@ -404,7 +606,7 @@ export function step(s: State, dt: number): StepEvents {
       s.vy = Math.abs(s.vy) * BOUNCE;
     }
     for (const p of s.pegs) {
-      if (p.gone) continue;
+      if (p.gone || ghost(s, p)) continue;
       const dx = s.bx - p.x;
       const dy = s.by - p.y;
       const d2 = dx * dx + dy * dy;
@@ -456,6 +658,18 @@ export function step(s: State, dt: number): StepEvents {
       s.vx += (nx >= 0 ? 1 : -1) * 70 * (1 - Math.abs(nx));
       ev.bumps.push(bi);
     }
+    if (s.warp <= 0)
+      for (let pi = 0; pi < s.portals.length; pi++) {
+        const p = s.portals[pi];
+        if ((s.bx - p.x) ** 2 + (s.by - p.y) ** 2 >= PORTAL_R ** 2) continue;
+        // Out of the twin, same speed and heading.
+        const to = s.portals[1 - pi];
+        s.bx = to.x;
+        s.by = to.y;
+        s.warp = WARP_COOLDOWN;
+        ev.warped = pi;
+        break;
+      }
     const sp = Math.hypot(s.vx, s.vy);
     if (sp > MAX_SPEED) {
       s.vx *= MAX_SPEED / sp;
@@ -489,11 +703,13 @@ export function step(s: State, dt: number): StepEvents {
   ev.ended = true;
   s.flying = false;
   s.bucketW = s.bucketW0;
+  s.aimLeft = s.hurry;
   clearLit(s);
   if (ev.lost) s.balls--;
   if (!targetsLeft(s)) {
     s.score += s.balls * BALL_BONUS;
     ev.cleared = true;
   } else if (s.balls <= 0) ev.over = true;
+  else if (s.kind === 'restless') shuffleTargets(s, ev);
   return ev;
 }

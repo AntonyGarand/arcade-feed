@@ -17,6 +17,8 @@ import {
   BUCKET_Y,
   BUMPER_R,
   createLevel,
+  ghost,
+  PORTAL_R,
   H,
   LAUNCH,
   multiplier,
@@ -27,27 +29,9 @@ import {
   targetsFor,
   targetsLeft,
   W,
-  type KindId,
   type Power,
 } from './rules';
-
-/** What each kind of field is called on the start gate. */
-const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  scatter: () => [L('Peg field', 'Champ de chevilles'), L('A classic field of pegs.', 'Un champ de chevilles classique.')],
-  rings: () => [L('Rings', 'Anneaux'), L('Rings of pegs around bouncy bumpers.', 'Des anneaux de chevilles autour de pare-chocs.')],
-  wheels: () => [
-    L('Wheels', 'Roues'),
-    L('Two wheels of pegs spin: time your shot.', 'Deux roues de chevilles tournent : choisissez le moment.'),
-  ],
-  mines: () => [
-    L('Minefield', 'Champ de mines'),
-    L('Bomb pegs everywhere: set off chain blasts.', 'Des bombes partout : déclenchez des explosions en chaîne.'),
-  ],
-  fortress: () => [
-    L('Fortress', 'Forteresse'),
-    L('Armoured orange pegs hide down low.', 'Des chevilles orange blindées se cachent en bas.'),
-  ],
-};
+import { variantOf } from './names';
 
 /** What a shot milestone unlocked, under its banner. */
 const POWER_NAMES: Record<Power, () => string> = {
@@ -100,22 +84,25 @@ export const pegs: GameDef = {
         `Combos : ${SHOT_TIERS[0]} chevilles d’un même tir élargissent le panier, ${SHOT_TIERS[1]} font exploser, ${SHOT_TIERS[2]} donnent une balle.`,
       ),
       L(`Each ball left at the end is worth ${BALL_BONUS} points.`, `Chaque balle restante à la fin vaut ${BALL_BONUS} points.`),
+      L(
+        'Portals warp the ball to their twin; faded pegs let it pass. From Expert up, a twist (wind, heavy balls, an aim clock…) joins the field.',
+        'Les portails envoient la balle à leur jumeau; les chevilles pâles la laissent passer. Dès Expert, une variante (vent, balles lourdes, chrono de visée…) s’ajoute.',
+      ),
     ],
   }),
   stars: (d) =>
     byLevel(d, [
-      [2650, 3700],
-      [3100, 4300],
+      [3000, 4200],
       [3500, 4900],
-      [4100, 5700],
-      [4700, 6500],
+      [4400, 6000],
+      [5000, 6800],
+      [5800, 7600],
     ] as const),
   par: (d) => 30 + targetsFor(d) * 5,
   pad: () => ({ left: leftRight(), right: [btn(' ', 'fire', L('Shoot', 'Tirer'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s));
     const max = ballsFor(ctx.difficulty);
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
@@ -124,7 +111,7 @@ export const pegs: GameDef = {
     const litAt = new Float32Array(n).fill(-1);
     const popped = new Uint8Array(n);
     /** Pegs that started armoured (they keep their cracked plate once hit). */
-    const armoured = Uint8Array.from(s.pegs, (p) => (p.hp > 1 ? 1 : 0));
+    let armoured = Uint8Array.from(s.pegs, (p) => (p.hp > 1 ? 1 : 0));
     /** When each cleared peg pops (arena time): lit pegs pop one after another once the ball is gone. */
     const popAt = new Float32Array(n).fill(-1);
     const TRAIL = 9;
@@ -136,12 +123,16 @@ export const pegs: GameDef = {
     let ended = false;
     /** Arena time each bumper last kicked (for its flash). */
     const bumpAt = s.bumpers.map(() => -1);
+    /** Arena time the ball last warped through a portal. */
+    let warpAt = -1;
+    let lastSecond = -1;
 
     const status = () =>
       ctx.status(
         [
           P(targetsLeft(s), ['orange peg left', 'orange pegs left'], ['cheville orange restante', 'chevilles orange restantes']),
           s.flying && multiplier(s) > 1 ? `×${multiplier(s)}` : '',
+          s.hurry && !s.flying ? `${Math.ceil(s.aimLeft)} s` : '',
         ]
           .filter(Boolean)
           .join(' · '),
@@ -197,9 +188,46 @@ export const pegs: GameDef = {
         g.arc(b.x, b.y, BUMPER_R * 0.5, 0, Math.PI * 2);
         g.stroke();
       });
+      // Portals: twin swirling rings, flashing when the ball warps.
+      s.portals.forEach((p, i) => {
+        const k = warpAt < 0 ? 0 : Math.max(0, 1 - (arena.time - warpAt) / 0.4);
+        const tone = arena.tone(c.p[2]);
+        g.fillStyle = tone.glow;
+        g.beginPath();
+        g.arc(p.x, p.y, PORTAL_R * (1.3 + 0.6 * k), 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = k > 0 ? tone.hi : c.p[2];
+        g.lineWidth = arena.lw * 1.4;
+        g.setLineDash([5, 4]);
+        g.lineDashOffset = (i ? -1 : 1) * arena.time * 18;
+        g.beginPath();
+        g.arc(p.x, p.y, PORTAL_R, 0, Math.PI * 2);
+        g.stroke();
+        g.setLineDash([]);
+        g.lineDashOffset = 0;
+        arena.ball(g, p.x, p.y, PORTAL_R * 0.45, tone.lo);
+      });
+      // Wind: faint streaks drifting across the field.
+      if (s.wind) {
+        g.strokeStyle = c.muted;
+        g.lineWidth = arena.lw * 0.7;
+        g.globalAlpha = 0.35;
+        const dir = Math.sign(s.wind);
+        for (let k = 0; k < 6; k++) {
+          const x = ((((arena.time * 60 * dir + k * 97) % W) + W) % W) - 10;
+          const y = 70 + ((k * 61) % 320);
+          g.beginPath();
+          g.moveTo(x, y);
+          g.lineTo(x + 18 * dir, y);
+          g.stroke();
+        }
+        g.globalAlpha = 1;
+      }
       for (let i = 0; i < n; i++) {
         const p = s.pegs[i];
         if (p.gone && (popAt[i] < 0 || arena.time >= popAt[i])) continue;
+        // Blinking pegs in their ghost phase are faint: the ball passes through them.
+        g.globalAlpha = !p.lit && ghost(s, p) ? 0.22 : 1;
         // Targets are orange rounded squares, plain pegs blue balls, bombs dark, gold pegs green;
         // lit pegs glow and turn light.
         const base = p.target ? c.p[0] : p.trait === 'bomb' ? c.coal : p.trait === 'gold' ? c.good : c.p[1];
@@ -218,6 +246,7 @@ export const pegs: GameDef = {
         else arena.ball(g, p.x, p.y, r, fill, !p.lit);
         if (!p.lit) drawTrait(g, p, i);
       }
+      g.globalAlpha = 1;
       // Bucket: a tub with a dark opening and a rim.
       const bl = s.bucketX - s.bucketW / 2;
       arena.block(g, bl, BUCKET_Y, s.bucketW, BUCKET_H, c.accent, 4);
@@ -246,6 +275,15 @@ export const pegs: GameDef = {
       g.stroke();
       g.lineCap = 'butt';
       arena.ball(g, LAUNCH.x, LAUNCH.y, 12, c.accent);
+      // Aim clock (hurry): a ring around the launcher that runs out.
+      if (s.hurry && !s.flying && !ended) {
+        const k = Math.max(0, s.aimLeft / s.hurry);
+        g.strokeStyle = k < 0.35 ? c.bad : c.fg;
+        g.lineWidth = arena.lw * 1.4;
+        g.beginPath();
+        g.arc(LAUNCH.x, LAUNCH.y, 16, -Math.PI / 2, -Math.PI / 2 + k * Math.PI * 2);
+        g.stroke();
+      }
       // Ball, with a trail while it flies.
       const ballFill = arena.dark ? c.fg : c.cell;
       if (s.flying) {
@@ -401,11 +439,35 @@ export const pegs: GameDef = {
         comboTier(fx, u.tier, c.accent, POWER_NAMES[u.power]());
         if (u.power === 'bucket') fx.ring(s.bucketX, BUCKET_Y, c.accent, 8, s.bucketW, 0.45, arena.lw);
       }
+      if (ev.warped >= 0) {
+        warpAt = arena.time;
+        sfx('jump', { pitch: 4 });
+        for (const p of s.portals) fx.ring(p.x, p.y, c.p[2], PORTAL_R * 0.5, PORTAL_R * 2.6, 0.35, arena.lw);
+      }
+      if (ev.shifted) {
+        // Restless: the orange pegs moved; plates follow their pegs.
+        armoured = Uint8Array.from(s.pegs, (p) => (p.target && p.hp > 1 ? 1 : 0));
+        sfx('flip');
+        for (const p of s.pegs) if (p.target && !p.gone) fx.ring(p.x, p.y, c.p[0], PEG_R, PEG_R * 2.4, 0.35, arena.lw);
+      }
+      if (ev.autoShot) {
+        fired();
+        fx.text(LAUNCH.x, LAUNCH.y + 30, L('Time!', 'Temps!'), c.bad, 13);
+      }
+      // The aim clock ticks over its last seconds.
+      const sec = Math.ceil(s.aimLeft);
+      if (s.hurry && !s.flying && sec !== lastSecond) {
+        lastSecond = sec;
+        if (sec <= 2) sfx('tick');
+        status();
+      }
     }
 
     const aim = (p: { x: number; y: number }) => aimAt(s, p.x, p.y);
     const fire = () => {
-      if (!shoot(s)) return;
+      if (shoot(s)) fired();
+    };
+    function fired() {
       status();
       shotStart = s.score;
       lits = 0;
@@ -426,7 +488,7 @@ export const pegs: GameDef = {
         Math.PI / 2 - s.aim,
         0.9,
       );
-    };
+    }
     const stopGestures = gestures(arena.canvas, {
       toWorld: (e) => arena.toWorld(e),
       slop: 6,

@@ -20,12 +20,15 @@ import {
   LAUNCH,
   LINE_Y,
   POP_POINTS,
+  present,
   R,
   RAINBOW,
   RH,
   ROW_BONUS,
   rowsFor,
   shoot,
+  STAR,
+  STAR_POINTS,
   step,
   STONE,
   STREAK_TIERS,
@@ -35,14 +38,30 @@ import {
   type Landing,
   type Trace,
   W,
+  WASTED,
 } from './rules';
-import { drawBomb, drawIce, drawRainbow, drawStone, KIND_NAMES, pieceFill, REWARD_NAMES, TONE } from './pieces';
+import { PACK } from './pack';
+import {
+  drawBomb,
+  drawIce,
+  drawRainbow,
+  drawShift,
+  drawStar,
+  drawStone,
+  KIND_NAMES,
+  pieceFill,
+  REWARD_NAMES,
+  TONE,
+  TWIST_NAMES,
+} from './pieces';
 
 /** Where the next bubble waits (tap it to swap). */
 const NEXT = { x: LAUNCH.x - 64, y: LAUNCH.y + 6 };
 const NEXT_R = R * 0.72;
 /** The aim guide runs this far past the first wall bounce. */
 const AFTER_BOUNCE = 70;
+/** In fog (the blind twist) the guide stops this far from the launcher. */
+const FOG_GUIDE = 95;
 const GRAVITY = 900;
 /** Pause after the last bubble lands before the card ends, so the pop is seen. */
 const END_S = 0.6;
@@ -105,6 +124,10 @@ export const bubbles: GameDef = {
     ],
     tips: [
       L(
+        `Rescue boards are won once every caged star falls or is blasted (${STAR_POINTS} each). Ringed chameleon bubbles change colour after each shot.`,
+        `Un sauvetage est gagné quand chaque étoile en cage tombe ou saute (${STAR_POINTS} chacune). Les bulles caméléons cerclées changent de couleur à chaque tir.`,
+      ),
+      L(
         `Pop with ${STREAK_TIERS[0]} shots in a row for a bomb shot, ${STREAK_TIERS[1]} to lift the ceiling, ${STREAK_TIERS[2]} for a rainbow shot. Each milestone also raises your points multiplier.`,
         `Éclatez avec ${STREAK_TIERS[0]} tirs de suite pour un tir bombe, ${STREAK_TIERS[1]} pour remonter le plafond, ${STREAK_TIERS[2]} pour un tir arc-en-ciel. Chaque palier augmente aussi votre multiplicateur.`,
       ),
@@ -120,24 +143,31 @@ export const bubbles: GameDef = {
   }),
   stars: (d) =>
     byLevel(d, [
-      [1900, 2100],
-      [2100, 2400],
-      [2300, 2600],
-      [2500, 2850],
-      [2650, 3100],
+      [1800, 1950],
+      [2300, 2550],
+      [2550, 2950],
+      [2700, 3100],
+      [2900, 3400],
     ] as const),
   par: (d) => rowsFor(d) * 8,
   pad: () => ({ left: leftRight(), right: [btn('ArrowDown', 'swap', L('Swap', 'Échanger')), btn(' ', 'fire', L('Shoot', 'Tirer'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    const layout = PACK.find((l) => l.id === s.layout);
+    ctx.variant({
+      id: [layout ? `pack-${layout.id}` : s.kind, s.twist].filter(Boolean).join('+'),
+      name: layout ? layout.name() : kindName,
+      blurb: s.twist ? TWIST_NAMES[s.twist]() : kindBlurb,
+    });
     const arena = new Arena(ctx.root, W, H, () => draw());
 
     let bursts: Burst[] = [];
     let fallers: Faller[] = [];
     /** Ceiling drops as drawn (eases towards the real count). */
     let shownDrops = 0;
+    /** Rows the board is drawn above its place while pushed-in rows slide down (reinforce boards). */
+    let slide = 0;
     const fx = arena.fx;
     let end: '' | 'win' | 'lose' = '';
     let endT = 0;
@@ -148,11 +178,16 @@ export const bubbles: GameDef = {
     let guideKey = '';
 
     const count = () => s.grid.filter((k) => k >= 0 && k < STONE).length;
+    const stars = () => s.grid.filter((k) => k === STAR).length;
     const status = () =>
       ctx.status(
         [
-          P(count(), ['bubble left', 'bubbles left'], ['bulle restante', 'bulles restantes']),
-          L(`drop in ${s.untilDrop}`, `descente dans ${s.untilDrop}`),
+          s.rescue
+            ? P(stars(), ['star to free', 'stars to free'], ['étoile à libérer', 'étoiles à libérer'])
+            : P(count(), ['bubble left', 'bubbles left'], ['bulle restante', 'bulles restantes']),
+          s.reserve
+            ? L(`rows in ${s.untilDrop}`, `rangées dans ${s.untilDrop}`)
+            : L(`drop in ${s.untilDrop}`, `descente dans ${s.untilDrop}`),
           s.streak > 1 ? L(`streak ${s.streak}`, `série ${s.streak}`) : '',
         ]
           .filter(Boolean)
@@ -162,6 +197,7 @@ export const bubbles: GameDef = {
     function drawBubble(g: CanvasRenderingContext2D, k: number, x: number, y: number, r: number) {
       if (k === STONE) return drawStone(arena, g, x, y, r);
       if (k === BOMB) return drawBomb(arena, g, x, y, r);
+      if (k === STAR) return drawStar(arena, g, x, y, r);
       if (k === RAINBOW) return drawRainbow(arena, g, x, y, r, s.colours);
       const c = arena.colors;
       const fill = c.p[TONE[k]];
@@ -189,7 +225,18 @@ export const bubbles: GameDef = {
       if (!g) return;
       const c = arena.colors;
       const lag = (s.drops - shownDrops) * RH;
+      const up = lag + slide * RH;
       arena.field(g, 0, 0, W, LINE_Y, 2 * R, 0, false);
+      // No bounce: the side walls are marked as hazards.
+      if (s.twist === 'nobounce') {
+        g.fillStyle = c.bad;
+        g.globalAlpha = 0.35;
+        for (let y = 0; y < LINE_Y; y += 16) {
+          g.fillRect(0, y, 4, 9);
+          g.fillRect(W - 4, y, 4, 9);
+        }
+        g.globalAlpha = 1;
+      }
       // Launcher zone below the line; the line pulses once a bubble hangs close to it.
       g.fillStyle = c.cellAlt;
       g.fillRect(0, LINE_Y, W, H - LINE_Y);
@@ -233,7 +280,7 @@ export const bubbles: GameDef = {
       if (!s.shot && !over) {
         const t = aimTrace();
         const bounce = t.pts.length > 2 ? Math.hypot(t.pts[1].x - LAUNCH.x, t.pts[1].y - LAUNCH.y) : Infinity;
-        const stop = Math.min(t.length, bounce + AFTER_BOUNCE);
+        const stop = Math.min(t.length, bounce + AFTER_BOUNCE, s.twist === 'blind' ? FOG_GUIDE : Infinity);
         g.fillStyle = c.fg;
         for (let d = 2 * R; d < stop; d += 12) {
           const p = along(t, d);
@@ -260,11 +307,15 @@ export const bubbles: GameDef = {
         }
       }
 
+      const live = present(s.grid);
       for (let i = 0; i < s.grid.length; i++) {
         const k = s.grid[i];
         if (k < 0) continue;
-        drawBubble(g, k, cellX(i), cellY(s, i) - lag, R - 1);
-        if (s.ice[i]) drawIce(arena, g, cellX(i), cellY(s, i) - lag, R - 1);
+        const y = cellY(s, i) - up;
+        if (y < -R) continue;
+        drawBubble(g, k, cellX(i), y, R - 1);
+        if (s.ice[i]) drawIce(arena, g, cellX(i), y, R - 1);
+        if (s.shift[i]) drawShift(arena, g, cellX(i), y, R - 1, live[(live.indexOf(k) + 1) % live.length]);
       }
       for (const b of bursts) {
         const f = b.t / 0.3;
@@ -294,6 +345,15 @@ export const bubbles: GameDef = {
       g.stroke();
       g.lineCap = 'butt';
       arena.disc(g, LAUNCH.x, LAUNCH.y + 6, R + 5, c.accent);
+      // Rush: the shot clock runs round the base once the first shot is away.
+      if (s.hurry && s.shots > 0 && !s.shot && !over) {
+        const f = Math.max(0, s.clock / s.hurry);
+        g.strokeStyle = f < 0.35 ? c.bad : c.fg;
+        g.lineWidth = arena.lw * 1.6;
+        g.beginPath();
+        g.arc(LAUNCH.x, LAUNCH.y + 6, R + 9, -Math.PI / 2, -Math.PI / 2 + f * Math.PI * 2);
+        g.stroke();
+      }
       if (s.shot) {
         const p = along(s.shot, s.travelled);
         drawBubble(g, s.cur, p.x, p.y, R - 1);
@@ -345,12 +405,35 @@ export const bubbles: GameDef = {
       }
     }
 
-    function landed(ev: Landing) {
+    function landed(ev: Landing, flying: Trace | null) {
       const lag = (s.drops - shownDrops) * RH;
       if (ev.popped.length) sfx('pop', { pitch: Math.min(8, ev.popped.length) });
       else sfx('hit', { pitch: -2 });
       if (ev.dropped.length) sfx('combo', { step: Math.min(8, ev.dropped.length) });
       if (ev.lowered) sfx('hit', { pitch: -9, vol: 0.7 });
+      if (ev.pushed) {
+        slide = 2;
+        sfx('hit', { pitch: -12 });
+        fx.shake(4, 0.3);
+      }
+      const c = arena.colors;
+      // No bounce: the shot bursts on the wall.
+      if (ev.cell === WASTED && flying) {
+        const p = flying.pts.at(-1)!;
+        fx.burst(p.x, p.y, c.bad, 10, 120, 3, 0.4, 'dot', 120);
+        fx.text(Math.max(30, Math.min(W - 30, p.x)), p.y - 16, L('Lost!', 'Perdu!'), c.bad, 13);
+      }
+      if (ev.freed) {
+        sfx('combo', { step: 8 });
+        fx.text(
+          W / 2,
+          LINE_Y - 40,
+          P(ev.freed, ['star freed!', 'stars freed!'], ['étoile libérée!', 'étoiles libérées!']),
+          c.accent,
+          15,
+          1,
+        );
+      }
       // Positions as drawn before the ceiling catches up.
       for (const i of ev.popped) bursts.push({ x: cellX(i), y: cellY(s, i) - lag, k: ev.colour, t: 0 });
       // Fallers scatter a little, varied by cell (the level's rng is kept for the shots).
@@ -362,7 +445,6 @@ export const bubbles: GameDef = {
           vy: -40 - ((i * 13) % 7) * 9,
           k: ev.droppedColours[n],
         });
-      const c = arena.colors;
       if (ev.popped.length) {
         let mx = 0;
         let my = 0;
@@ -482,8 +564,12 @@ export const bubbles: GameDef = {
     return {
       draw,
       frame(dt) {
+        const flying = s.shot;
         const ev = over ? null : step(s, dt);
-        if (ev) landed(ev);
+        // Rush: the clock ran out and the launcher fired.
+        if (!flying && s.shot) sfx('shoot', { vol: 0.8 });
+        if (ev) landed(ev, flying);
+        slide = Math.max(0, slide - dt * 4);
         // The ceiling eases to its row (down after a drop, up after a lift).
         shownDrops = s.drops > shownDrops ? Math.min(s.drops, shownDrops + dt * 3) : Math.max(s.drops, shownDrops - dt * 3);
         arena.update(dt);

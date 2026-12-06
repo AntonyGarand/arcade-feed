@@ -22,15 +22,17 @@ import {
   PTS,
   type Reward,
   SAUCER_R,
+  SPEED_PTS,
   STAR_R,
   type State,
   VORTEX_CORE,
   VORTEX_R,
+  WIND_W,
   W,
   dist2,
   flipperTip,
   freeSpot,
-  saveFor,
+  speedFor,
 } from './table';
 
 /** Ball physics on the dealt table (see `table.ts` for the layout). */
@@ -55,12 +57,19 @@ const SAUCER_HOLD = 0.7;
 const VORTEX_HOLD = 0.5;
 /** Black hole pull at its core (it fades to 0 at `VORTEX_R`). */
 const VORTEX_PULL = 700;
-/** Drifting bumpers: angular speed of their sway. */
+/** Drifting bumpers: angular speed of their sway; sliding banks, theirs. */
 const DRIFT_W = 1.3;
+const SLIDE_W = 1.1;
+/** Ghost bumpers: how fast they fade in and out, and the share of the cycle they're solid. */
+const GHOST_W = 2.1;
+const GHOST_ON = -0.6;
+/** A mine flings the ball this fast, and re-arms after this many seconds. */
+const MINE_KICK = 360;
+const MINE_COOL = 5;
 
 type HitKind = keyof typeof PTS;
 /** Hits that count towards the combo. */
-const COMBO_HITS: ReadonlySet<HitKind> = new Set(['bumper', 'target', 'lane', 'star', 'saucer']);
+const COMBO_HITS: ReadonlySet<HitKind> = new Set(['bumper', 'pin', 'target', 'lane', 'star', 'saucer']);
 interface Hit {
   kind: HitKind;
   /** Bumper, target, bank, lane or sling index. */
@@ -84,6 +93,10 @@ export interface StepEvents {
   kicked: boolean;
   /** The black hole swallowed the ball this step. */
   swallowed: boolean;
+  /** Index of the mine that went off this step, or -1. */
+  boom: number;
+  /** The fuse clock ran out this step. */
+  timeUp: boolean;
   won: boolean;
   over: boolean;
 }
@@ -109,7 +122,7 @@ function launch(s: State, power: number) {
   s.by = PLUNGER_Y;
   s.vx = 0;
   s.vy = -(560 + 260 * power);
-  if (!s.saveUsed) s.save = saveFor(s.d);
+  if (!s.saveUsed) s.save = s.saveS;
 }
 
 function toPlunger(s: State) {
@@ -179,8 +192,8 @@ function comboHit(s: State, ev: StepEvents) {
   s.comboLeft = COMBO_WINDOW;
   if (s.tier >= COMBO_TIERS.length || s.combo < COMBO_TIERS[s.tier]) return;
   let r = REWARDS[s.tier++];
-  // One combo ball save per ball: after that, that milestone starts a frenzy instead.
-  if (r === 'save' && s.comboSaved) r = 'frenzy';
+  // One combo ball save per ball (none on a no-save table): otherwise that milestone starts a frenzy.
+  if (r === 'save' && (s.comboSaved || s.noSave)) r = 'frenzy';
   ev.tier = s.tier;
   ev.unlocked = r;
   grant(s, ev, r);
@@ -235,8 +248,28 @@ function collide(s: State, ev: StepEvents) {
     const c = circle(s, GUARD);
     if (c) bounce(s, c.nx, c.ny, 0.8);
   }
+  for (let i = 0; i < s.pins.length; i++) {
+    const p = s.pins[i];
+    const c = circle(s, p);
+    if (c && bounce(s, c.nx, c.ny, 0.6) < -60) addPts(s, ev, 'pin', i, p.x, p.y);
+  }
+  for (let i = 0; i < s.mines.length; i++) {
+    const m = s.mines[i];
+    if (m.cool > 0) continue;
+    const c = circle(s, m);
+    if (!c) continue;
+    // Boom: the ball flies off the way it came in, a little downwards, and the combo is gone.
+    const ny = c.ny + 0.1;
+    const k = Math.hypot(c.nx, ny) || 1;
+    s.vx = (c.nx / k) * MINE_KICK;
+    s.vy = (ny / k) * MINE_KICK;
+    m.cool = MINE_COOL;
+    breakCombo(s);
+    ev.boom = i;
+  }
   for (let i = 0; i < s.bumpers.length; i++) {
     const b = s.bumpers[i];
+    if (!b.on) continue;
     const c = circle(s, b);
     if (!c) continue;
     const vn = s.vx * c.nx + s.vy * c.ny;
@@ -247,8 +280,8 @@ function collide(s: State, ev: StepEvents) {
       const out = Math.max(-vn * 0.6, BUMPER_KICK);
       s.vx += c.nx * out;
       s.vy += c.ny * out;
-      // A drifting bumper is worth double.
-      addPts(s, ev, 'bumper', i, b.x + c.nx * b.r, b.y + c.ny * b.r, b.amp ? PTS.bumper * 2 : PTS.bumper);
+      // A drifting or ghost bumper is worth double.
+      addPts(s, ev, 'bumper', i, b.x + c.nx * b.r, b.y + c.ny * b.r, b.amp || b.ghost ? PTS.bumper * 2 : PTS.bumper);
     }
   }
   for (let i = 0; i < s.targets.length; i++) {
@@ -290,7 +323,21 @@ function timers(s: State, dt: number) {
   s.frenzy = Math.max(0, s.frenzy - dt);
   s.guard = Math.max(0, s.guard - dt);
   if (s.saucer) s.saucer.cool = Math.max(0, s.saucer.cool - dt);
-  for (const b of s.bumpers) if (b.amp) b.x = b.x0 + b.amp * Math.sin(s.t * DRIFT_W + b.ph);
+  for (const b of s.bumpers) {
+    if (b.amp) b.x = b.x0 + b.amp * Math.sin(s.t * DRIFT_W + b.ph);
+    if (b.ghost) b.on = Math.sin(s.t * GHOST_W + b.ph) > GHOST_ON;
+  }
+  for (const bank of s.banks) {
+    if (!bank.amp) continue;
+    const dx = bank.amp * Math.sin(s.t * SLIDE_W + bank.ph);
+    for (const j of bank.ids) {
+      s.targets[j].ax += dx - bank.dx;
+      s.targets[j].bx += dx - bank.dx;
+    }
+    bank.dx = dx;
+  }
+  for (const m of s.mines) m.cool = Math.max(0, m.cool - dt);
+  if (!s.held) s.clock -= dt;
   for (const q of s.stars) {
     if (q.on || (q.back -= dt) > 0) continue;
     const at = freeSpot(s, STAR_R);
@@ -352,6 +399,8 @@ export function step(s: State, dt: number): StepEvents {
     unlocked: null,
     kicked: false,
     swallowed: false,
+    boom: -1,
+    timeUp: false,
     won: false,
     over: false,
   };
@@ -390,6 +439,7 @@ export function step(s: State, dt: number): StepEvents {
     }
     if (s.held || s.lock > 0) continue;
     s.vy += s.gravity * h;
+    s.vx += (s.tilt + s.wind * Math.sin(s.t * WIND_W + s.windPh)) * h;
     if (s.vortex) {
       // The black hole pulls harder the closer the ball gets.
       const dx = s.vortex.x - s.bx;
@@ -458,9 +508,16 @@ export function step(s: State, dt: number): StepEvents {
   }
 
   if (s.score >= s.goal) {
-    s.score += (s.balls - 1) * BALL_BONUS;
+    // Balls to spare and a fast clear both pay.
+    s.bonus = (s.balls - 1) * BALL_BONUS + Math.max(0, Math.round(speedFor(s.d) - s.t)) * SPEED_PTS;
+    s.score += s.bonus;
     s.done = true;
     ev.won = true;
+    return ev;
+  }
+  if (s.clock <= 0) {
+    s.done = true;
+    ev.timeUp = ev.over = true;
     return ev;
   }
   if (!s.held && s.by > H + BALL_R) {

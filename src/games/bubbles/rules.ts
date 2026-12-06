@@ -1,6 +1,7 @@
 import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
 import { dealKind, type Kind } from '../../core/variety';
+import { packAt, PACK } from './pack';
 
 /** Playfield in world units. */
 export const W = 300;
@@ -31,12 +32,20 @@ export const DROP_POINTS = 20;
 export const ROW_BONUS = 100;
 /** Points for a bubble blown up by a bomb, or a stone or bomb left over at the end. */
 const BLAST_POINTS = 15;
+/** Points for a bubble left over when a rescue board is won. */
+const LEFT_POINTS = 5;
 
 /** Grid codes for the pieces that aren't coloured bubbles (colours are 0…4). */
 export const STONE = 10;
 export const BOMB = 11;
 /** Launcher-only: a rainbow shot takes the colour of the biggest group it touches. */
 export const RAINBOW = 12;
+/** A caged star (rescue boards): it never pops; it is freed when it falls or is blasted. */
+export const STAR = 13;
+/** Points for each star freed. */
+export const STAR_POINTS = 100;
+/** A shot that hit a wall on a no-bounce level: it is lost, and counts as a shot. */
+export const WASTED = -2;
 /** A coloured bubble (not a stone, a bomb or an empty cell). */
 const isColour = (k: number) => k >= 0 && k < STONE;
 
@@ -51,18 +60,36 @@ export const streakMult = (s: State) => 1 + s.tier * 0.5;
 export const KINDS = [
   { id: 'classic', weight: 2 },
   { id: 'chandelier' },
+  { id: 'pack', weight: 2 },
   { id: 'quarry', min: 2 },
   { id: 'glacier', min: 2 },
+  { id: 'rescue', min: 2 },
   { id: 'minefield', min: 3 },
+  { id: 'chameleon', min: 3 },
+  { id: 'reinforce', min: 4 },
 ] as const satisfies readonly Kind[];
 export type KindId = (typeof KINDS)[number]['id'];
 
-export const rowsFor = (d: Difficulty) => byLevel(d, [5, 6, 7, 8, 9]);
-export const coloursFor = (d: Difficulty) => byLevel(d, [3, 4, 4, 5, 5]);
+/**
+ * A second modifier stacked on the kind at Expert and Master:
+ * - `hurry`: a shot clock fires for you when it runs out
+ * - `nobounce`: shots that touch a side wall are lost
+ * - `heavy`: the ceiling drops one shot sooner
+ * - `blind`: the aim guide stops short (drawn by the game)
+ */
+export const TWISTS = ['hurry', 'nobounce', 'heavy', 'blind'] as const;
+export type TwistId = (typeof TWISTS)[number];
+
+export const rowsFor = (d: Difficulty) => byLevel(d, [5, 7, 8, 9, 10]);
+export const coloursFor = (d: Difficulty) => byLevel(d, [3, 4, 5, 5, 6]);
 /** Shots between ceiling drops. */
-export const everyFor = (d: Difficulty) => byLevel(d, [8, 8, 7, 7, 6]);
+export const everyFor = (d: Difficulty) => byLevel(d, [8, 7, 6, 5, 5]);
 /** Chance a dealt bubble copies a neighbour's colour (clumps are friendlier). */
-const clumpFor = (d: Difficulty) => byLevel(d, [0.35, 0.3, 0.25, 0.22, 0.2]);
+const clumpFor = (d: Difficulty) => byLevel(d, [0.35, 0.27, 0.22, 0.18, 0.15]);
+/** Seconds to shoot on a hurry level before the launcher fires by itself. */
+const hurryFor = (d: Difficulty) => byLevel(d, [8, 8, 7, 6, 4.5]);
+/** Double rows held in reserve on a reinforce board. */
+const reserveFor = (d: Difficulty) => byLevel(d, [1, 1, 2, 2, 2]);
 
 export interface Point {
   x: number;
@@ -72,11 +99,24 @@ export interface Point {
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** The modifier stacked on the kind (Expert and Master), or null. */
+  twist: TwistId | null;
+  /** The hand-made layout dealt (pack boards), or ''. */
+  layout: string;
   colours: number;
   /** Row-major colour per cell (row 0 under the ceiling), -1 when empty, `STONE` or `BOMB` for pieces. */
   grid: number[];
   /** Cells frozen in ice: they don't match until a bubble lands or pops next to them. */
   ice: boolean[];
+  /** Chameleon cells: their colour moves on to the next one on the board after every shot. */
+  shift: boolean[];
+  /** Rescue board: the level is won once every star is freed. */
+  rescue: boolean;
+  /** Reinforce board: double rows still to be pushed in from the top. */
+  reserve: number;
+  /** Hurry twist: seconds left to shoot (counts once the first shot is away), and the full clock. */
+  clock: number;
+  hurry: number;
   /** Rows the ceiling has come down. */
   drops: number;
   every: number;
@@ -133,38 +173,132 @@ const pickColour = (s: State) => {
 
 /** Rows of thin stems a chandelier hangs from. */
 const STEM_ROWS = 2;
+const LETTERS = 'abcdef';
 
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
+/** The cell mirrored left-right on its row. */
+const mirrorOf = (i: number) => {
+  const r = Math.floor(i / COLS);
+  return r * COLS + (r % 2 ? COLS - 2 : COLS - 1) - (i % COLS);
+};
+
+/** A board drawn from a hand-made layout, its letters mapped to shuffled colours, maybe mirrored. */
+function fromLayout(d: Difficulty, rng: Rng, grid: number[], ice: boolean[], shift: boolean[], id?: string) {
+  const l = PACK.find((p) => p.id === id) ?? rng.pick(packAt(d));
+  let used = 0;
+  for (const row of l.rows) for (const ch of row.toLowerCase()) used = Math.max(used, LETTERS.indexOf(ch) + 1);
+  const colours = Math.min(LETTERS.length, Math.max(coloursFor(d), used));
+  const perm = rng.shuffle([...Array(colours).keys()]);
+  const flip = rng.chance(0.5);
+  l.rows.forEach((row, r) =>
+    [...row].forEach((ch, c) => {
+      const i = flip ? mirrorOf(r * COLS + c) : r * COLS + c;
+      const k = LETTERS.indexOf(ch.toLowerCase());
+      if (k >= 0) {
+        grid[i] = perm[k];
+        ice[i] = ch !== ch.toLowerCase();
+      } else if (ch === '?' || ch === '%') {
+        grid[i] = rng.int(0, colours - 1);
+        shift[i] = ch === '%';
+      } else if (ch === '#') grid[i] = STONE;
+      else if (ch === '*') grid[i] = BOMB;
+      else if (ch === '$') grid[i] = STAR;
+    }),
+  );
+  return { colours, layout: l.id, depth: l.rows.length };
+}
+
+/**
+ * Fill the first `rows` rows with colours, each likely to copy a neighbour already dealt (clumps). A
+ * mirrored board copies its left half onto its right; `skip` leaves cells empty.
+ */
+function fillRows(d: Difficulty, rng: Rng, grid: number[], colours: number, rows: number, mirror: boolean, skip: (i: number) => boolean) {
+  for (let i = 0; i < rows * COLS; i++) {
+    if (!valid(i) || skip(i)) continue;
+    const m = mirrorOf(i);
+    if (mirror && m < i && grid[m] >= 0) grid[i] = grid[m];
+    else {
+      const near = neighbours(i).filter((j) => j < i && grid[j] >= 0);
+      grid[i] = near.length && rng.chance(clumpFor(d)) ? grid[rng.pick(near)] : rng.int(0, colours - 1);
+    }
+  }
+}
+
+/**
+ * Deal a level: its kind (random unless given), the twist stacked on it at Expert and Master (random
+ * unless given; null for none), and for pack boards the layout (random among the level's unless given).
+ */
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, twistId?: TwistId | null, layoutId?: string): State {
   const kind = kindId ?? dealKind(rng, d, KINDS).id;
-  const colours = coloursFor(d);
+  const twist = twistId !== undefined ? twistId : d >= 4 ? rng.pick(TWISTS) : null;
+  let colours = coloursFor(d);
+  let layout = '';
+  /** Rows dealt: a shallow hand-made board gets a ceiling that comes down sooner. */
+  let depth = rowsFor(d);
   const grid: number[] = Array(ROWS * COLS).fill(-1);
   const ice: boolean[] = Array(ROWS * COLS).fill(false);
-  // Chandelier: three stems hold the whole block; cut one and its side falls.
-  const stems = new Set([1, rng.int(4, 5), 8]);
-  for (let i = 0; i < rowsFor(d) * COLS; i++) {
-    if (!valid(i)) continue;
-    if (kind === 'chandelier' && Math.floor(i / COLS) < STEM_ROWS && !stems.has(i % COLS)) continue;
-    const near = neighbours(i).filter((j) => j < i && grid[j] >= 0);
-    grid[i] = near.length && rng.chance(clumpFor(d)) ? grid[rng.pick(near)] : rng.int(0, colours - 1);
+  const shift: boolean[] = Array(ROWS * COLS).fill(false);
+  if (kind === 'pack') {
+    ({ colours, layout, depth } = fromLayout(d, rng, grid, ice, shift, layoutId));
+    // Higher levels glaze a few bubbles of a hand-made board in ice.
+    const spots = rng.shuffle(grid.map((k, i) => (isColour(k) && i >= COLS && !ice[i] ? i : -1)).filter((i) => i >= 0));
+    for (let k = 0; k < byLevel(d, [0, 0, 2, 4, 6]) && spots.length; k++) ice[spots.pop()!] = true;
+  } else {
+    // Chandelier: three stems hold the whole block; cut one and its side falls.
+    const stems = new Set([1, rng.int(4, 5), 8]);
+    const rows = kind === 'reinforce' ? rowsFor(d) - 2 : rowsFor(d);
+    // Some boards come out symmetric, like a hand-made one.
+    const mirror = (kind === 'classic' || kind === 'chandelier') && rng.chance(0.4);
+    fillRows(d, rng, grid, colours, rows, mirror, (i) => kind === 'chandelier' && Math.floor(i / COLS) < STEM_ROWS && !stems.has(i % COLS));
+    // Special pieces go below the top row, so the board stays anchored by bubbles you can pop.
+    const spots = rng.shuffle(grid.map((k, i) => (k >= 0 && i >= COLS ? i : -1)).filter((i) => i >= 0));
+    const n = spots.length;
+    const stones = kind === 'quarry' ? Math.round(n * byLevel(d, [0.08, 0.09, 0.1, 0.11, 0.12])) : 0;
+    const bombs =
+      kind === 'minefield'
+        ? Math.round(n / byLevel(d, [9, 9, 10, 11, 12]))
+        : kind === 'quarry'
+          ? 3
+          : kind === 'classic' || kind === 'glacier'
+            ? byLevel(d, [0, 1, 1, 1, 1])
+            : 0;
+    const frozen =
+      kind === 'glacier' ? Math.round(n * byLevel(d, [0.2, 0.22, 0.24, 0.25, 0.25])) : kind === 'classic' ? byLevel(d, [0, 0, 2, 4, 5]) : 0;
+    const shifty = kind === 'chameleon' ? Math.round(n * byLevel(d, [0.1, 0.1, 0.12, 0.15, 0.18])) : 0;
+    for (let k = 0; k < stones && spots.length; k++) grid[spots.pop()!] = STONE;
+    for (let k = 0; k < bombs && spots.length; k++) grid[spots.pop()!] = BOMB;
+    for (let k = 0; k < frozen && spots.length; k++) ice[spots.pop()!] = true;
+    for (let k = 0; k < shifty && spots.length; k++) shift[spots.pop()!] = true;
+    if (kind === 'rescue') {
+      // Stars hang in the lower half: dig down to them, or cut loose what holds them.
+      const deep = spots.filter((i) => Math.floor(i / COLS) >= Math.floor(rows / 2));
+      for (let k = 0; k < byLevel(d, [2, 2, 3, 3, 4]) && deep.length; k++) grid[deep.pop()!] = STAR;
+    }
   }
-  // Special pieces go below the top row, so the board stays anchored by bubbles you can pop.
-  const spots = rng.shuffle(grid.map((k, i) => (k >= 0 && i >= COLS ? i : -1)).filter((i) => i >= 0));
-  const n = spots.length;
-  const stones = kind === 'quarry' ? Math.round(n * byLevel(d, [0.08, 0.08, 0.09, 0.1, 0.1])) : 0;
-  const bombs = kind === 'minefield' ? Math.round(n / 9) : kind === 'quarry' ? 3 : kind === 'chandelier' ? 0 : byLevel(d, [0, 1, 1, 2, 2]);
-  const frozen = kind === 'glacier' ? Math.round(n * byLevel(d, [0.2, 0.22, 0.24, 0.25, 0.25])) : kind === 'classic' && d >= 4 ? 4 : 0;
-  for (let k = 0; k < stones && spots.length; k++) grid[spots.pop()!] = STONE;
-  for (let k = 0; k < bombs && spots.length; k++) grid[spots.pop()!] = BOMB;
-  for (let k = 0; k < frozen && spots.length; k++) ice[spots.pop()!] = true;
+  // No bounce takes away the bank shots: the ceiling waits longer to make up for it.
+  const every = Math.max(
+    3,
+    everyFor(d) +
+      (twist === 'heavy' ? -1 : twist === 'nobounce' ? 2 : 0) -
+      (depth <= rowsFor(d) - 3 ? 1 : 0) -
+      (kind === 'pack' && d >= 4 ? 1 : 0),
+  );
+  const hurry = twist === 'hurry' ? hurryFor(d) : 0;
   const s: State = {
     d,
     kind,
+    twist,
+    layout,
     colours,
     grid,
     ice,
+    shift,
+    rescue: grid.includes(STAR),
+    reserve: kind === 'reinforce' ? reserveFor(d) : 0,
+    clock: hurry,
+    hurry,
     drops: 0,
-    every: everyFor(d),
-    untilDrop: everyFor(d),
+    every,
+    untilDrop: every,
     shots: 0,
     cur: 0,
     next: 0,
@@ -182,6 +316,26 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
   return s;
 }
 
+/** Push two fresh rows in from the top (reinforce boards); true if that shoves a bubble off the grid. */
+function pushRows(s: State): boolean {
+  const n = 2 * COLS;
+  const overflow = s.grid.slice(-n).some((k) => k >= 0);
+  s.grid.splice(-n, n);
+  s.ice.splice(-n, n);
+  s.shift.splice(-n, n);
+  s.grid.unshift(...Array<number>(n).fill(-1));
+  s.ice.unshift(...Array<boolean>(n).fill(false));
+  s.shift.unshift(...Array<boolean>(n).fill(false));
+  const left = present(s.grid);
+  // Bottom-up, so the new bubbles clump with the board they join.
+  for (let i = n - 1; i >= 0 && left.length; i--) {
+    if (!valid(i)) continue;
+    const near = neighbours(i).filter((j) => j > i && left.includes(s.grid[j]));
+    s.grid[i] = near.length && s.rng.chance(clumpFor(s.d)) ? s.grid[s.rng.pick(near)] : s.rng.pick(left);
+  }
+  return overflow;
+}
+
 /** Aim at a point (pointer): the angle from the launcher, clamped to the allowed cone. */
 export function aimAt(s: State, x: number, y: number) {
   const a = Math.atan2(x - LAUNCH.x, Math.max(1, LAUNCH.y - y));
@@ -193,7 +347,7 @@ export interface Trace {
   pts: Point[];
   /** Total length of the path. */
   length: number;
-  /** The cell the bubble snaps into. */
+  /** The cell the bubble snaps into (`WASTED` if it hit a wall on a no-bounce level). */
   cell: number;
 }
 
@@ -217,6 +371,12 @@ export function trace(s: State, aim: number): Trace {
     x += dx * h;
     y += dy * h;
     if (x < R || x > W - R) {
+      if (s.twist === 'nobounce') {
+        const wall = x < R ? R : W - R;
+        const back = (x - wall) / dx;
+        pts.push({ x: wall, y: y - dy * back });
+        return { pts, length: lengths(pts).at(-1)!, cell: WASTED };
+      }
       // Bounce: note the exact wall contact, then mirror the overshoot.
       const wall = x < R ? R : W - R;
       const back = (x - wall) / dx;
@@ -278,6 +438,7 @@ export function shoot(s: State): boolean {
   if (s.shot) return false;
   s.shot = trace(s, s.aim);
   s.travelled = 0;
+  s.clock = s.hurry;
   return true;
 }
 
@@ -301,20 +462,23 @@ export interface Landing {
   booms: number[];
   /** Cells whose ice melted. */
   melted: number[];
+  /** Stars freed (fallen or blasted) by this landing. */
+  freed: number;
   /** Points this landing scored. */
   gain: number;
   /** Popping shots in a row after this one (0: the streak broke), and a milestone just reached (0: none). */
   streak: number;
   tier: number;
   reward: Reward | null;
-  /** The ceiling came down a row. */
+  /** The ceiling came down a row, or (reinforce boards) two new rows were pushed in. */
   lowered: boolean;
+  pushed: boolean;
   won: boolean;
   lost: boolean;
 }
 
 /** Cells still hanging from the ceiling through other bubbles. */
-function anchored(grid: readonly number[]): Set<number> {
+export function anchored(grid: readonly number[]): Set<number> {
   const seen = new Set<number>();
   const todo: number[] = [];
   for (let c = 0; c < COLS; c++)
@@ -406,11 +570,13 @@ export function land(s: State, cell: number): Landing {
     blastedKinds: [],
     booms: [],
     melted: [],
+    freed: 0,
     gain: 0,
     streak: 0,
     tier: 0,
     reward: null,
     lowered: false,
+    pushed: false,
     won: false,
     lost: false,
   };
@@ -461,19 +627,24 @@ export function land(s: State, cell: number): Landing {
       out.reward = REWARDS[s.tier];
       out.tier = ++s.tier;
     }
-    const raw = out.popped.length * POP_POINTS + out.dropped.length * DROP_POINTS + out.blasted.length * BLAST_POINTS;
+    out.freed = [...out.droppedColours, ...out.blastedKinds].filter((k) => k === STAR).length;
+    const raw =
+      out.popped.length * POP_POINTS + out.dropped.length * DROP_POINTS + out.blasted.length * BLAST_POINTS + out.freed * STAR_POINTS;
     s.score += Math.round(raw * streakMult(s));
   } else s.streak = s.tier = 0;
   out.streak = s.streak;
-  // Nothing coloured left: the stones and bombs still hanging crumble, and the board is clear.
-  if (!present(s.grid).length) {
+  // Nothing coloured left (or, on a rescue board, every star freed): what still hangs crumbles, and the board is clear.
+  if (!present(s.grid).length || (s.rescue && !s.grid.includes(STAR))) {
     for (let i = 0; i < s.grid.length; i++)
       if (s.grid[i] >= 0) {
         out.dropped.push(i);
         out.droppedColours.push(s.grid[i]);
+        if (s.grid[i] === STAR) out.freed++;
+        s.score += s.grid[i] === STAR ? STAR_POINTS : isColour(s.grid[i]) ? LEFT_POINTS : BLAST_POINTS;
         s.grid[i] = -1;
-        s.score += BLAST_POINTS;
       }
+    s.shift.fill(false);
+    s.ice.fill(false);
     out.won = true;
     s.score += freeRows(s) * ROW_BONUS;
     out.gain = s.score - before;
@@ -484,12 +655,23 @@ export function land(s: State, cell: number): Landing {
     if (s.drops > 0) s.drops--;
     else s.untilDrop += s.every;
   }
+  let overflow = false;
   if (--s.untilDrop <= 0) {
-    s.drops++;
     s.untilDrop = s.every;
     out.lowered = true;
+    if (s.reserve > 0) {
+      s.reserve--;
+      out.pushed = true;
+      overflow = pushRows(s);
+    } else s.drops++;
   }
-  out.lost = cell < 0 || s.grid.some((k, i) => k >= 0 && cellY(s, i) + R > LINE_Y);
+  // Chameleons move on to the next colour still on the board.
+  const live = present(s.grid);
+  for (let i = 0; i < s.grid.length; i++) {
+    if (!isColour(s.grid[i])) s.shift[i] = false;
+    else if (s.shift[i]) s.grid[i] = live[(live.indexOf(s.grid[i]) + 1) % live.length];
+  }
+  out.lost = cell === -1 || overflow || s.grid.some((k, i) => k >= 0 && cellY(s, i) + R > LINE_Y);
   // Reload, keeping to colours still on the board; a streak reward loads a special shot.
   const left = present(s.grid);
   s.cur = left.includes(s.next) || s.next >= BOMB ? s.next : pickColour(s);
@@ -503,6 +685,8 @@ export function land(s: State, cell: number): Landing {
 /** Advance by `dt` seconds: keyboard aim, and the shot in flight (landing when it arrives). */
 export function step(s: State, dt: number): Landing | null {
   if (s.turn) s.aim = Math.max(-MAX_AIM, Math.min(MAX_AIM, s.aim + s.turn * AIM_SPEED * dt));
+  // Hurry: once the first shot is away, the launcher fires by itself when the clock runs out.
+  if (!s.shot && s.hurry && s.shots > 0 && (s.clock -= dt) <= 0) shoot(s);
   if (!s.shot) return null;
   s.travelled += SPEED * dt;
   if (s.travelled < s.shot.length) return null;
