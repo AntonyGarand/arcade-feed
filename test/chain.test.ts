@@ -300,7 +300,7 @@ describe('chain rules', () => {
         expect(r.win, `level ${d}`).toBe(true);
         expect(r.s.popped).toBeGreaterThanOrEqual(countFor(d));
       }
-      if (d === 5) expect(slow.filter((r) => r.win).length, 'slow hand at Master').toBeGreaterThanOrEqual(2);
+      expect(slow.filter((r) => r.win).length, `slow hand at level ${d}`).toBeGreaterThanOrEqual(d === 5 ? 2 : 6);
       const stars = fast.map((r) => starsFor(chain, d, true, r.s.score));
       const slowStars = slow.map((r) => starsFor(chain, d, true, r.s.score));
       expect(stars.filter((n) => n >= 2).length, `level ${d}`).toBeGreaterThanOrEqual(4);
