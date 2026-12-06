@@ -5,9 +5,15 @@ import { LEVELS, starsFor, type Difficulty } from '../src/core/types';
 import { kindsAt } from '../src/core/variety';
 import type { Dir } from '../src/kits/gesture/gesture';
 import { pipeline } from '../src/games/pipeline';
-import { KIND_NAMES } from '../src/games/pipeline/names';
+import { variantOf } from '../src/games/pipeline/names';
+import { BOARDS } from '../src/games/pipeline/pack';
 import {
   accepts,
+  boardsAt,
+  checksLeft,
+  TWIST_MIN,
+  twistsFor,
+  type TwistId,
   blocksFor,
   CHAIN_TIERS,
   COIN_POINTS,
@@ -59,9 +65,13 @@ interface Slot {
   to: Dir | -1;
 }
 
+/** Routes that had to leave a checkpoint out. */
+const missed = new WeakSet<Slot[]>();
+
 /**
  * A route of `len` cells from the open end, through empty cells and dry pieces that already fit it,
- * preferring straight runs (straights come up most).
+ * taking in the checkpoints the chain hasn't passed (nearest first), preferring straight runs
+ * (straights come up most).
  */
 function plan(s: State, end: { cell: number; from: Dir }, len: number, flip = false): Slot[] {
   const route: Slot[] = [];
@@ -69,14 +79,21 @@ function plan(s: State, end: { cell: number; from: Dir }, len: number, flip = fa
   let budget = 0;
   let want = len;
   const usable = (c: number) => c >= 0 && !s.block[c] && c !== s.source && c !== s.drain && !s.wet[c] && !used.has(c);
+  // Checkpoints not yet passed by the chain: the route must take them in (nearest first).
+  const flags = [...Array(N).keys()].filter((c) => s.must[c] && !s.wet[c] && !chainCells(s).has(c));
+  const flagsLeft = () => flags.filter((c) => !used.has(c));
+  const gap = (a: number, b: number) => Math.abs((a % COLS) - (b % COLS)) + Math.abs(Math.floor(a / COLS) - Math.floor(b / COLS));
+  const toFlag = (c: number) => Math.min(99, ...flagsLeft().map((m) => gap(c, m)));
   const dfs = (cell: number, from: Dir): boolean => {
     const p = s.pipe[cell];
     if (p && !accepts(s, cell, from)) return false;
     route.push({ cell, from, to: -1 });
     used.add(cell);
-    if (route.length >= want) return true;
+    if (route.length >= want && !flagsLeft().length) return true;
     const ahead = opp(from);
-    for (const to of p ? [exitOf(p, from)] : ([ahead, (ahead + (flip ? 3 : 1)) % 4, (ahead + (flip ? 1 : 3)) % 4] as Dir[])) {
+    let dirs = p ? [exitOf(p, from)] : ([ahead, (ahead + (flip ? 3 : 1)) % 4, (ahead + (flip ? 1 : 3)) % 4] as Dir[]);
+    if (!p && flagsLeft().length) dirs = dirs.toSorted((a, b) => toFlag(neighbour(cell, a)) - toFlag(neighbour(cell, b)));
+    for (const to of dirs) {
       if (--budget < 0) break;
       const nb = neighbour(cell, to);
       if (!usable(nb)) continue;
@@ -92,7 +109,29 @@ function plan(s: State, end: { cell: number; from: Dir }, len: number, flip = fa
     budget = 20000;
     if (dfs(end.cell, end.from)) return route;
   }
+  // No route takes in every flag: settle for the longest one.
+  flags.length = 0;
+  missed.add(route);
+  for (want = len; want > 0; want--) {
+    budget = 20000;
+    if (dfs(end.cell, end.from)) return route;
+  }
   return [];
+}
+
+/** Cells of the chain of pieces from the source (as the flow would pass them). */
+function chainCells(s: State): Set<number> {
+  const out = new Set<number>();
+  let cell = s.source;
+  let exit = s.srcDir;
+  for (let k = 0; k < N * 2; k++) {
+    const next = neighbour(cell, exit);
+    if (next < 0 || !s.pipe[next] || !accepts(s, next, opp(exit)) || (out.has(next) && s.pipe[next] !== X)) break;
+    out.add(next);
+    cell = next;
+    exit = exitOf(s.pipe[next], opp(exit));
+  }
+  return out;
 }
 
 const fitsSlot = (p: number, slot: Slot) => opens(p, slot.from) === 1 && (slot.to === -1 || exitOf(p, slot.from) === slot.to);
@@ -103,8 +142,8 @@ const fitsSlot = (p: number, slot: Slot) => opens(p, slot.from) === 1 && (slot.t
  * can help it), else dump it on a spare cell off the route (or cover an earlier dump). Once the chain is
  * a little past the goal, start and speed up the flow.
  */
-function autopilot(d: Difficulty, seed: number, every = 0.6, extra = 2, kind?: KindId) {
-  const s = createLevel(d, new Rng(seed), kind);
+function autopilot(d: Difficulty, seed: number, every = 0.6, extra = 2, kind?: KindId, twist?: TwistId | null, board?: string) {
+  const s = createLevel(d, new Rng(seed), kind, twist, board);
   const unlocked: string[] = [];
   const target = s.goal + extra;
   const dumps: number[] = [];
@@ -120,7 +159,8 @@ function autopilot(d: Difficulty, seed: number, every = 0.6, extra = 2, kind?: K
     if (wait > 0 || s.done) continue;
     wait = every;
     const end = openEnd(s);
-    if (!end || end.length >= target) {
+    const flagsDone = [...Array(N).keys()].every((c) => !s.must[c] || chainCells(s).has(c));
+    if (!end || (end.length >= target && flagsDone)) {
       flowNow(s);
       continue;
     }
@@ -140,7 +180,7 @@ function autopilot(d: Difficulty, seed: number, every = 0.6, extra = 2, kind?: K
       s.pipe[end.cell] = piece;
       const alt = plan(s, end, target - end.length, flip);
       s.pipe[end.cell] = 0;
-      if (alt.length >= target - end.length) [cell, route] = [end.cell, alt];
+      if (alt.length >= target - end.length && !missed.has(alt)) [cell, route] = [end.cell, alt];
     }
     if (cell < 0) cell = route.find((r) => !s.pipe[r.cell] && fitsSlot(piece, r))?.cell ?? -1;
     if (cell < 0) {
@@ -169,11 +209,25 @@ describe('pipeline rules', () => {
     const a = createLevel(4, new Rng(8));
     const b = createLevel(4, new Rng(8));
     const c = createLevel(4, new Rng(9));
-    const layout = (s: State) => [s.kind, s.block, s.source, s.srcDir, s.drain, s.drainDir, s.queue, s.pipe, s.oneway, s.coin];
+    const layout = (s: State) => [
+      s.kind,
+      s.twist,
+      s.board,
+      s.block,
+      s.source,
+      s.srcDir,
+      s.drain,
+      s.drainDir,
+      s.queue,
+      s.pipe,
+      s.oneway,
+      s.coin,
+      s.must,
+    ];
     expect(layout(a)).toEqual(layout(b));
     expect(layout(a)).not.toEqual(layout(c));
     expect(a.queue.length).toBe(QUEUE);
-    expect(createLevel(4, new Rng(8), 'classic').block.filter(Boolean).length).toBe(blocksFor(4));
+    expect(createLevel(4, new Rng(8), 'classic', null).block.filter(Boolean).length).toBe(blocksFor(4));
   });
 
   it('gets harder: longer goal, shorter countdown, faster flow, more blocked cells', () => {
@@ -185,8 +239,8 @@ describe('pipeline rules', () => {
       expect(blocksFor(d)).toBeGreaterThan(blocksFor(lo));
     }
     expect(countdownFor(5)).toBeGreaterThanOrEqual(8);
-    expect(createLevel(1, new Rng(1)).drain).toBe(-1);
-    expect(createLevel(3, new Rng(1)).drain).toBeGreaterThanOrEqual(0);
+    expect(createLevel(1, new Rng(1), 'classic').drain).toBe(-1);
+    expect(createLevel(3, new Rng(1), 'classic').drain).toBeGreaterThanOrEqual(0);
   });
 
   it('lays the head of the queue; replacing a dry piece costs points and a delay; wet pieces stay', () => {
@@ -255,13 +309,15 @@ describe('pipeline rules', () => {
     expect(openEnd(s)).toBeNull();
   });
 
-  it('can be cleared at every level by a steady player, for several seeds', () => {
-    for (const d of LEVELS)
-      for (let seed = 1; seed <= 8; seed++) {
-        const { s } = autopilot(d, seed * 7 + d, 0.5);
-        expect(s.done, `level ${d} seed ${seed * 7 + d}: ${s.count}/${s.goal}`).toBe('win');
-        expect(s.count).toBeGreaterThanOrEqual(goalFor(d));
-      }
+  it('can be cleared at every level by a steady player, for most seeds (all of them below Expert)', () => {
+    for (const d of LEVELS) {
+      const runs = [1, 2, 3, 4, 5, 6, 7, 8].map((seed) => autopilot(d, seed * 7 + d, 0.5).s);
+      const wins = runs.filter((s) => s.done === 'win');
+      expect(wins.length, `level ${d}: ${runs.map((s) => `${s.kind} ${s.count}/${s.goal}`).join(', ')}`).toBeGreaterThanOrEqual(
+        d >= 4 ? 6 : 8,
+      );
+      for (const s of wins) expect(s.count).toBeGreaterThanOrEqual(goalFor(d));
+    }
   });
 
   it('reaches every star goal on a clean run, and gives a single star for a scrape', () => {
@@ -295,17 +351,18 @@ describe('pipeline level kinds', () => {
       for (let seed = 0; seed < 80; seed++) seen.add(createLevel(d, new Rng(seed)).kind);
       expect(seen.size, `level ${d}`).toBe(kindsAt(d, KINDS).length);
     }
-    for (let seed = 0; seed < 30; seed++) expect(['classic', 'reservoir']).toContain(createLevel(1, new Rng(seed)).kind);
+    for (let seed = 0; seed < 30; seed++) expect(['classic', 'blueprint', 'reservoir']).toContain(createLevel(1, new Rng(seed)).kind);
   });
 
   it('names every kind briefly, in both languages', () => {
     for (const loc of ['en', 'fr'] as const) {
       _setLocaleForTests(loc);
-      for (const { id } of KINDS) {
-        const [name, blurb] = KIND_NAMES[id]();
-        expect(name.length, id).toBeLessThanOrEqual(18);
-        expect(blurb.length, id).toBeLessThanOrEqual(60);
-      }
+      for (const { id } of KINDS)
+        for (const twist of [null, ...twistsFor(id)]) {
+          const { name, blurb } = variantOf(id, twist);
+          expect(name.length, id).toBeLessThanOrEqual(18);
+          expect(blurb!.length, blurb).toBeLessThanOrEqual(60);
+        }
     }
     _setLocaleForTests('en');
   });
@@ -315,7 +372,7 @@ describe('pipeline level kinds', () => {
       for (const { id } of kindsAt(d, KINDS)) {
         const runs = [1, 2, 3, 4, 5].map((k) => autopilot(d, k * 13 + d, 0.5, 2, id));
         const wins = runs.filter((r) => r.s.done === 'win');
-        expect(wins.length, `${id} level ${d}`).toBeGreaterThanOrEqual(4);
+        expect(wins.length, `${id} level ${d}`).toBeGreaterThanOrEqual(d >= 5 ? 3 : 4);
         const best = Math.max(...[1, 2, 3, 4, 5, 6].map((k) => autopilot(d, k * 11 + d, 0.35, 8, id).s.score));
         expect(starsFor(pipeline, d, true, best), `${id} level ${d}: ${best}`).toBe(3);
       }
@@ -369,6 +426,97 @@ describe('pipeline level kinds', () => {
     for (; s.count < 2 + RES_COUNT; t += DT) step(s, DT);
     expect(t - into).toBeGreaterThan(s.per * 2);
     expect(s.score - score).toBe((2 + RES_COUNT) * PIPE_POINTS + COIN_POINTS);
+  });
+});
+
+describe('pipeline new kinds, twists and boards', () => {
+  it('old pipes, crosses and checkpoints are dealt where a long run can reach them', () => {
+    const relics = createLevel(3, new Rng(1), 'relics');
+    expect(relics.fixed.filter(Boolean).length).toBe(4);
+    expect(relics.oneway.every((d) => d < 0)).toBe(true);
+    const cross = createLevel(3, new Rng(1), 'crossroads');
+    expect(cross.pipe.filter((p, i) => p === X && cross.fixed[i]).length).toBe(2);
+    for (let seed = 1; seed <= 10; seed++) {
+      const s = createLevel(5, new Rng(seed), 'checkpoints', null);
+      expect(s.must.filter(Boolean).length).toBe(3);
+      expect(s.must.some((m, i) => m && (s.block[i] || s.pipe[i] || s.coin[i] || i === s.source || i === s.drain))).toBe(false);
+    }
+  });
+
+  it('a level with flags is lost if the flow misses one, even past the goal', () => {
+    const s = createLevel(1, new Rng(1), 'classic');
+    const at = (r: number, c: number) => r * COLS + c;
+    s.block.fill(false);
+    s.coin.fill(false);
+    s.pipe.fill(0);
+    s.goal = 2;
+    s.source = at(3, 0);
+    s.srcDir = 1;
+    s.flow = { at: s.source, from: -1, exit: 1, t: 0 };
+    s.pipe[at(3, 1)] = H;
+    s.pipe[at(3, 2)] = H;
+    s.must[at(5, 5)] = true;
+    flowNow(s);
+    for (let i = 0; i < 2000 && !s.done; i++) step(s, 0.05);
+    expect(s.count).toBe(2);
+    expect(checksLeft(s)).toBe(1);
+    expect(s.done).toBe('lose');
+  });
+
+  it('stacks a fitting twist at Expert and Master only, and each twist does its part', () => {
+    for (let seed = 0; seed < 40; seed++) {
+      expect(createLevel(3, new Rng(seed)).twist).toBeNull();
+      for (const d of [4, 5] as const) {
+        const s = createLevel(d, new Rng(seed));
+        expect(twistsFor(s.kind)).toContain(s.twist);
+      }
+    }
+    expect(TWIST_MIN).toBe(4);
+    const plain = createLevel(4, new Rng(2), 'classic', null);
+    expect(createLevel(4, new Rng(2), 'classic', 'fast').per).toBeLessThan(plain.per);
+    expect(createLevel(4, new Rng(2), 'classic', 'early').clock).toBeLessThan(plain.clock);
+    expect(createLevel(4, new Rng(2), 'classic', 'walls').block.filter(Boolean).length).toBe(blocksFor(4) + 2);
+    expect(createLevel(4, new Rng(2), 'classic', 'checkpoint').must.filter(Boolean).length).toBe(1);
+    expect(twistsFor('flood')).not.toContain('fast');
+    expect(twistsFor('checkpoints')).not.toContain('checkpoint');
+  });
+
+  it('every kind with every twist can be cleared at Master by a steady player', () => {
+    for (const { id } of kindsAt(5, KINDS))
+      for (const twist of twistsFor(id)) {
+        const runs = [1, 2, 3, 4].map((k) => autopilot(5, k * 17, 0.5, 2, id, twist).s);
+        const wins = runs.filter((s) => s.done === 'win').length;
+        expect(wins, `${id}+${twist}: ${runs.map((s) => `${s.board ?? ''} ${s.count}/${s.goal}`).join(', ')}`).toBeGreaterThanOrEqual(2);
+      }
+  });
+
+  it('has a dozen hand-made boards, each with a source facing a free cell', () => {
+    expect(BOARDS.length).toBeGreaterThanOrEqual(12);
+    expect(new Set(BOARDS.map((b) => b.id)).size).toBe(BOARDS.length);
+    for (const b of BOARDS) {
+      expect(b.art.length, b.id).toBe(ROWS);
+      for (const row of b.art) expect(row.length, b.id).toBe(COLS);
+      const s = createLevel(b.min, new Rng(1), undefined, null, b.id);
+      expect(s.kind).toBe('blueprint');
+      expect(s.board).toBe(b.id);
+      expect(s.source, b.id).toBeGreaterThanOrEqual(0);
+      const ahead = neighbour(s.source, s.srcDir);
+      expect(ahead >= 0 && empty(s, ahead), b.id).toBe(true);
+      // A drain opens onto a cell the flow can come from.
+      const into = s.drain >= 0 ? neighbour(s.drain, s.drainDir) : 0;
+      expect(into >= 0 && !s.block[into] && !s.fixed[into], b.id).toBe(true);
+    }
+    for (const d of LEVELS) expect(boardsAt(d).length, `level ${d}`).toBeGreaterThanOrEqual(3);
+  });
+
+  it('every board is cleared by a steady player at each of its levels, and three-starred on a good run', () => {
+    for (const b of BOARDS)
+      for (let d = b.min; d <= b.max; d++) {
+        const wins = [1, 2, 3, 4].filter((k) => autopilot(d, k * 5 + d, 0.5, 2, undefined, null, b.id).s.done === 'win').length;
+        expect(wins, `${b.id} level ${d}`).toBeGreaterThanOrEqual(2);
+        const best = Math.max(...[1, 2, 3, 4, 5, 6, 7, 8].map((k) => autopilot(d, k * 11 + d, 0.35, 8, undefined, null, b.id).s.score));
+        expect(starsFor(pipeline, d, true, best), `${b.id} level ${d}: ${best}`).toBe(3);
+      }
   });
 });
 

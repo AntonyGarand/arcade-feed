@@ -1,15 +1,16 @@
 import './style.css';
 import { L, P } from '../../core/i18n';
-import type { GameDef } from '../../core/types';
+import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { mix } from '../../kits/arena/color';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { DX, DY, gestures, keyDir, type Point } from '../../kits/gesture/gesture';
 import { sfx } from '../../kits/sound/sound';
 import { painter } from './draw';
-import { KIND_NAMES, POWER_NAMES } from './names';
+import { POWER_NAMES, variantOf } from './names';
 import {
   canPlace,
+  checksLeft,
   CHAIN_TIERS,
   COIN_POINTS,
   coinsFor,
@@ -74,8 +75,8 @@ export const pipeline: GameDef = {
         'Toucher un tuyau sec le remplace (court délai, quelques points). Touchez Ouvrir pour lancer le flot plus tôt contre un bonus, ou pour l’accélérer.',
       ),
       L(
-        'Bolted pieces are fixed: tanks fill slowly and count as two pipes, arrows let the flow through one way only. Coins pay a bonus when the flow passes them.',
-        'Les pièces boulonnées sont fixes : les réservoirs se remplissent lentement et comptent pour deux, les flèches ne laissent passer le flot que dans un sens. Les pièces d’or rapportent une prime au passage du flot.',
+        'Bolted pieces are fixed: tanks fill slowly and count as two pipes, arrows let the flow through one way only. Coins pay a bonus when the flow passes them. Flags must all be passed for the level to count.',
+        'Les pièces boulonnées sont fixes : les réservoirs se remplissent lentement et comptent pour deux, les flèches ne laissent passer le flot que dans un sens. Les pièces d’or rapportent une prime au passage du flot. Le flot doit passer par tous les fanions pour réussir.',
       ),
       L(
         `Lay pieces that join the chain in a row: ${CHAIN_TIERS[0]} freeze the flow ${FREEZE_S} s, ${CHAIN_TIERS[1]} deal a perfect piece, ${CHAIN_TIERS[2]} double the flow’s points. A piece off the chain breaks the combo.`,
@@ -98,16 +99,17 @@ export const pipeline: GameDef = {
       ),
     ],
   }),
-  // Three stars take a long chain and half the coins (or a chain combo's double points).
+  // Three stars take a chain well past the goal, laid fast enough for the combo's double points,
+  // and half the coins.
   stars: (d) => {
     const n = goalFor(d);
-    return [(n + 2) * PIPE_POINTS + 50, (n + 5) * PIPE_POINTS + 100 + (coinsFor(d) * COIN_POINTS) / 2];
+    const pace = byLevel(d, [1.25, 1.35, 1.4, 1.45, 1.45]);
+    return [(n + 3) * PIPE_POINTS + 100, Math.round((n + 6) * PIPE_POINTS * pace + (coinsFor(d) * COIN_POINTS) / 2)];
   },
   par: (d) => Math.round(countdownFor(d) * 0.6 + (goalFor(d) + 3) * perPieceFor(d)),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s.kind, s.twist));
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     const start = openEnd(s);
@@ -141,9 +143,11 @@ export const pipeline: GameDef = {
             : s.fast
               ? L('fast flow', 'flot rapide')
               : L('flowing', 'ça coule'),
-        s.count >= s.goal
-          ? L('goal reached', 'objectif atteint')
-          : P(s.goal - s.count, ['pipe to go', 'pipes to go'], ['tuyau à remplir', 'tuyaux à remplir']),
+        checksLeft(s) && s.count >= s.goal
+          ? P(checksLeft(s), ['flag to pass', 'flags to pass'], ['fanion à passer', 'fanions à passer'])
+          : s.count >= s.goal
+            ? L('goal reached', 'objectif atteint')
+            : P(s.goal - s.count, ['pipe to go', 'pipes to go'], ['tuyau à remplir', 'tuyaux à remplir']),
       ].join(' · ');
       if (text !== lastStatus) ctx.status((lastStatus = text));
       if (s.score !== lastScore) ctx.score((lastScore = s.score));
@@ -217,6 +221,25 @@ export const pipeline: GameDef = {
           g.restore();
         }
         if (s.coin[i]) paint.coin(g, cx(i), cy(i), s.pipe[i] !== 0);
+        if (s.must[i]) {
+          // A checkpoint: a pennant in the cell's corner, green once the flow has passed.
+          const fx0 = x + CS * 0.2;
+          const fy0 = y + CS * 0.14;
+          g.strokeStyle = c.ink;
+          g.lineWidth = arena.lw * 0.8;
+          g.beginPath();
+          g.moveTo(fx0, fy0);
+          g.lineTo(fx0, fy0 + CS * 0.3);
+          g.stroke();
+          g.fillStyle = s.wet[i] ? c.good : c.bad;
+          g.beginPath();
+          g.moveTo(fx0, fy0);
+          g.lineTo(fx0 + CS * 0.2, fy0 + CS * 0.07 + Math.sin(arena.time * 5 + i) * 1.2);
+          g.lineTo(fx0, fy0 + CS * 0.15);
+          g.closePath();
+          g.fill();
+          g.stroke();
+        }
       }
       // Frozen (a combo reward): frost over the flow's front, with the time left.
       if (s.freeze > 0 && !ended) {

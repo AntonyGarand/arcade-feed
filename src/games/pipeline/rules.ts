@@ -2,6 +2,7 @@ import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
 import { dealKind, type Kind } from '../../core/variety';
 import type { Dir } from '../../kits/gesture/gesture';
+import { BOARDS, type Board } from './pack';
 
 /** Board size in cells. */
 export const COLS = 7;
@@ -21,34 +22,56 @@ export const X = 15;
 const BAG = [H, V, UR, RD, DL, LU, X];
 
 /** Pieces the flow must pass through. */
-export const goalFor = (d: Difficulty) => byLevel(d, [8, 10, 12, 14, 16]);
+export const goalFor = (d: Difficulty) => byLevel(d, [8, 11, 15, 18, 21]);
 /** Seconds before the flow starts by itself. */
-export const countdownFor = (d: Difficulty) => byLevel(d, [20, 17, 14, 11, 9]);
+export const countdownFor = (d: Difficulty) => byLevel(d, [20, 16, 12, 10, 8]);
 /** Seconds the liquid takes to fill one piece. */
-export const perPieceFor = (d: Difficulty) => byLevel(d, [2.8, 2.4, 2.1, 1.9, 1.7]);
+export const perPieceFor = (d: Difficulty) => byLevel(d, [2.8, 2.3, 1.85, 1.6, 1.4]);
 /** Blocked cells scattered on the board. */
-export const blocksFor = (d: Difficulty) => byLevel(d, [0, 2, 4, 6, 8]);
+export const blocksFor = (d: Difficulty) => byLevel(d, [0, 3, 6, 8, 10]);
 /** A drain tile: ending the flow in it pays a bonus (from Medium up). */
 const hasDrain = (d: Difficulty) => d >= 2;
 /** Bonus coins on the board: the flow through a pipe on one collects it. */
-export const coinsFor = (d: Difficulty) => byLevel(d, [2, 2, 3, 3, 3]);
+export const coinsFor = (d: Difficulty) => byLevel(d, [2, 3, 3, 4, 4]);
+/** Checkpoints on a checkpoint level. */
+const mustFor = (d: Difficulty) => (d >= 5 ? 3 : 2);
 
 /**
- * The kinds of level: plain, fixed reservoirs (slow, count double), walls in a maze, fixed one-way
- * pipes, and a flash flood (long countdown, fast flow).
+ * The kinds of level: plain, hand-made boards, fixed reservoirs (slow, count double), walls in a
+ * maze, a flash flood (long countdown, fast flow), old fixed pipes, fixed crosses worth looping
+ * through, fixed one-way pipes, and checkpoints the flow must pass.
  */
 export const KINDS = [
-  { id: 'classic', weight: 2 },
+  { id: 'classic', weight: 1.5 },
+  { id: 'blueprint', weight: 1.5 },
   { id: 'reservoir' },
   { id: 'maze', min: 2 },
   { id: 'flood', min: 2 },
+  { id: 'relics', min: 2 },
+  { id: 'crossroads', min: 2 },
   { id: 'oneway', min: 3 },
+  { id: 'checkpoints', min: 3 },
 ] as const satisfies readonly Kind[];
 export type KindId = (typeof KINDS)[number]['id'];
 
-/** Fixed pieces dealt on a reservoir or one-way level. */
-const FIXED = 2;
-const ONEWAYS = 3;
+/** A second modifier stacked on the kind at the top levels. */
+export type TwistId = 'fast' | 'early' | 'walls' | 'checkpoint';
+const TWISTS: readonly TwistId[] = ['fast', 'early', 'walls', 'checkpoint'];
+/** Lowest level that stacks a twist on every kind. */
+export const TWIST_MIN: Difficulty = 4;
+/**
+ * The twists that can go on a kind: a flood is already fast; a checkpoint level or a hand-made
+ * board has its own flags, a maze or a board its own walls.
+ */
+export const twistsFor = (kind: KindId): TwistId[] =>
+  TWISTS.filter(
+    (t) =>
+      !(t === 'fast' && kind === 'flood') &&
+      !(t === 'checkpoint' && (kind === 'checkpoints' || kind === 'blueprint')) &&
+      !(t === 'walls' && (kind === 'blueprint' || kind === 'maze')),
+  );
+/** A fast twist fills each piece in this share of the time. */
+const FAST_TWIST = 0.85;
 /** The flow takes this much longer to fill a reservoir, which counts as this many pipes. */
 const RES_SLOW = 2.5;
 export const RES_COUNT = 2;
@@ -114,6 +137,11 @@ interface Flow {
 export interface State {
   d: Difficulty;
   kind: KindId;
+  twist: TwistId | null;
+  /** The hand-made board dealt, if any. */
+  board: string | null;
+  /** Checkpoints: cells the flow must pass for the level to count. */
+  must: boolean[];
   /** Openings of the piece on each cell (0 = empty). */
   pipe: number[];
   /** Pieces dealt with the level: they can't be replaced. Reservoirs; one-way pipes (their exit, else -1). */
@@ -170,140 +198,215 @@ const free = (s: Pick<State, 'block' | 'source' | 'drain'>, cell: number) =>
 export const accepts = (s: State, cell: number, from: Dir) =>
   s.pipe[cell] !== 0 && opens(s.pipe[cell], from) === 1 && (s.oneway[cell] < 0 || from === opp(s.oneway[cell] as Dir));
 
-/** Is there a run of `len` free cells from `start` without revisiting any (so the level has room)? */
-function roomFor(s: Pick<State, 'block' | 'source' | 'drain'>, start: number, len: number): boolean {
+/**
+ * Is there a run of `len` free cells from `start` without revisiting any (so the level has room)?
+ * Returns one such run (tried in a random order of turns), or null.
+ */
+function roomFor(s: Pick<State, 'block' | 'source' | 'drain'>, start: number, len: number, rng: Rng): number[] | null {
   // (Fixed pieces are dealt as blocks first, then turned into pipes: room never counts on them.)
   const seen = new Array<boolean>(COLS * ROWS).fill(false);
+  const path: number[] = [];
   let budget = 40000;
-  const dfs = (cell: number, n: number): boolean => {
-    if (n >= len) return true;
+  const dfs = (cell: number): boolean => {
+    path.push(cell);
+    if (path.length >= len) return true;
     if (--budget < 0) return false;
     seen[cell] = true;
-    for (let d = 0; d < 4; d++) {
-      const nb = neighbour(cell, d as Dir);
-      if (free(s, nb) && !seen[nb] && dfs(nb, n + 1)) return true;
+    for (const d of rng.shuffle([0, 1, 2, 3] as Dir[])) {
+      const nb = neighbour(cell, d);
+      if (free(s, nb) && !seen[nb] && dfs(nb)) return true;
     }
     seen[cell] = false;
+    path.pop();
     return false;
   };
-  return free(s, start) && dfs(start, 1);
+  return free(s, start) && dfs(start) ? path : null;
 }
 
 const deal = (rng: Rng) => rng.pick(BAG);
 
-/** Deal a level: source, drain, blocked cells, fixed pieces, coins and the piece queue, all from the seed. */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
-  const kind = kindId ?? dealKind(rng, d, KINDS).id;
+/** The pieces fixed on the board by a kind: tanks, one-way straights, old pipes of any shape, crosses. */
+const FIXED_OF: Partial<Record<KindId, { n: number; pieces: readonly number[] }>> = {
+  reservoir: { n: 2, pieces: [H, V] },
+  oneway: { n: 3, pieces: [H, V] },
+  relics: { n: 4, pieces: [H, V, UR, RD, DL, LU] },
+  crossroads: { n: 2, pieces: [X] },
+};
+
+/** The hand-made boards that can be dealt at level `d`. */
+export const boardsAt = (d: Difficulty) => BOARDS.filter((b) => d >= b.min && d <= b.max);
+
+/** Fixed pieces drawn on a hand-made board. */
+const GLYPHS: Record<string, number> = { '-': H, '|': V, '+': X, L: UR, r: RD, '7': DL, J: LU };
+const ARROWS = '^>v<';
+
+/** A hand-made board's cells. */
+function readBoard(b: Board) {
+  const n = COLS * ROWS;
+  const block = new Array<boolean>(n).fill(false);
+  const fixed: { cell: number; pipe: number; exit: Dir }[] = [];
+  const must: number[] = [];
+  let source = -1;
+  let srcDir: Dir = 0;
+  let drain = -1;
+  for (let i = 0; i < n; i++) {
+    const ch = b.art[Math.floor(i / COLS)]?.[i % COLS] ?? '#';
+    if (ch === '#') block[i] = true;
+    else if (ARROWS.includes(ch)) [source, srcDir] = [i, ARROWS.indexOf(ch) as Dir];
+    else if (ch === 'D') drain = i;
+    else if (ch === '*') must.push(i);
+    else if (GLYPHS[ch]) fixed.push({ cell: i, pipe: GLYPHS[ch], exit: 0 });
+  }
+  return { block, fixed, must, source, srcDir, drain, drainDir: b.drain ?? 0 };
+}
+
+/**
+ * Deal a level: source, drain, blocked cells, fixed pieces, checkpoints, coins and the piece queue,
+ * all from the seed (generated, or a hand-made board). `boardId` forces a hand-made board (tests deal
+ * every one).
+ */
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, twistId?: TwistId | null, boardId?: string): State {
+  const forced = BOARDS.find((b) => b.id === boardId);
+  const kind: KindId = forced ? 'blueprint' : (kindId ?? dealKind(rng, d, KINDS).id);
+  const twist = twistId !== undefined ? twistId : d >= TWIST_MIN ? rng.pick(twistsFor(kind)) : null;
+  const board = kind === 'blueprint' ? (forced ?? rng.pick(boardsAt(d).length ? boardsAt(d) : BOARDS)) : null;
   const goal = goalFor(d);
   const n = COLS * ROWS;
-  const fixedN = kind === 'reservoir' ? FIXED : kind === 'oneway' ? ONEWAYS : 0;
-  const clock = kind === 'flood' ? Math.round(countdownFor(d) * 1.4) : kind === 'maze' ? countdownFor(d) + 3 : countdownFor(d);
+  const spec = FIXED_OF[kind];
+  const base = kind === 'flood' ? Math.round(countdownFor(d) * 1.4) : kind === 'maze' ? countdownFor(d) + 3 : countdownFor(d);
+  const clock = twist === 'early' ? Math.round(base * 0.7) : base;
+  const checks = (kind === 'checkpoints' ? mustFor(d) : 0) + (twist === 'checkpoint' ? 1 : 0);
+  const blank = (layout: ReturnType<typeof readBoard>): State => ({
+    d,
+    kind,
+    twist,
+    board: board?.id ?? null,
+    pipe: new Array<number>(n).fill(0),
+    fixed: new Array<boolean>(n).fill(false),
+    res: new Array<boolean>(n).fill(false),
+    oneway: new Array<number>(n).fill(-1),
+    must: new Array<boolean>(n).fill(false),
+    coin: new Array<boolean>(n).fill(false),
+    coins: 0,
+    wet: new Array<number>(n).fill(0),
+    block: layout.block,
+    source: layout.source,
+    srcDir: layout.srcDir,
+    drain: layout.drain,
+    drainDir: layout.drainDir,
+    queue: [],
+    goal,
+    clock,
+    countdown: clock,
+    per: perPieceFor(d) * (kind === 'flood' ? 0.75 : 1) * (twist === 'fast' ? FAST_TWIST : 1),
+    started: false,
+    fast: false,
+    flow: { at: layout.source, from: -1, exit: layout.srcDir, t: 0 },
+    count: 0,
+    crosses: 0,
+    cool: 0,
+    score: 0,
+    early: 0,
+    chain: 0,
+    tier: 0,
+    freeze: 0,
+    double: false,
+    fired: 0,
+    unlocked: '',
+    drained: false,
+    done: '',
+    rng,
+  });
+  /** Lay the fixed pieces dealt as blocks, now that the room is checked. */
+  const fix = (st: State, list: { cell: number; pipe: number; exit: Dir }[]) => {
+    for (const f of list) {
+      st.block[f.cell] = false;
+      st.pipe[f.cell] = f.pipe;
+      st.fixed[f.cell] = true;
+      if (kind === 'reservoir') st.res[f.cell] = true;
+      else if (kind === 'oneway') st.oneway[f.cell] = f.exit;
+    }
+  };
   let s: State | null = null;
-  for (let tries = 0; tries < 60; tries++) {
-    // The source sits inside the board, with two free cells straight ahead (a straight piece always fits).
-    const source = rng.int(1, ROWS - 2) * COLS + rng.int(1, COLS - 2);
-    let srcDir = rng.int(0, 3) as Dir;
-    while (neighbour(neighbour(source, srcDir), srcDir) < 0) srcDir = ((srcDir + 1) % 4) as Dir;
-    const reserved = new Set([source, neighbour(source, srcDir), neighbour(neighbour(source, srcDir), srcDir)]);
-    let drain = -1;
-    let drainDir: Dir = 0;
-    if (hasDrain(d))
-      for (let k = 0; k < 100 && drain < 0; k++) {
-        const cell = rng.int(0, n - 1);
-        const dist = Math.abs((cell % COLS) - (source % COLS)) + Math.abs(Math.floor(cell / COLS) - Math.floor(source / COLS));
-        const dir = rng.int(0, 3) as Dir;
-        const nb = neighbour(cell, dir);
-        if (reserved.has(cell) || dist < 3 || nb < 0 || reserved.has(nb)) continue;
-        drain = cell;
-        drainDir = dir;
-        reserved.add(cell).add(nb);
-      }
-    const block = new Array<boolean>(n).fill(false);
-    const cells = rng.shuffle([...Array(n).keys()].filter((c) => !reserved.has(c)));
-    if (kind === 'maze') {
-      // Walls: short lines of two or three blocks, a few more cells than usual.
-      let left = blocksFor(d) + 3;
-      for (const c of cells) {
-        if (left <= 1) break;
-        const dir: Dir = rng.chance(0.5) ? 1 : 2;
-        const line: number[] = [];
-        for (let k = 0, at = c; k < Math.min(left, rng.int(2, 3)) && at >= 0 && !reserved.has(at) && !block[at]; k++) {
-          line.push(at);
-          at = neighbour(at, dir);
+  if (board) {
+    const layout = readBoard(board);
+    s = blank(layout);
+    for (const f of layout.fixed) s.block[f.cell] = true;
+    // A checkpoint twist adds one more, somewhere a long run from the source passes (off the
+    // board's own checkpoints and fixed pieces).
+    const path = checks ? roomFor(s, neighbour(s.source, s.srcDir), goal + 4, rng) : null;
+    fix(s, layout.fixed);
+    for (const c of layout.must) s.must[c] = true;
+    const extra = path?.slice(2).filter((c) => !s!.must[c]);
+    if (extra?.length) s.must[extra[Math.floor(extra.length / 2)]] = true;
+  } else
+    for (let tries = 0; tries < 60; tries++) {
+      // The source sits inside the board, with two free cells straight ahead (a straight piece always fits).
+      const source = rng.int(1, ROWS - 2) * COLS + rng.int(1, COLS - 2);
+      let srcDir = rng.int(0, 3) as Dir;
+      while (neighbour(neighbour(source, srcDir), srcDir) < 0) srcDir = ((srcDir + 1) % 4) as Dir;
+      const reserved = new Set([source, neighbour(source, srcDir), neighbour(neighbour(source, srcDir), srcDir)]);
+      let drain = -1;
+      let drainDir: Dir = 0;
+      if (hasDrain(d))
+        for (let k = 0; k < 100 && drain < 0; k++) {
+          const cell = rng.int(0, n - 1);
+          const dist = Math.abs((cell % COLS) - (source % COLS)) + Math.abs(Math.floor(cell / COLS) - Math.floor(source / COLS));
+          const dir = rng.int(0, 3) as Dir;
+          const nb = neighbour(cell, dir);
+          if (reserved.has(cell) || dist < 3 || nb < 0 || reserved.has(nb)) continue;
+          drain = cell;
+          drainDir = dir;
+          reserved.add(cell).add(nb);
         }
-        if (line.length < 2) continue;
-        for (const b of line) block[b] = true;
-        left -= line.length;
+      const block = new Array<boolean>(n).fill(false);
+      const cells = rng.shuffle([...Array(n).keys()].filter((c) => !reserved.has(c)));
+      const blocks = blocksFor(d) + (twist === 'walls' ? 2 : 0);
+      if (kind === 'maze') {
+        // Walls: short lines of two or three blocks, a few more cells than usual.
+        let left = blocks + 3;
+        for (const c of cells) {
+          if (left <= 1) break;
+          const dir: Dir = rng.chance(0.5) ? 1 : 2;
+          const line: number[] = [];
+          for (let k = 0, at = c; k < Math.min(left, rng.int(2, 3)) && at >= 0 && !reserved.has(at) && !block[at]; k++) {
+            line.push(at);
+            at = neighbour(at, dir);
+          }
+          if (line.length < 2) continue;
+          for (const b of line) block[b] = true;
+          left -= line.length;
+        }
+      } else for (const c of cells.slice(0, blocks)) block[c] = true;
+      // Fixed pieces: free cells at each of their openings, apart from each other. Dealt as blocks
+      // while checking the board has room, so the room never counts on them.
+      const fixed: { cell: number; pipe: number; exit: Dir }[] = [];
+      for (const c of cells) {
+        if (!spec || fixed.length >= spec.n) break;
+        const pipe = rng.pick(spec.pieces);
+        const sides = ([0, 1, 2, 3] as Dir[]).filter((dir) => opens(pipe, dir));
+        const ends = sides.map((dir) => neighbour(c, dir));
+        const near = (x: number) =>
+          fixed.some((f) => Math.abs((f.cell % COLS) - (x % COLS)) + Math.abs(Math.floor(f.cell / COLS) - Math.floor(x / COLS)) < 3);
+        if (block[c] || reserved.has(c) || ends.some((e) => e < 0 || block[e] || reserved.has(e)) || near(c)) continue;
+        fixed.push({ cell: c, pipe, exit: rng.pick(sides) });
+        block[c] = true;
       }
-    } else for (const c of cells.slice(0, blocksFor(d))) block[c] = true;
-    // Fixed pieces: straights with a free cell at both ends, apart from each other. Dealt as blocks
-    // while checking the board has room, so the room never counts on them.
-    const fixed: { cell: number; pipe: number; exit: Dir }[] = [];
-    for (const c of cells) {
-      if (fixed.length >= fixedN) break;
-      const across = rng.chance(0.5);
-      const [a, b] = across ? [neighbour(c, 3), neighbour(c, 1)] : [neighbour(c, 0), neighbour(c, 2)];
-      const near = (x: number) =>
-        fixed.some((f) => Math.abs((f.cell % COLS) - (x % COLS)) + Math.abs(Math.floor(f.cell / COLS) - Math.floor(x / COLS)) < 3);
-      if (block[c] || a < 0 || b < 0 || block[a] || block[b] || reserved.has(a) || reserved.has(b) || near(c)) continue;
-      const exit: Dir = across ? (rng.chance(0.5) ? 1 : 3) : rng.chance(0.5) ? 0 : 2;
-      fixed.push({ cell: c, pipe: across ? H : V, exit });
-      block[c] = true;
+      s = blank({ block, fixed, must: [], source, srcDir, drain, drainDir });
+      const path = roomFor(s, neighbour(source, srcDir), goal + 4, rng);
+      fix(s, fixed);
+      if (path) {
+        for (const c of pickChecks(path, checks)) s.must[c] = true;
+        break;
+      }
     }
-    s = {
-      d,
-      kind,
-      pipe: new Array<number>(n).fill(0),
-      fixed: new Array<boolean>(n).fill(false),
-      res: new Array<boolean>(n).fill(false),
-      oneway: new Array<number>(n).fill(-1),
-      coin: new Array<boolean>(n).fill(false),
-      coins: 0,
-      wet: new Array<number>(n).fill(0),
-      block,
-      source,
-      srcDir,
-      drain,
-      drainDir,
-      queue: [],
-      goal,
-      clock,
-      countdown: clock,
-      per: perPieceFor(d) * (kind === 'flood' ? 0.75 : 1),
-      started: false,
-      fast: false,
-      flow: { at: source, from: -1, exit: srcDir, t: 0 },
-      count: 0,
-      crosses: 0,
-      cool: 0,
-      score: 0,
-      early: 0,
-      chain: 0,
-      tier: 0,
-      freeze: 0,
-      double: false,
-      fired: 0,
-      unlocked: '',
-      drained: false,
-      done: '',
-      rng,
-    };
-    const room = roomFor(s, neighbour(source, srcDir), goal + 4);
-    for (const f of fixed) {
-      block[f.cell] = false;
-      s.pipe[f.cell] = f.pipe;
-      s.fixed[f.cell] = true;
-      if (kind === 'reservoir') s.res[f.cell] = true;
-      else s.oneway[f.cell] = f.exit;
-    }
-    if (room) break;
-  }
   const st = s!;
   // Coins on empty cells, not right by the source.
   const spots = [...Array(n).keys()].filter(
     (c) =>
       free(st, c) &&
       !st.pipe[c] &&
+      !st.must[c] &&
       c !== neighbour(st.source, st.srcDir) &&
       Math.abs((c % COLS) - (st.source % COLS)) + Math.abs(Math.floor(c / COLS) - Math.floor(st.source / COLS)) >= 2,
   );
@@ -311,6 +414,13 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
   st.coins = coinsFor(d);
   for (let i = 0; i < QUEUE; i++) st.queue.push(deal(rng));
   return st;
+}
+
+/** `k` checkpoints spread along a run of free cells (never its first cells, by the source). */
+function pickChecks(path: number[], k: number): number[] {
+  const out: number[] = [];
+  for (let i = 1; i <= k; i++) out.push(path[Math.min(path.length - 1, 2 + Math.floor(((path.length - 3) * i) / (k + 1)))]);
+  return out;
 }
 
 export type PlaceResult = 'placed' | 'replaced' | 'wait' | 'no';
@@ -444,12 +554,15 @@ export interface StepEvents {
   spillDir: Dir;
 }
 
+/** Checkpoints the flow hasn't passed yet. */
+export const checksLeft = (s: State) => s.must.filter((m, i) => m && !s.wet[i]).length;
+
 function finish(s: State, drained: boolean) {
   let dry = 0;
   for (let i = 0; i < s.pipe.length; i++) if (s.pipe[i] && !s.wet[i]) dry++;
   s.score = Math.max(0, s.score - dry * UNUSED_POINTS);
   s.drained = drained;
-  if (s.count >= s.goal) {
+  if (s.count >= s.goal && checksLeft(s) === 0) {
     if (drained) s.score += DRAIN_BONUS;
     s.done = 'win';
   } else s.done = 'lose';
