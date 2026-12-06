@@ -6,12 +6,12 @@ import { outBack } from '../../kits/arena/ease';
 import { DX, DY, gestures, keyDir } from '../../kits/gesture/gesture';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { haptic, sfx } from '../../kits/sound/sound';
-import { KIND_NAMES, POWER_NAMES } from './names';
+import { POWER_NAMES, variantOf } from './names';
 import {
   clockLeft,
   createLevel,
-  FLICK_ON,
   flickAt,
+  goals,
   GOLD_POINTS,
   GOLD_S,
   INTRO_S,
@@ -21,12 +21,12 @@ import {
   TIME_BONUS,
   PERFECT_POINTS,
   press,
-  roundsFor,
   runSeconds,
-  scoreAt,
+  sequenced,
   SPEED_POINTS,
   step,
   TILE_POINTS,
+  tilePoints,
   type PressResult,
 } from './rules';
 
@@ -66,8 +66,12 @@ export const memory: GameDef = {
         'Une mauvaise case coûte un cœur, tout comme manquer de temps; les cases oubliées sont alors montrées.',
       ),
       L(
-        `Golden tiles add ${GOLD_S} s and ${GOLD_POINTS} points. Red crossed decoys must not be tapped; a sliding grid moves the tiles one step.`,
-        `Les cases dorées ajoutent ${GOLD_S} s et ${GOLD_POINTS} points. Ne touchez pas les leurres rouges barrés; une grille glissante déplace les cases d’un cran.`,
+        `Golden tiles add ${GOLD_S} s and ${GOLD_POINTS} points. Red crossed decoys must not be tapped.`,
+        `Les cases dorées ajoutent ${GOLD_S} s et ${GOLD_POINTS} points. Ne touchez pas les leurres rouges barrés.`,
+      ),
+      L(
+        'Some boards slide, turn or flip once the tiles go dark: tap where the tiles went. A trail must be tapped back in the order it lit up.',
+        'Certaines grilles glissent, tournent ou se retournent une fois les cases éteintes : touchez où les cases sont allées. Un sentier se retouche dans l’ordre où il s’est allumé.',
       ),
       L(
         'Tap a tile to pick it. Keyboard: arrows or WASD move the cursor, Space or Enter picks, P to pause.',
@@ -76,8 +80,8 @@ export const memory: GameDef = {
     ],
     tips: [
       L(
-        `Right tiles in a row unlock rewards: ${STREAK_TIERS[0]} add ${TIME_BONUS} s, ${STREAK_TIERS[1]} give a longer look at the next round, ${STREAK_TIERS[2]} win a heart back.`,
-        `Des bonnes cases d’affilée débloquent des récompenses : ${STREAK_TIERS[0]} ajoutent ${TIME_BONUS} s, ${STREAK_TIERS[1]} allongent le coup d’œil de la ronde suivante, ${STREAK_TIERS[2]} redonnent un cœur.`,
+        `Right tiles in a row unlock rewards: ${STREAK_TIERS[0]} add ${TIME_BONUS} s, ${STREAK_TIERS[1]} give a longer look at the next round, ${STREAK_TIERS[2]} win a heart back, ${STREAK_TIERS[3]} make every tile worth double.`,
+        `Des bonnes cases d’affilée débloquent des récompenses : ${STREAK_TIERS[0]} ajoutent ${TIME_BONUS} s, ${STREAK_TIERS[1]} allongent le coup d’œil de la ronde suivante, ${STREAK_TIERS[2]} redonnent un cœur, ${STREAK_TIERS[3]} doublent la valeur des cases.`,
       ),
       L(
         `${TILE_POINTS} points per tile, ${PERFECT_POINTS} for a round without a wrong tile, and ${SPEED_POINTS} per second left on the clock.`,
@@ -89,12 +93,11 @@ export const memory: GameDef = {
       ),
     ],
   }),
-  stars: (d) => [scoreAt(d, 1, roundsFor(d) - 1), scoreAt(d, 0.5)],
+  stars: (d) => goals(d),
   par: (d) => Math.round(runSeconds(d)),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s.kind, s.twist));
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     const n = s.side * s.side;
@@ -103,6 +106,8 @@ export const memory: GameDef = {
     let cursor = -1;
     /** When each tile was last found or tapped wrong (arena time), for its pop. */
     const struck = new Array<number>(n).fill(-9);
+    /** When each tile was last tapped wrong or out of turn, for its head shake. */
+    const jolt = new Array<number>(n).fill(-9);
     let shown = '';
     /** Whole seconds left on the clock at the last tick sound. */
     let ticked = -1;
@@ -140,17 +145,20 @@ export const memory: GameDef = {
       const since = arena.time - struck[i];
       const pop = since < 0.3 && !s.miss[i] ? 1 + 0.12 * Math.sin((since / 0.3) * Math.PI) : 1;
       // A wrong tile shakes its head.
-      const wob = since < 0.35 && s.miss[i] ? Math.sin(since * 60) * 3 * (1 - since / 0.35) : 0;
+      // A wrong tile (or a trail tile tapped out of turn) shakes its head.
+      const shook = arena.time - jolt[i];
+      const wob = shook < 0.35 ? Math.sin(shook * 60) * 3 * (1 - shook / 0.35) : 0;
       const order = s.lit[i] ? (s.patterns[s.round - 1]?.indexOf(i) ?? 0) : 0;
-      // Flicker rounds light each tile for a moment, one after another, in the dealt (shuffled) order.
+      // Sequenced rounds light each tile for a moment, one after another, in the dealt order.
       const turn = s.lit[i] ? (s.flicks[s.round - 1]?.indexOf(i) ?? 0) : 0;
-      const on = s.kind !== 'flicker' || (s.t >= flickAt(turn) && s.t < flickAt(turn) + FLICK_ON);
-      const showing = s.phase === 'show' && (s.lit[i] || s.decoy[i]) && on;
+      const seq = sequenced(s.kind);
+      const on = !seq || (s.t >= flickAt(s, turn) && s.t < flickAt(s, turn) + s.on);
+      const showing = s.phase === 'show' && (s.lit[i] || s.decoy[i]) && (on || (s.decoy[i] && !s.lit[i]));
       const lightC = s.decoy[i] && !s.lit[i] ? c.bad : s.gold[i] ? c.p[3] : c.accent;
       // Just after the show the lit tiles flip over, face down.
-      // (Not on a sliding grid: its tiles went dark before the slide, and flipping now would show where they went.)
+      // (Not on a moving grid: its tiles went dark before the move, and flipping now would show where they went.)
       const flip =
-        s.phase === 'input' && s.shifts[s.round - 1] < 0 && s.lit[i] && !s.found[i] && s.t < 0.18
+        s.phase === 'input' && !s.moves[s.round - 1] && s.lit[i] && !s.found[i] && s.t < 0.18
           ? Math.abs(Math.cos((s.t / 0.18) * Math.PI))
           : 1;
       const over = s.phase === 'late' || (s.phase === 'done' && s.left > 0);
@@ -158,7 +166,7 @@ export const memory: GameDef = {
       let fill = c.cellAlt;
       if (showing) {
         // The tiles pop in one after another as they light up, and pulse while lit.
-        const from = s.kind === 'flicker' ? flickAt(turn) : order * 0.05;
+        const from = seq && s.lit[i] ? flickAt(s, turn) : order * 0.05;
         k = Math.min(1.04, Math.max(0.02, outBack((s.t - from) / 0.18))) * (1 + 0.025 * Math.sin(s.t * 14));
         fill = lightC;
       } else if (flip < 1 && s.t < 0.09) fill = s.gold[i] ? c.p[3] : c.accent;
@@ -247,41 +255,91 @@ export const memory: GameDef = {
       }
     }
 
-    /** The sliding grid on its way over: every tile moves one step, wrapping round, under a big arrow. */
-    function drawSlide(g: CanvasRenderingContext2D) {
-      const c = arena.colors;
-      const dir = s.shifts[s.round - 1];
-      const [ux, uy] = DIRS[dir];
-      const k = Math.min(1, s.t / MOVE_S);
-      const e = k < 0.5 ? 2 * k * k : 1 - 2 * (1 - k) ** 2;
+    /** A big straight arrow from the centre along angle `a` (its tail at `-from`). */
+    function arrow(g: CanvasRenderingContext2D, a: number, from: number, len: number) {
       g.save();
+      g.translate(W / 2, GY + GS / 2);
+      g.rotate(a);
       g.beginPath();
-      g.rect(GX, GY, GS, GS);
-      g.clip();
-      for (let i = 0; i < n; i++) for (const w of [0, -1]) drawTile(g, i, (e + w * s.side) * ux * cs, (e + w * s.side) * uy * cs);
-      g.restore();
-      const cx = W / 2;
-      const cy = GY + GS / 2;
-      const len = GS * 0.22;
-      g.globalAlpha = Math.min(1, s.t / 0.1) * 0.9;
-      g.strokeStyle = c.ink;
-      g.fillStyle = c.accent;
-      g.lineWidth = arena.lw;
-      g.save();
-      g.translate(cx, cy);
-      g.rotate(Math.atan2(uy, ux));
-      g.beginPath();
-      g.moveTo(-len, -8);
+      g.moveTo(-from, -8);
       g.lineTo(len * 0.3, -8);
       g.lineTo(len * 0.3, -20);
       g.lineTo(len, 0);
       g.lineTo(len * 0.3, 20);
       g.lineTo(len * 0.3, 8);
-      g.lineTo(-len, 8);
+      g.lineTo(-from, 8);
       g.closePath();
       g.fill();
       g.stroke();
       g.restore();
+    }
+
+    /**
+     * The moving grid on its way: a slide moves every tile one step (wrapping round) under a big
+     * arrow, a turn spins the board a quarter under a curved arrow, a flip mirrors it under a
+     * double arrow.
+     */
+    function drawMove(g: CanvasRenderingContext2D) {
+      const c = arena.colors;
+      const m = s.moves[s.round - 1];
+      if (!m) return;
+      const k = Math.min(1, s.t / MOVE_S);
+      const e = k < 0.5 ? 2 * k * k : 1 - 2 * (1 - k) ** 2;
+      const cx = W / 2;
+      const cy = GY + GS / 2;
+      const len = GS * 0.22;
+      g.save();
+      if (m.type === 'slide') {
+        const [ux, uy] = DIRS[m.dir];
+        g.beginPath();
+        g.rect(GX, GY, GS, GS);
+        g.clip();
+        for (let i = 0; i < n; i++) for (const w of [0, -1]) drawTile(g, i, (e + w * s.side) * ux * cs, (e + w * s.side) * uy * cs);
+      } else {
+        g.translate(cx, cy);
+        if (m.type === 'turn') g.rotate((e * m.dir * Math.PI) / 2);
+        else if (m.dir === 0) g.scale(1 - 2 * e, 1);
+        else g.scale(1, 1 - 2 * e);
+        g.translate(-cx, -cy);
+        for (let i = 0; i < n; i++) drawTile(g, i);
+      }
+      g.restore();
+      g.globalAlpha = Math.min(1, s.t / 0.1) * 0.9;
+      g.strokeStyle = c.ink;
+      g.fillStyle = c.accent;
+      g.lineWidth = arena.lw;
+      if (m.type === 'slide') {
+        const [ux, uy] = DIRS[m.dir];
+        arrow(g, Math.atan2(uy, ux), len, len);
+      } else if (m.type === 'flip') {
+        const a = m.dir === 0 ? 0 : Math.PI / 2;
+        arrow(g, a, 0, len);
+        arrow(g, a + Math.PI, 0, len);
+      } else {
+        // A curved arrow round the centre, turning the board's way.
+        const r = len * 0.8;
+        const a0 = -Math.PI / 2;
+        const a1 = a0 + m.dir * Math.PI * 1.2;
+        g.lineWidth = 12;
+        g.strokeStyle = c.accent;
+        g.lineCap = 'round';
+        g.beginPath();
+        g.arc(cx, cy, r, a0, a1, m.dir < 0);
+        g.stroke();
+        g.lineCap = 'butt';
+        const hx = cx + Math.cos(a1) * r;
+        const hy = cy + Math.sin(a1) * r;
+        const t = a1 + (m.dir * Math.PI) / 2;
+        g.lineWidth = arena.lw;
+        g.strokeStyle = c.ink;
+        g.beginPath();
+        g.moveTo(hx + Math.cos(t) * 16, hy + Math.sin(t) * 16);
+        g.lineTo(hx + Math.cos(t + 2.3) * 14, hy + Math.sin(t + 2.3) * 14);
+        g.lineTo(hx + Math.cos(t - 2.3) * 14, hy + Math.sin(t - 2.3) * 14);
+        g.closePath();
+        g.fill();
+        g.stroke();
+      }
       g.globalAlpha = 1;
     }
 
@@ -322,7 +380,7 @@ export const memory: GameDef = {
       if (!g) return;
       const c = arena.colors;
       drawBar(g);
-      if (s.phase === 'move') drawSlide(g);
+      if (s.phase === 'move') drawMove(g);
       else for (let i = 0; i < n; i++) drawTile(g, i);
       if (cursor >= 0) {
         g.strokeStyle = c.ink;
@@ -352,7 +410,7 @@ export const memory: GameDef = {
       arena.overlay(g);
     }
 
-    function report(out: PressResult, i: number) {
+    function report(out: PressResult, i: number, pts: number) {
       if (!out) return;
       const c = arena.colors;
       const { x, y } = centre(i);
@@ -363,23 +421,23 @@ export const memory: GameDef = {
         fx.shake(4, 0.25);
         fx.flash(c.bad, 0.22, 0.3);
         fx.burst(x, y, c.bad, 10, 110, 3, 0.45);
+        jolt[i] = arena.time;
         ctx.lives(s.lives, LIVES);
       } else {
         const col = s.gold[i] ? c.p[3] : c.accent;
         sfx(s.gold[i] ? 'coin' : 'combo', { step: s.found.filter(Boolean).length });
         fx.burst(x, y, col, 10, 120, 3, 0.5);
         fx.ring(x, y, col, cs * 0.2, cs * 0.6, 0.3, arena.lw);
-        fx.text(
-          x,
-          y - cs * 0.3,
-          s.gold[i] ? `+${TILE_POINTS + GOLD_POINTS} · +${GOLD_S} s` : `+${TILE_POINTS}`,
-          s.gold[i] ? col : c.fg,
-          12,
-        );
+        fx.text(x, y - cs * 0.3, s.gold[i] ? `+${pts + GOLD_POINTS} · +${GOLD_S} s` : `+${pts}`, s.gold[i] ? col : c.fg, 12);
         comboPop(fx, x + cs * 0.3, y - cs * 0.55, s.streak, c.accent);
       }
       if (s.unlocked) {
-        comboTier(fx, s.tier, s.unlocked === 'heart' ? c.bad : s.unlocked === 'look' ? c.p[5] : c.accent, POWER_NAMES[s.unlocked]());
+        comboTier(
+          fx,
+          s.tier,
+          s.unlocked === 'heart' ? c.bad : s.unlocked === 'look' ? c.p[5] : s.unlocked === 'double' ? c.p[3] : c.accent,
+          POWER_NAMES[s.unlocked](),
+        );
         if (s.unlocked === 'heart') ctx.lives(s.lives, LIVES);
       }
       if (out === 'round' || out === 'win') {
@@ -407,7 +465,9 @@ export const memory: GameDef = {
     }
 
     const tap = (i: number) => {
-      if (i >= 0) report(press(s, i), i);
+      if (i < 0) return;
+      const pts = tilePoints(s);
+      report(press(s, i), i, pts);
     };
 
     const stopGestures = gestures(arena.canvas, {
