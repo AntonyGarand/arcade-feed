@@ -2,7 +2,10 @@ import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
 import { dealKind } from '../../core/variety';
 import { DX, DY, type Dir } from '../../kits/gesture/gesture';
-import { carve, DEN, KINDS, type KindId, PATH, WALL } from './maze';
+import { carve, dealTwist, DEN, KINDS, type KindId, type Layout, PATH, type TwistId, WALL } from './maze';
+import { bfs, heroCan, isTunnel, nb, owlWay } from './grid';
+import { GATE_S, placeBog, placeGates, swingGates } from './hazards';
+import { packAt, PACK, parseMaze } from './pack';
 
 /** What lies on a cell. */
 export const SEED = 1;
@@ -22,37 +25,51 @@ const BONUS_S = 9;
 const BONUS_AT = [0.3, 0.7];
 /** The first owl leaves the nest after this many seconds. */
 export const FIRST_OUT = 3.2;
-const CHASE_S = 20;
+/** Seconds of each chase phase, between the scatters. */
+const chaseFor = (d: Difficulty) => byLevel(d, [20, 20, 24, 28, 32]);
 
 /**
- * Owl personalities: in release order 0 chases directly, 1 wanders, 2 ambushes ahead of the mouse, 3
- * patrols its corner. Hawks chase directly and swoop twice as fast down a straight corridor when they
- * see the mouse; ghost owls are slow but drift straight through the hedges.
+ * Owl personalities: in release order 0 chases directly (by the shortest way from Expert up), 1
+ * wanders, 2 ambushes ahead of the mouse, 3 patrols its corner, and a fifth (cutter) closes the pincer:
+ * it aims past the mouse, on the far side from the lead owl, to cut off its way out. Hawks chase
+ * directly and swoop faster down a straight corridor when they see the mouse; ghost owls are slow but
+ * drift straight through the hedges.
  */
 const RANDOM = 1;
 const AMBUSH = 2;
 const PATROL = 3;
 export const GHOST = 4;
 export const HAWK = 5;
-type Owl = 0 | 1 | 2 | 3 | 4 | 5;
+export const CUTTER = 6;
+type Owl = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 /** How much faster a hawk flies down a corridor towards the mouse, and how far it sees. */
 const SWOOP = 1.5;
 const SWOOP_RANGE = 9;
 /** A ghost owl's speed as a share of the others'. */
 const GHOST_PACE = 0.62;
 
-/** The owls a kind of maze releases, in order: hawks or a ghost owl stand in for some of the usual four. */
-export function owlsFor(d: Difficulty, kind: KindId): Owl[] {
-  const owls: Owl[] = ([0, RANDOM, AMBUSH, PATROL] as const).slice(0, chasersFor(d));
-  if (kind === 'hawks') return owls.map((o) => (o === RANDOM || o === PATROL ? HAWK : o));
-  if (kind === 'ghosts') owls[owls.length - 1] = GHOST;
+/** The owls a kind of maze releases, in order: hawks, cutters or a ghost owl stand in for some of the usual ones. */
+export function owlsFor(d: Difficulty, kind: KindId, twist: TwistId | null = null): Owl[] {
+  const owls: Owl[] = ([0, RANDOM, AMBUSH, PATROL, CUTTER] as const).slice(0, chasersFor(d));
+  const swap = (from: readonly Owl[], to: Owl) => owls.forEach((o, k) => from.includes(o) && (owls[k] = to));
+  if (kind === 'hawks') swap([RANDOM, PATROL], HAWK);
+  else if (kind === 'pincer') swap([RANDOM, PATROL], CUTTER);
+  else if (kind === 'ghosts') owls[owls.length - 1] = GHOST;
   // Master: a hawk joins every plain maze.
-  else if (d >= 5 && kind !== 'night') owls[owls.length - 1] = HAWK;
+  else if (d >= 5 && kind !== 'night') owls[owls.includes(PATROL) ? owls.indexOf(PATROL) : owls.length - 1] = HAWK;
+  if (twist === 'pincer') {
+    const k = owls.findIndex((o) => o === RANDOM || o === PATROL || o === AMBUSH);
+    if (k >= 0) owls[k] = CUTTER;
+  }
   return owls;
 }
 
 /** How many cells around the mouse are lit in a night maze (0: everything). */
-const sightFor = (d: Difficulty, kind: KindId) => (kind === 'night' ? byLevel(d, [4.6, 4.6, 4.2, 3.8, 3.5]) : 0);
+const sightFor = (d: Difficulty) => byLevel(d, [4.6, 4.4, 4, 3.6, 3.2]);
+/** A bog slows the mouse (not the owls, who fly over it) to this share of its speed. */
+export const MUD = 0.65;
+/** Owls speed up as the seeds run out in a hungry maze, by up to this share. */
+const HUNGER = 0.08;
 
 /**
  * The munch streak: seeds eaten in a row, each within `STREAK_WINDOW` seconds of the last. Its
@@ -70,16 +87,16 @@ const DASH = 1.3;
 /** Cells a magnet reaches along each open way. */
 const MAGNET_REACH = 2;
 
-export const chasersFor = (d: Difficulty) => byLevel(d, [2, 3, 3, 4, 4]);
+export const chasersFor = (d: Difficulty) => byLevel(d, [2, 3, 4, 4, 5]);
 /** Hero speed in cells per second, and the owls' speed as a share of it. */
-export const heroSpeedFor = (d: Difficulty) => byLevel(d, [5, 5.3, 5.6, 5.9, 6.2]);
-export const paceFor = (d: Difficulty) => byLevel(d, [0.72, 0.78, 0.83, 0.87, 0.9]);
+export const heroSpeedFor = (d: Difficulty) => byLevel(d, [5, 5.4, 5.8, 6.1, 6.4]);
+export const paceFor = (d: Difficulty) => byLevel(d, [0.72, 0.8, 0.86, 0.88, 0.91]);
 /** Seconds a berry scares the owls. */
-export const frightFor = (d: Difficulty) => byLevel(d, [7, 6, 5, 4, 3.2]);
+export const frightFor = (d: Difficulty) => byLevel(d, [7, 5.5, 4, 3, 2.3]);
 /** Seconds between two owls leaving the nest. */
-const gapFor = (d: Difficulty) => byLevel(d, [7, 6, 5, 4.5, 4]);
+const gapFor = (d: Difficulty) => byLevel(d, [7, 5.5, 4, 3.2, 2.6]);
 /** Seconds of each scatter phase (owls head for their corners), between the chase phases. */
-const scatterFor = (d: Difficulty) => byLevel(d, [7, 7, 6, 5, 5]);
+const scatterFor = (d: Difficulty) => byLevel(d, [7, 6, 4.5, 3.5, 2.5]);
 const bonusFor = (d: Difficulty) => byLevel(d, [100, 200, 300, 500, 700]);
 /** About the fewest seeds (and berries) a level deals, for the star goals. */
 export const seedsFor = (d: Difficulty) => byLevel(d, [74, 86, 122, 139, 153]);
@@ -119,6 +136,23 @@ export interface Chaser extends Mover {
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** The second modifier stacked on the kind (Expert and Master), or null. */
+  twist: TwistId | null;
+  /** The hand-made maze it plays on (`garden` kind), or ''. */
+  maze: string;
+  /** Owls speed up as the seeds run out. */
+  hungry: boolean;
+  /** Bog cells (1) that slow the mouse. */
+  mud: Uint8Array;
+  /** Hedge gates: their cells, which of the two sets each is in, the set kept shut, and seconds to the next swing. */
+  gates: number[];
+  gateSet: number[];
+  gateShut: number;
+  gateT: number;
+  /** Bumped whenever a gate swings (the owls' route maps are rebuilt). */
+  gateV: number;
+  /** The lead owl's map of steps to the mouse, cached per mouse cell. */
+  hunt: { at: number; v: number; dist: Int16Array } | null;
   cols: number;
   rows: number;
   grid: Uint8Array;
@@ -166,21 +200,6 @@ export interface State {
   rng: Rng;
 }
 
-/** The cell next to `i` in `dir` (wrapping sideways), or -1 off the top or bottom. */
-export function nb(s: State, i: number, dir: Dir): number {
-  let c = (i % s.cols) + DX[dir];
-  const r = Math.floor(i / s.cols) + DY[dir];
-  if (r < 0 || r >= s.rows) return -1;
-  if (c < 0) c = s.cols - 1;
-  else if (c >= s.cols) c = 0;
-  return r * s.cols + c;
-}
-
-export const heroCan = (s: State, i: number, dir: Dir) => {
-  const j = nb(s, i, dir);
-  return j >= 0 && s.grid[j] === PATH;
-};
-
 /** Owl moves: corridors when running; also the nest and its door when leaving or going home. */
 function chaserCan(s: State, ch: Chaser, i: number, dir: Dir): boolean {
   const j = nb(s, i, dir);
@@ -193,40 +212,35 @@ function chaserCan(s: State, ch: Chaser, i: number, dir: Dir): boolean {
   return !((a === DEN && b === PATH) || (a === PATH && b === DEN));
 }
 
-const isTunnel = (s: State, i: number) => s.grid[i] === PATH && (i % s.cols === 0 || i % s.cols === s.cols - 1);
-
-/** Steps from `from` to every cell, moving only where `ok(i, j)` allows (-1 = unreachable). */
-export function bfs(s: State, from: number, ok: (i: number, j: number) => boolean): Int16Array {
-  const dist = new Int16Array(s.grid.length).fill(-1);
-  dist[from] = 0;
-  const todo = [from];
-  for (let k = 0; k < todo.length; k++) {
-    const i = todo[k];
-    for (let d = 0; d < 4; d++) {
-      const j = nb(s, i, d as Dir);
-      if (j < 0 || dist[j] >= 0 || !ok(i, j)) continue;
-      dist[j] = dist[i] + 1;
-      todo.push(j);
-    }
-  }
-  return dist;
-}
-
-const owlWay = (s: State) => (i: number, j: number) => {
-  const a = s.grid[i];
-  const b = s.grid[j];
-  return b !== WALL && !((a === DEN && b === PATH) || (a === PATH && b === DEN));
-};
-
-/** Deal a level: the maze, its seeds and berries, the hero at the bottom and the owls in the nest. */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
-  const kind = kindId ?? dealKind(rng, d, KINDS).id;
-  const { cols, rows, grid, den, nx, ny, ic, jm, cell, tunnels } = carve(d, rng, kind);
-  const start = cell(ic, ny - 1);
+/**
+ * Deal a level: the maze (carved, or hand-made for a garden), its seeds and berries, the hero at the
+ * bottom and the owls in the nest. Tests can force the kind, the twist and the garden maze.
+ */
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, opts: { twist?: TwistId | null; maze?: string } = {}): State {
+  const kind = opts.maze ? 'garden' : (kindId ?? dealKind(rng, d, KINDS).id);
+  const twist = opts.twist !== undefined ? opts.twist : dealTwist(d, rng, kind);
+  let layout: Layout;
+  let maze = '';
+  if (kind === 'garden') {
+    const m = PACK.find((p) => p.id === opts.maze) ?? rng.pick(packAt(d));
+    layout = parseMaze(m);
+    maze = m.id;
+  } else layout = carve(d, rng, kind);
+  const { cols, rows, grid, den, start, tunnels } = layout;
   const items = new Uint8Array(grid.length);
   const s: State = {
     d,
     kind,
+    twist,
+    maze,
+    hungry: kind === 'hungry' || twist === 'hungry',
+    mud: new Uint8Array(grid.length),
+    gates: [],
+    gateSet: [],
+    gateShut: 1,
+    gateT: GATE_S,
+    gateV: 0,
+    hunt: null,
     cols,
     rows,
     grid,
@@ -234,10 +248,10 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     left: 0,
     total: 0,
     tunnels,
-    sight: sightFor(d, kind),
+    sight: kind === 'night' || twist === 'night' ? sightFor(d) : 0,
     start,
     door: den - cols,
-    exit: cell(ic, jm - 1),
+    exit: layout.exit,
     den,
     toExit: new Int16Array(0),
     toDen: new Int16Array(0),
@@ -264,24 +278,23 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     rng,
   };
   for (let i = 0; i < grid.length; i++) if (grid[i] === PATH && i !== start && !isTunnel(s, i)) items[i] = SEED;
-  for (const [i, j] of [
-    [0, 1],
-    [nx - 1, 1],
-    [0, ny - 2],
-    [nx - 1, ny - 2],
-  ])
-    items[cell(i, j)] = BERRY;
+  for (const i of layout.bare) items[i] = 0;
+  // A lean maze keeps only the two berries far from the start.
+  const berries = twist === 'lean' ? layout.berries.slice(0, layout.berries.length / 2) : layout.berries;
+  for (const i of berries) items[i] = BERRY;
+  if (kind === 'gates') placeGates(s);
+  if (kind === 'bog' || twist === 'bog') placeBog(s);
   s.total = s.left = items.reduce((n, v) => n + (v ? 1 : 0), 0);
-  s.toExit = bfs(s, s.exit, owlWay(s));
-  s.toDen = bfs(s, s.den, owlWay(s));
+  routes(s);
   const corners: [number, number][] = [
     [cols - 1, -2],
     [0, rows + 1],
     [0, -2],
     [cols - 1, rows + 1],
+    [(cols - 1) / 2, rows + 1],
   ];
-  const homes = chasersFor(d) === 2 ? [den - 1, den + 1] : [den, den - 1, den + 1, den];
-  owlsFor(d, kind).forEach((owl, k) =>
+  const homes = chasersFor(d) === 2 ? [den - 1, den + 1] : [den, den - 1, den + 1, den, den];
+  owlsFor(d, kind, twist).forEach((owl, k) =>
     s.chasers.push({
       at: homes[k],
       dir: 0,
@@ -296,8 +309,21 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
       corner: corners[k],
     }),
   );
-  releaseAll(s, FIRST_OUT, gapFor(d));
+  releaseAll(s, FIRST_OUT, twist === 'rush' ? 1.2 : gapFor(d));
   return s;
+}
+
+/** The owls' maps to the nest's exit and back home, rebuilt when a gate swings. */
+function routes(s: State) {
+  s.toExit = bfs(s, s.exit, owlWay(s));
+  s.toDen = bfs(s, s.den, owlWay(s));
+}
+
+/** Is a gate cell free to shut (nobody on it or stepping into it)? */
+function gateFree(s: State, i: number): boolean {
+  const on = (m: Mover) => m.at === i || (m.moving && nb(s, m.at, m.dir) === i);
+  if (on(s.hero)) return false;
+  return !s.chasers.some((c) => c.mode !== 'den' && !(c.kind === GHOST && c.mode === 'run') && on(c));
 }
 
 function releaseAll(s: State, first: number, gap: number) {
@@ -369,6 +395,13 @@ function target(s: State, ch: Chaser): [number, number] {
   const hr = Math.floor(h.at / s.cols);
   if (scattering(s)) return ch.corner;
   if (ch.kind === AMBUSH) return [hc + DX[h.face] * 4, hr + DY[h.face] * 4];
+  if (ch.kind === CUTTER) {
+    // Twice the way from the lead owl to two cells ahead of the mouse: the far side of the pincer.
+    const lead = s.chasers.find((c) => c.kind === 0 && c.mode === 'run') ?? ch;
+    const ax = hc + DX[h.face] * 2;
+    const ay = hr + DY[h.face] * 2;
+    return [2 * ax - (lead.at % s.cols), 2 * ay - Math.floor(lead.at / s.cols)];
+  }
   if (ch.kind === PATROL) {
     const dc = (ch.at % s.cols) - hc;
     const dr = Math.floor(ch.at / s.cols) - hr;
@@ -378,6 +411,13 @@ function target(s: State, ch: Chaser): [number, number] {
 }
 
 const ORDER: Dir[] = [0, 3, 2, 1];
+
+/** Steps from the mouse to every corridor cell, for the lead owl. */
+function huntMap(s: State): Int16Array {
+  const at = s.hero.at;
+  if (s.hunt?.at !== at || s.hunt.v !== s.gateV) s.hunt = { at, v: s.gateV, dist: bfs(s, at, (_, j) => s.grid[j] === PATH) };
+  return s.hunt.dist;
+}
 
 /** An owl reached a cell: pick its next heading (never straight back while running). */
 function choose(s: State, ch: Chaser) {
@@ -395,6 +435,16 @@ function choose(s: State, ch: Chaser) {
   const ways = fwd.length ? fwd : opts;
   if (ch.fright || (ch.kind === RANDOM && !scattering(s))) {
     ch.dir = s.rng.pick(ways);
+    return;
+  }
+  if (ch.kind === 0 && s.d >= 4 && !scattering(s)) {
+    // From Expert up, the lead owl takes the shortest way to the mouse.
+    const dist = huntMap(s);
+    const steps = (d: Dir) => {
+      const v = dist[nb(s, ch.at, d)];
+      return v < 0 ? 9999 : v;
+    };
+    ch.dir = ways.reduce((a, b) => (steps(b) < steps(a) ? b : a));
     return;
   }
   const [tc, tr] = target(s, ch);
@@ -417,6 +467,7 @@ function chaserSpeed(s: State, ch: Chaser): number {
   const base = s.heroSpeed * paceFor(s.d) * (ch.kind === GHOST ? GHOST_PACE : 1);
   if (ch.mode === 'leave') return base * 0.6;
   let v = ch.fright ? base * 0.6 : base;
+  if (s.hungry && !ch.fright) v *= 1 + (HUNGER * (s.total - s.left)) / s.total;
   if (isTunnel(s, ch.at) || (ch.moving && isTunnel(s, nb(s, ch.at, ch.dir)))) v *= 0.5;
   return ch.swoop ? v * SWOOP : v;
 }
@@ -567,7 +618,7 @@ function tick(s: State, dt: number, ev: StepEvents) {
       s.fright = 0;
       s.bonus = 0;
       s.safe = SAFE_S;
-      releaseAll(s, 1.5, 1.5);
+      releaseAll(s, 1.5, s.twist === 'rush' ? 1 : 1.5);
       ev.respawned = true;
       // A turn pressed during the animation sets off at once.
       const want = s.hero.want;
@@ -588,15 +639,20 @@ function tick(s: State, dt: number, ev: StepEvents) {
       s.fright = 0;
       for (const ch of s.chasers) ch.fright = false;
     }
-  } else if (s.phase < 3 && (s.phaseT += dt) >= (s.phase % 2 ? CHASE_S : scatterFor(s.d))) {
+  } else if (s.phase < 3 && (s.phaseT += dt) >= (s.phase % 2 ? chaseFor(s.d) : scatterFor(s.d))) {
     s.phase++;
     s.phaseT = 0;
     for (const ch of s.chasers) if (ch.mode === 'run') reverse(s, ch);
   }
 
+  if (swingGates(s, dt, (i) => gateFree(s, i))) {
+    s.gateV++;
+    routes(s);
+  }
   const h = s.hero;
   if (h.moving) {
-    h.f += s.heroSpeed * (s.dash > 0 ? DASH : 1) * dt;
+    const here = h.f < 0.5 ? h.at : nb(s, h.at, h.dir);
+    h.f += s.heroSpeed * (s.dash > 0 ? DASH : 1) * (s.mud[here] ? MUD : 1) * dt;
     while (h.f >= 1 && h.moving) {
       h.f -= 1;
       h.at = nb(s, h.at, h.dir);

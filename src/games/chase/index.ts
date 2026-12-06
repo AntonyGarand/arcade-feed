@@ -8,7 +8,8 @@ import { comboPop, comboTier } from '../../kits/combo/combo';
 import { DX, DY, type Dir, gestures, keyDir } from '../../kits/gesture/gesture';
 import { haptic, sfx } from '../../kits/sound/sound';
 import { WALL } from './maze';
-import { KIND_NAMES, POWER_NAMES } from './names';
+import { GATE_WARN } from './hazards';
+import { POWER_NAMES, variantOf } from './names';
 import { CELL, drawGlowEyes, drawOwl, owlColor } from './owls';
 import {
   BERRY,
@@ -62,6 +63,10 @@ export const chase: GameDef = {
         'Certains labyrinthes cachent des faucons qui foncent dans les couloirs droits, ou des hiboux fantômes qui traversent les haies.',
       ),
       L(
+        'Others swing hedge gates, slow you in mud, or send cutter owls to block your way out. From Expert on, a twist joins in.',
+        'D’autres ont des barrières mobiles, de la boue qui vous ralentit ou des hiboux coupeurs qui bloquent votre sortie. Dès Expert, une variante s’ajoute.',
+      ),
+      L(
         'Swipe (or tap a side of the mouse) to pick the next turn; it’s taken at the next opening.',
         'Balayez (ou touchez à côté de la souris) pour choisir le prochain virage; il est pris à la prochaine ouverture.',
       ),
@@ -85,15 +90,17 @@ export const chase: GameDef = {
   }),
   stars: (d) => {
     const base = seedsFor(d) * SEED_POINTS + 4 * (BERRY_POINTS - SEED_POINTS);
-    // Streak scares make catching owls a little easier, so ★★★ asks for a little more.
-    return [base + 2 * LIFE_BONUS, base + LIVES * LIFE_BONUS + 800];
+    // ★★ allows one life lost; ★★★ wants every life kept and a good haul of scared owls on top.
+    return [
+      base + (LIVES - 1) * LIFE_BONUS + byLevel(d, [0, 100, 200, 300, 400]),
+      base + LIVES * LIFE_BONUS + byLevel(d, [900, 1100, 1400, 1600, 1700]),
+    ];
   },
-  par: (d) => byLevel(d, [40, 45, 60, 65, 70]),
+  par: (d) => byLevel(d, [40, 45, 60, 65, 75]),
   pad: () => ({ left: 'dpad' }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s));
     const W = s.cols * CELL;
     const H = s.rows * CELL;
     const arena = new Arena(ctx.root, W, H, () => draw());
@@ -119,7 +126,10 @@ export const chase: GameDef = {
 
     const cx = (i: number) => (i % s.cols) * CELL + CELL / 2;
     const cy = (i: number) => Math.floor(i / s.cols) * CELL + CELL / 2;
-    const wall = (c: number, r: number) => c >= 0 && r >= 0 && c < s.cols && r < s.rows && s.grid[r * s.cols + c] === WALL;
+    // Gate cells swing open and shut, so they are drawn on their own, never baked into the hedges.
+    const gateCells = new Set(s.gates);
+    const wall = (c: number, r: number) =>
+      c >= 0 && r >= 0 && c < s.cols && r < s.rows && s.grid[r * s.cols + c] === WALL && !gateCells.has(r * s.cols + c);
 
     /** The hedges as one shape: an inset tile per wall cell, bridged to its wall neighbours. */
     function hedges(): Path2D {
@@ -288,7 +298,7 @@ export const chase: GameDef = {
         g.fillStyle = fill;
         g.beginPath();
         for (let i = 0; i < s.grid.length; i++) {
-          if (s.grid[i] !== WALL || (i * 7 + k * 3) % 5 > 1) continue;
+          if (s.grid[i] !== WALL || gateCells.has(i) || (i * 7 + k * 3) % 5 > 1) continue;
           const lx = cx(i) + (((i * 13 + k * 5) % 7) - 3);
           const ly = cy(i) + (((i * 11 + k * 3) % 7) - 3);
           g.moveTo(lx + 1.3, ly);
@@ -296,6 +306,9 @@ export const chase: GameDef = {
         }
         g.fill();
       }
+
+      drawBog(g);
+      drawGates(g);
 
       // The nest: a woven box around its three cells, with a twig gate on top.
       const nx = cx(s.den - 1) - CELL / 2 + 1.5;
@@ -372,6 +385,61 @@ export const chase: GameDef = {
       drawHero(g);
       drawMeters(g);
       arena.overlay(g);
+    }
+
+    /** Bog: brown puddles with a ripple, under the seeds. */
+    function drawBog(g: CanvasRenderingContext2D) {
+      const c = arena.colors;
+      const mud = arena.tone(mix(c.p[0], c.coal, 0.45));
+      for (let i = 0; i < s.mud.length; i++) {
+        if (!s.mud[i]) continue;
+        g.fillStyle = mud.glow;
+        g.beginPath();
+        g.ellipse(cx(i), cy(i), CELL * 0.5, CELL * 0.42, 0, 0, Math.PI * 2);
+        g.fill();
+        const k = (arena.time * 0.7 + i * 0.37) % 1;
+        g.strokeStyle = mud.edge;
+        g.globalAlpha = 0.5 * (1 - k);
+        g.lineWidth = arena.lw * 0.4;
+        g.beginPath();
+        g.ellipse(cx(i), cy(i), CELL * 0.4 * k, CELL * 0.3 * k, 0, 0, Math.PI * 2);
+        g.stroke();
+        g.globalAlpha = 1;
+      }
+    }
+
+    /** Hedge gates: a fence across the shut ones, posts at the open ones; both shake before a swing. */
+    function drawGates(g: CanvasRenderingContext2D) {
+      if (!s.gates.length) return;
+      const c = arena.colors;
+      const warn = s.gateT < GATE_WARN;
+      const wood = arena.tone(c.p[0]);
+      s.gates.forEach((i, k) => {
+        const shut = s.grid[i] === WALL;
+        const jig = warn ? Math.sin(arena.time * 40 + k) * 0.8 : 0;
+        // Which way the corridor runs (the posts stand on its sides).
+        const vertical = s.grid[i - s.cols] !== WALL;
+        const x = cx(i) + jig;
+        const y = cy(i);
+        if (shut) {
+          arena.block(g, x - CELL * 0.45, y - CELL * 0.45, CELL * 0.9, CELL * 0.9, wood.base, 2, false, 0.6);
+          g.strokeStyle = wood.edge;
+          g.lineWidth = arena.lw * 0.6;
+          g.beginPath();
+          for (const t of [-0.2, 0.2]) {
+            g.moveTo(x - CELL * 0.4, y + CELL * t);
+            g.lineTo(x + CELL * 0.4, y + CELL * t);
+          }
+          g.stroke();
+        } else {
+          g.fillStyle = warn ? c.bad : wood.edge;
+          g.globalAlpha = warn ? 0.9 : 0.6;
+          const dx = vertical ? CELL * 0.42 : 0;
+          const dy = vertical ? 0 : CELL * 0.42;
+          for (const sgn of [-1, 1]) g.fillRect(x + sgn * dx - 1.5, y + sgn * dy - 1.5, 3, 3);
+          g.globalAlpha = 1;
+        }
+      });
     }
 
     /** Night maze: darkness everywhere but a pool of light around the mouse (wider while owls are scared). */

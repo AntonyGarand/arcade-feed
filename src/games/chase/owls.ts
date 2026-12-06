@@ -5,8 +5,8 @@ import { type Chaser, GHOST, HAWK, pos, type State } from './rules';
 
 /** One maze cell in world units. */
 export const CELL = 16;
-/** Owl colours (palette slots), by personality: the four owls, the ghost owl (unused), the hawk. */
-const OWL = [4, 1, 0, 5, 7, 7];
+/** Owl colours (palette slots), by personality: the four owls, the ghost owl (unused), the hawk, the cutter. */
+const OWL = [4, 1, 0, 5, 7, 7, 2];
 
 /** An owl's own colour (a ghost owl is pale). */
 export function owlColor(arena: Arena, kind: number): string {
