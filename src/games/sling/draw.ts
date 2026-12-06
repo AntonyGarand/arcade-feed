@@ -156,6 +156,19 @@ export function drawBlob(arena: Arena, g: CanvasRenderingContext2D, b: Body, loo
   g.beginPath();
   g.arc(0, -r * 0.42, r * 0.3, Math.PI * 1.2, Math.PI * 1.8);
   g.stroke();
+  if (b.helm) {
+    // A dented iron helmet: the first knock takes it off.
+    g.fillStyle = arena.tone(c.muted).hi;
+    g.strokeStyle = c.ink;
+    g.lineWidth = 1.2;
+    g.beginPath();
+    g.arc(0, -r * 1.25, r * 0.95, Math.PI * 1.05, Math.PI * 1.95);
+    g.closePath();
+    g.fill();
+    g.stroke();
+    g.fillRect(-r * 1.05, -r * 1.32, r * 2.1, r * 0.22);
+    g.strokeRect(-r * 1.05, -r * 1.32, r * 2.1, r * 0.22);
+  }
   g.lineCap = 'butt';
   g.restore();
 }

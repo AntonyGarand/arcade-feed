@@ -7,7 +7,8 @@ import { comboPop, comboTier } from '../../kits/combo/combo';
 import { gestures, type Point } from '../../kits/gesture/gesture';
 import { haptic, sfx } from '../../kits/sound/sound';
 import { drawBand, drawBlob, drawBox, drawFork, drawStone } from './draw';
-import { createLevel, type KindId } from './level';
+import { createLevel, type KindId, type TwistId } from './level';
+import { PACK } from './pack';
 import {
   aimPath,
   BLAST_R,
@@ -35,22 +36,38 @@ const PULL_MAX = 110;
 const PULL_SHOW = 30;
 const VH = H - VIEW_TOP;
 /** Stones a clean run needs, per level (the rest earn the bonus): sets the star goals. */
-const NEED = [1, 1, 2, 3, 3] as const;
+const NEED = [1, 1, 2, 2, 2] as const;
 
-/** What each kind of fort is called on the start gate. */
+/** What each kind of fort is called on the start gate, with a short line (room left for a twist). */
 const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  village: () => [L('Village', 'Village'), L('Huts and perches of wood and stone.', 'Des cabanes et des perchoirs en bois et en pierre.')],
-  frozen: () => [L('Ice forts', 'Forts de glace'), L('Ice shatters at a tap and slides.', 'La glace éclate au moindre choc et glisse.')],
-  sky: () => [
-    L('Flying grumps', 'Grognons volants'),
-    L('Some grumps hover in the sky: hit them on the wing.', 'Des grognons planent dans le ciel : touchez-les en vol.'),
-  ],
-  tower: () => [L('Tower', 'Tour'), L('One tall tower: bring it down on itself.', 'Une haute tour : faites-la s’écrouler.')],
-  powder: () => [
-    L('Powder keg', 'Baril de poudre'),
-    L('Dynamite holds the forts up: set it off.', 'De la dynamite tient les forts : faites-la sauter.'),
-  ],
+  village: () => [L('Village', 'Village'), L('Huts of wood and stone.', 'Cabanes de bois et de pierre.')],
+  frozen: () => [L('Ice forts', 'Forts de glace'), L('Ice shatters at a tap.', 'La glace éclate d’un rien.')],
+  sky: () => [L('Flying grumps', 'Grognons volants'), L('Some grumps fly: hit them.', 'Des grognons volent : visez-les.')],
+  tower: () => [L('Tower', 'Tour'), L('Topple one tall tower.', 'Faites tomber la haute tour.')],
+  powder: () => [L('Powder keg', 'Baril de poudre'), L('Dynamite holds them up.', 'La dynamite les soutient.')],
+  moon: () => [L('Moon base', 'Base lunaire'), L('Low gravity: long, slow arcs.', 'Gravité faible : tirs longs.')],
+  windy: () => [L('Windy', 'Venteux'), L('Wind bends every stone.', 'Le vent dévie chaque pierre.')],
+  armored: () => [L('Helmets', 'Casqués'), L('Helmets take a first hit.', 'Le casque encaisse un coup.')],
+  gate: () => [L('Rock gate', 'Porte de roc'), L('A rock gate slides: time it.', 'Un mur bouge : visez l’instant.')],
 };
+
+/** The twist stacked on top at Expert and Master, appended to the blurb. */
+const TWIST_NAMES: Record<TwistId, () => string> = {
+  wind: () => L('wind', 'du vent'),
+  helmets: () => L('two helmets', 'deux casques'),
+  blind: () => L('no aim guide', 'sans guide de visée'),
+};
+
+/** The start gate's name and line for a dealt level. */
+function variantOf(s: State): { id: string; name: string; blurb: string } {
+  const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
+  const fort = s.pack ? PACK.find((f) => f.id === s.pack) : undefined;
+  return {
+    id: s.twist ? `${s.kind}+${s.twist}` : s.kind,
+    name: fort ? fort.name() : kindName,
+    blurb: s.twist ? `${kindBlurb} + ${TWIST_NAMES[s.twist]()}` : kindBlurb,
+  };
+}
 
 /** What each chain milestone hands out (banner line and status). */
 const REWARD_NAMES: Record<Reward, () => string> = {
@@ -100,6 +117,10 @@ export const sling: GameDef = {
         `Smash ${CHAIN_TIERS[0]} things with one stone for an explosive next stone, ${CHAIN_TIERS[1]} for a stone more, ${CHAIN_TIERS[2]} for a stone that splits in three.`,
         `Démolissez ${CHAIN_TIERS[0]} choses d’une seule pierre pour une pierre explosive, ${CHAIN_TIERS[1]} pour une pierre de plus, ${CHAIN_TIERS[2]} pour une pierre qui se divise en trois.`,
       ),
+      L(
+        'Helmets take the first knock off; the arrow up top shows the wind; a rock gate slides, so time your shot.',
+        'Le casque encaisse le premier coup; la flèche en haut montre le vent; un mur de roc glisse : choisissez l’instant.',
+      ),
       L(`Every stone left at the end is worth ${SHOT_BONUS} points.`, `Chaque pierre restante à la fin vaut ${SHOT_BONUS} points.`),
       L(
         'Knock out the posts under a heavy roof: it slides off and squashes what’s below.',
@@ -113,12 +134,11 @@ export const sling: GameDef = {
     const spare = shotsFor(d) - byLevel(d, NEED);
     return [base + (spare - 1) * SHOT_BONUS, base + spare * SHOT_BONUS];
   },
-  par: (d) => byLevel(d, [10, 12, 20, 28, 32]),
+  par: (d) => byLevel(d, [10, 12, 22, 30, 36]),
   pad: () => ({ left: aimUpDown(), right: [...power('ArrowLeft', 'ArrowRight'), btn(' ', 'fire', L('Fling', 'Lancer'))] }),
   create(ctx) {
     const s: State = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s));
     const arena = new Arena(ctx.root, W, VH, () => {
       if (ended) wash.a = Math.max(0, wash.a - (arena.time - washAt) * 0.7);
       washAt = arena.time;
@@ -251,6 +271,30 @@ export const sling: GameDef = {
           g.arc(14 + i * 17, 16, 5, 0, Math.PI * 2);
           g.stroke();
         }
+      }
+
+      // Wind, top right: a windsock arrow, longer the stronger it blows.
+      if (s.wind) {
+        const len = 10 + Math.abs(s.wind) / 6;
+        const k = Math.sign(s.wind);
+        const wx = W - 20 - (k > 0 ? len : 0);
+        const wy = 16 + Math.sin(arena.time * 6) * 1.2;
+        g.strokeStyle = c.fg;
+        g.lineWidth = 2;
+        g.lineCap = 'round';
+        g.beginPath();
+        g.moveTo(wx, wy);
+        g.lineTo(wx + len, wy);
+        const tip = k > 0 ? wx + len : wx;
+        g.moveTo(tip - k * 5, wy - 4);
+        g.lineTo(tip, wy);
+        g.lineTo(tip - k * 5, wy + 4);
+        for (const dx of [0.3, 0.6]) {
+          g.moveTo(wx + len * dx, wy - 6);
+          g.lineTo(wx + len * dx + k * 6, wy - 6);
+        }
+        g.stroke();
+        g.lineCap = 'butt';
       }
 
       // Drag line while pulling with the pointer.

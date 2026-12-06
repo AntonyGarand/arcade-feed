@@ -11,38 +11,47 @@ import {
   BEETLE_POINTS,
   CHAIN_STEPS,
   CHAIN_TIERS,
-  COLS,
   createLevel,
   goalFor,
   GOLD_POINTS,
   GOLD_STEPS,
   PELLET_POINTS,
   QUICK,
-  ROWS,
   speedFor,
   step,
   turn,
   type KindId,
   type Perk,
+  type TwistId,
 } from './rules';
+import { COLS, ROWS } from './grid';
+import { CELL, cx, cy, drawBeetle, drawGate, drawPortal, drawRival, drawSpore } from './draw';
 
-const CELL = 20;
 /** The border wall shows half its thickness: more room for the field. */
 const O = CELL / 2;
 const W = COLS * CELL - 2 * O;
 const H = ROWS * CELL - 2 * O;
 
-/** What each kind of map is called on the start gate. */
+/** What each kind of map is called on the start gate (blurbs short enough to take a twist). */
 const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  classic: () => [L('Garden', 'Jardin'), L('A few walls and fresh pellets.', 'Quelques murs et des pastilles fraîches.')],
-  maze: () => [L('Maze', 'Labyrinthe'), L('A symmetric maze of walls to weave through.', 'Un labyrinthe symétrique à traverser.')],
-  portals: () => [
-    L('Portals', 'Portails'),
-    L('Enter a portal, come out of its twin.', 'Entrez dans un portail, ressortez par son jumeau.'),
-  ],
-  runaway: () => [L('Runaway', 'Fuyardes'), L('Pellets hop away when you get close.', 'Les pastilles se sauvent quand vous approchez.')],
-  beetles: () => [L('Beetles', 'Scarabées'), L('Crawling beetles patrol: don’t bump them.', 'Des scarabées patrouillent : évitez-les.')],
-  shrink: () => [L('Closing in', 'Ça rapetisse'), L('The walls close in as you eat.', 'Les murs se resserrent à mesure que vous mangez.')],
+  classic: () => [L('Garden', 'Jardin'), L('A few walls, fresh pellets.', 'Quelques murs, des pastilles.')],
+  maze: () => [L('Maze', 'Labyrinthe'), L('Weave through a maze of walls.', 'Faufilez-vous entre les murs.')],
+  portals: () => [L('Portals', 'Portails'), L('A portal leads to its twin.', 'Un portail mène à son jumeau.')],
+  runaway: () => [L('Runaway', 'Fuyardes'), L('Pellets hop away from you.', 'Les pastilles se sauvent.')],
+  mushrooms: () => [L('Mushrooms', 'Champignons'), L('Each bite sprouts a mushroom.', 'Chaque bouchée fait un champignon.')],
+  beetles: () => [L('Beetles', 'Scarabées'), L('Beetles patrol: don’t bump them.', 'Des scarabées patrouillent.')],
+  shrink: () => [L('Closing in', 'Ça rapetisse'), L('The walls close in as you eat.', 'Les murs se resserrent.')],
+  gates: () => [L('Gates', 'Barrières'), L('Gates open and shut on a beat.', 'Des barrières s’ouvrent et ferment.')],
+  rot: () => [L('Rotten', 'Pourriture'), L('Slow pellets rot into mushrooms.', 'Les vieilles pastilles pourrissent.')],
+  rival: () => [L('Rival', 'Rival'), L('A rival snake races you to food.', 'Un serpent rival vise vos pastilles.')],
+};
+
+/** The second modifier dealt at Expert and Master, tacked onto the blurb. */
+const TWIST_NAMES: Record<TwistId, () => string> = {
+  swift: () => L('+ faster snake', '+ serpent plus vif'),
+  spores: () => L('+ mushrooms sprout', '+ champignons'),
+  beetle: () => L('+ a stray beetle', '+ un scarabée'),
+  rot: () => L('+ pellets rot', '+ pastilles pourries'),
 };
 
 /** What a chain milestone unlocked, under its banner. */
@@ -71,8 +80,8 @@ export const snake: GameDef = {
       ),
       L('Running into a wall or your own body ends the run.', 'Foncer dans un mur ou dans votre propre corps met fin à la partie.'),
       L(
-        'Each map has a twist: portals lead to their twin, pellets run away, beetles patrol (don’t bump them), or the walls close in.',
-        'Chaque carte a sa surprise : les portails mènent à leur jumeau, les pastilles se sauvent, des scarabées patrouillent (évitez-les) ou les murs se resserrent.',
+        'Each map has a twist: portals, runaway pellets, beetles, closing walls, mushrooms that sprout as you eat, gates that open and shut, pellets that rot, or a rival snake after your food. Expert and Master stack a second one.',
+        'Chaque carte a sa surprise : portails, pastilles fuyardes, scarabées, murs qui se resserrent, champignons qui poussent quand vous mangez, barrières qui s’ouvrent et se ferment, pastilles qui pourrissent ou serpent rival. Expert et Maître en ajoutent une deuxième.',
       ),
       L('Swipe in the direction you want to turn.', 'Balayez dans la direction où vous voulez tourner.'),
       L('Keyboard: arrows or WASD to turn, P to pause.', 'Clavier : flèches ou WASD pour tourner, P pour la pause.'),
@@ -90,17 +99,23 @@ export const snake: GameDef = {
         `Chain bites less than ${CHAIN_STEPS} steps apart: ${CHAIN_TIERS[0]} in a row drop a golden pellet, ${CHAIN_TIERS[1]} slow time down, ${CHAIN_TIERS[2]} turn you into a ghost that slips through inner walls and squashes beetles, ${CHAIN_TIERS[3]} bring a feast.`,
         `Enchaînez les bouchées à moins de ${CHAIN_STEPS} pas d’intervalle : ${CHAIN_TIERS[0]} de suite font apparaître une pastille dorée, ${CHAIN_TIERS[1]} ralentissent le temps, ${CHAIN_TIERS[2]} vous changent en fantôme qui traverse les murs intérieurs et écrase les scarabées, ${CHAIN_TIERS[3]} donnent un festin.`,
       ),
+      L(
+        'Mushrooms, shut gates and the rival snake are as deadly as walls. Gates blink before they shut, and never shut on you.',
+        'Les champignons, les barrières fermées et le serpent rival sont aussi mortels que les murs. Les barrières clignotent avant de se fermer, jamais sur vous.',
+      ),
       L('You can queue two turns ahead for tight corners.', 'Vous pouvez enchaîner deux virages d’avance dans les coins serrés.'),
     ],
   }),
-  // Golden pellets and squashed beetles score on top of the pellets: the goals sit a little higher.
-  stars: (d) => [goalFor(d) * 22, goalFor(d) * 30],
+  // A perfect shortest-path run averages 31 to 39 a pellet: ★★★ needs quick bites and the golden pellets.
+  stars: (d) => [goalFor(d) * 24, goalFor(d) * 33],
   par: (d) => Math.round((goalFor(d) * 10) / speedFor(d) + 10),
   pad: () => ({ left: 'dpad' }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    // Hand-made maps name the plain kinds; a twist is added to the blurb.
+    const name = s.map && (s.kind === 'classic' || s.kind === 'maze') ? s.map.name() : kindName;
+    ctx.variant({ id: s.kind, name, blurb: s.twist ? `${kindBlurb} ${TWIST_NAMES[s.twist]()}` : kindBlurb });
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     let dead = false;
@@ -136,9 +151,6 @@ export const snake: GameDef = {
     };
     const near = (a: number, b: number) => Math.abs((a % COLS) - (b % COLS)) + Math.abs(Math.floor(a / COLS) - Math.floor(b / COLS)) === 1;
 
-    const cx = (i: number) => (i % COLS) * CELL + CELL / 2;
-    const cy = (i: number) => Math.floor(i / COLS) * CELL + CELL / 2;
-
     /** Trace the body path built by `draw` (n points), shifted by (dx, dy). */
     function trace(g: CanvasRenderingContext2D, n: number, dx = 0, dy = 0) {
       g.beginPath();
@@ -146,72 +158,6 @@ export const snake: GameDef = {
       for (let i = 1; i < n; i++) {
         if (jump[i]) g.moveTo(px[i] + dx, py[i] + dy);
         g.lineTo(px[i] + dx, py[i] + dy);
-      }
-    }
-
-    /** A portal: a swirl of rings in its pair's colour. */
-    function drawPortal(g: CanvasRenderingContext2D, i: number, col: string) {
-      const x = cx(i);
-      const y = cy(i);
-      const tone = arena.tone(col);
-      g.fillStyle = tone.glow;
-      g.beginPath();
-      g.arc(x, y, CELL * (0.58 + 0.05 * Math.sin(arena.time * 4)), 0, Math.PI * 2);
-      g.fill();
-      arena.ball(g, x, y, CELL * 0.42, col, false);
-      g.strokeStyle = tone.edge;
-      g.lineWidth = 1.4;
-      g.lineCap = 'round';
-      for (let k = 0; k < 3; k++) {
-        const a = arena.time * (2.4 + k * 0.6) + (k * Math.PI * 2) / 3;
-        g.beginPath();
-        g.arc(x, y, CELL * (0.1 + k * 0.1), a, a + Math.PI * 1.1);
-        g.stroke();
-      }
-      g.lineCap = 'butt';
-    }
-
-    /** A beetle: a shiny shell split down the back, spots and scuttling legs, facing where it crawls. */
-    function drawBeetle(g: CanvasRenderingContext2D, at: number, dir: number) {
-      const c = arena.colors;
-      const x = cx(at);
-      const y = cy(at);
-      const dx = DX[dir];
-      const dy = DY[dir];
-      const tone = arena.tone(c.bad);
-      const wig = Math.sin(arena.time * 18) * 1.5;
-      g.strokeStyle = tone.edge;
-      g.lineWidth = 1.2;
-      g.lineCap = 'round';
-      g.beginPath();
-      for (const k of [-0.3, 0, 0.3])
-        for (const side of [-1, 1]) {
-          const bx = x + dx * k * CELL;
-          const by = y + dy * k * CELL;
-          g.moveTo(bx, by);
-          g.lineTo(bx - dy * side * CELL * 0.46 + dx * wig * side, by + dx * side * CELL * 0.46 + dy * wig * side);
-        }
-      g.stroke();
-      g.fillStyle = c.coal;
-      g.beginPath();
-      g.arc(x + dx * CELL * 0.32, y + dy * CELL * 0.32, CELL * 0.17, 0, Math.PI * 2);
-      g.fill();
-      arena.ball(g, x - dx * 1.5, y - dy * 1.5, CELL * 0.36, c.bad);
-      g.beginPath();
-      g.moveTo(x + dx * CELL * 0.16, y + dy * CELL * 0.16);
-      g.lineTo(x - dx * CELL * 0.46, y - dy * CELL * 0.46);
-      g.stroke();
-      g.lineCap = 'butt';
-      g.fillStyle = c.coal;
-      for (const [k, side] of [
-        [-0.05, 1],
-        [-0.05, -1],
-        [-0.3, 1],
-        [-0.3, -1],
-      ]) {
-        g.beginPath();
-        g.arc(x + dx * k * CELL - dy * side * 3, y + dy * k * CELL + dx * side * 3, 1.4, 0, Math.PI * 2);
-        g.fill();
       }
     }
 
@@ -314,8 +260,11 @@ export const snake: GameDef = {
         g.fillRect(CELL, CELL, (COLS - 2) * CELL, (ROWS - 2) * CELL);
         g.globalAlpha = 1;
       }
-      for (let k = 0; k < s.portals.length; k++) drawPortal(g, s.portals[k], c.p[4 + (k >> 1)]);
-      for (const b of s.beetles) drawBeetle(g, b.at, b.dir);
+      for (let k = 0; k < s.portals.length; k++) drawPortal(arena, g, s.portals[k], c.p[4 + (k >> 1)]);
+      for (const i of s.gates) drawGate(arena, s, g, i);
+      for (const i of s.spores) drawSpore(arena, g, i);
+      for (const b of s.beetles) drawBeetle(arena, g, b.at, b.dir);
+      if (s.rival.length) drawRival(arena, s, g);
       if (s.gold >= 0 && !dead) drawGold(g);
 
       // Pellet: a bobbing fruit with a stem and a leaf; it pops in when it appears and hops when it runs away.
@@ -343,8 +292,11 @@ export const snake: GameDef = {
           g.beginPath();
           g.arc(x, y, r * (1.5 + 0.15 * Math.sin(arena.time * 6)), 0, Math.PI * 2);
           g.fill();
-          arena.ball(g, x, y, r, c.p[0]);
-          g.strokeStyle = arena.tone(c.p[0]).edge;
+          // A rotting pellet fades towards grey.
+          const ripe = s.rot ? Math.min(1, (s.rotLeft / s.rot) * 2) : 1;
+          const fruit = ripe < 1 ? mix(c.muted, c.p[0], ripe) : c.p[0];
+          arena.ball(g, x, y, r, fruit);
+          g.strokeStyle = arena.tone(fruit).edge;
           g.lineWidth = 1.2;
           g.lineCap = 'round';
           g.beginPath();
@@ -537,6 +489,22 @@ export const snake: GameDef = {
           fx.text(x, y - 12, `+${GOLD_POINTS}`, c.p[3], 15);
         }
         if (ev.goldGone) sfx('error', { vol: 0.4 });
+        if (ev.sprouted >= 0) {
+          sfx('pop', { vol: 0.4 });
+          fx.burst(cx(ev.sprouted), cy(ev.sprouted), c.bad, 8, 70, 2.5, 0.4);
+        }
+        if (ev.rotted >= 0) {
+          sfx('error', { vol: 0.45 });
+          fx.burst(cx(ev.rotted), cy(ev.rotted), c.muted, 10, 80, 3, 0.5);
+        }
+        if (ev.stolen) {
+          sfx('error');
+          fx.text(cx(s.rival[0]), cy(s.rival[0]) - 12, L('Stolen!', 'Volée!'), c.bad, 13);
+        }
+        if (ev.gateFlip) {
+          sfx(s.gateOpen ? 'flip' : 'hit', { vol: 0.45 });
+          if (!s.gateOpen) for (const i of s.gates) if (s.shut[i]) fx.burst(cx(i), cy(i), c.p[4], 3, 60, 2.5, 0.3, 'square', 0);
+        }
         if (ev.squashed >= 0) {
           const x = cx(ev.squashed);
           const y = cy(ev.squashed);
