@@ -68,10 +68,6 @@ export const claim: GameDef = {
         `Chaque terrain a sa particularité : rochers, mines (tracer dessus coûte une vie), étincelle chercheuse qui traque votre ligne, essaims ou comètes. Conquérez le terrain sous un joyau pour ${GEM_POINTS} points.`,
       ),
       L(
-        `Some fields burn your open lines with a fuse, hatch sparks from eggs (fence one in for ${EGG_POINTS}), or run against a clock. From Expert on, a twist joins in.`,
-        `Certains terrains brûlent vos lignes ouvertes avec une mèche, font éclore des étincelles d’œufs (enfermez-en un pour ${EGG_POINTS}) ou jouent contre la montre. Dès Expert, une variante s’ajoute.`,
-      ),
-      L(
         'Swipe to move: the marker keeps going while it draws and stops on the edge. Tap to stop on the edge.',
         'Balayez pour bouger : le marqueur continue tant qu’il trace et s’arrête sur le bord. Touchez pour l’arrêter sur le bord.',
       ),
@@ -81,6 +77,10 @@ export const claim: GameDef = {
       ),
     ],
     tips: [
+      L(
+        `Some fields burn your open lines with a fuse, hatch sparks from eggs (fence one in for ${EGG_POINTS}), or run against a clock. From Expert on, a twist joins in.`,
+        `Certains terrains brûlent vos lignes ouvertes avec une mèche, font éclore des étincelles d’œufs (enfermez-en un pour ${EGG_POINTS}) ou jouent contre la montre. Dès Expert, une variante s’ajoute.`,
+      ),
       L(
         `Bigger captures pay more per percent. Each life left adds ${LIFE_BONUS}, each second under par ${TIME_POINTS}, each percent beyond the goal ${OVER_POINTS}.`,
         `Les grosses prises rapportent plus par pour cent. Chaque vie restante ajoute ${LIFE_BONUS}, chaque seconde sous la normale ${TIME_POINTS}, chaque pour cent au-delà de l’objectif ${OVER_POINTS}.`,

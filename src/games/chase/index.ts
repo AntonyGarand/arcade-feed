@@ -63,16 +63,16 @@ export const chase: GameDef = {
         'Certains labyrinthes cachent des faucons qui foncent dans les couloirs droits, ou des hiboux fantômes qui traversent les haies.',
       ),
       L(
-        'Others swing hedge gates, slow you in mud, or send cutter owls to block your way out. From Expert on, a twist joins in.',
-        'D’autres ont des barrières mobiles, de la boue qui vous ralentit ou des hiboux coupeurs qui bloquent votre sortie. Dès Expert, une variante s’ajoute.',
-      ),
-      L(
         'Swipe (or tap a side of the mouse) to pick the next turn; it’s taken at the next opening.',
         'Balayez (ou touchez à côté de la souris) pour choisir le prochain virage; il est pris à la prochaine ouverture.',
       ),
       L('Keyboard: arrows or WASD to steer, P to pause.', 'Clavier : flèches ou WASD pour diriger, P pour la pause.'),
     ],
     tips: [
+      L(
+        'Others swing hedge gates, slow you in mud, or send cutter owls to block your way out. From Expert on, a twist joins in.',
+        'D’autres ont des barrières mobiles, de la boue qui vous ralentit ou des hiboux coupeurs qui bloquent votre sortie. Dès Expert, une variante s’ajoute.',
+      ),
       L(
         `Eat seeds without a pause: a streak of ${STREAK_TIERS[0]} gives a dash, ${STREAK_TIERS[1]} a seed magnet, ${STREAK_TIERS[2]} scares the owls, ${STREAK_TIERS[3]} all three.`,
         `Mangez des graines sans pause : une série de ${STREAK_TIERS[0]} donne un sprint, ${STREAK_TIERS[1]} un aimant à graines, ${STREAK_TIERS[2]} effraie les hiboux, ${STREAK_TIERS[3]} les trois.`,

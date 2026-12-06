@@ -51,10 +51,6 @@ export const runner: GameDef = {
         'Certaines courses ajoutent des oiseaux (sautez les bas, penchez-vous sous les hauts), de longs tunnels (vous restez penché sous le toit) et des ressorts qui vous lancent par-dessus les gouffres : courez dessus, sans sauter.',
       ),
       L(
-        'Harder runs roll barrels at you, send birds that dive low as they close in, or take you leaping from roof to roof. From Expert on, a twist joins in.',
-        'Les courses plus dures font rouler des barils vers vous, envoient des oiseaux qui plongent en approchant ou vous font sauter de toit en toit. Dès Expert, une variante s’ajoute.',
-      ),
-      L(
         'Tap to jump: hold for a high jump, let go early for a short hop. You can land on crates.',
         'Touchez pour sauter : maintenez pour un grand saut, relâchez tôt pour un petit bond. Vous pouvez atterrir sur les caisses.',
       ),
@@ -68,6 +64,10 @@ export const runner: GameDef = {
       ),
     ],
     tips: [
+      L(
+        'Harder runs roll barrels at you, send birds that dive low as they close in, or take you leaping from roof to roof. From Expert on, a twist joins in.',
+        'Les courses plus dures font rouler des barils vers vous, envoient des oiseaux qui plongent en approchant ou vous font sauter de toit en toit. Dès Expert, une variante s’ajoute.',
+      ),
       L(
         `Clear obstacles cleanly and take whole coin groups to build a combo: at ${COMBO_TIERS[0]} you get a coin magnet, at ${COMBO_TIERS[1]} a shield that takes a bump, at ${COMBO_TIERS[2]} an unstoppable dash that smashes crates and skims holes. A bump ends the combo.`,
         `Franchissez les obstacles sans faute et ramassez des groupes de pièces entiers pour monter un combo : à ${COMBO_TIERS[0]}, un aimant à pièces; à ${COMBO_TIERS[1]}, un bouclier qui encaisse un choc; à ${COMBO_TIERS[2]}, une course inarrêtable qui fracasse les caisses et survole les trous. Un choc met fin au combo.`,
