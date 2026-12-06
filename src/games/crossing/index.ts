@@ -1,6 +1,6 @@
 import './style.css';
 import { L } from '../../core/i18n';
-import { byLevel, type Difficulty, type GameDef } from '../../core/types';
+import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { mix } from '../../kits/arena/color';
 import { comboPop, comboTier } from '../../kits/combo/combo';
@@ -13,52 +13,20 @@ import {
   JAWS,
   GOAL_ROW,
   HOME_POINTS,
-  homesFor,
   hop,
   HOP_S,
   itemX,
-  LIFE_BONUS,
-  LIVES,
   RESPAWN_S,
-  ROW_POINTS,
   ROWS,
   SLOTS,
-  START_ROW,
   step,
-  STREAK_TIERS,
   STREAK_WINDOW,
   sunk,
-  TIME_POINTS,
-  timeFor,
-  type KindId,
+  gatorAt,
+  gatorSoon,
   type Lane,
-  type Reward,
 } from './rules';
-
-/** What each kind of level is called on the start gate. */
-const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  classic: () => [
-    L('Classic', 'Classique'),
-    L('Cars on the road, logs on the river.', 'Des autos sur la route, des billots sur la rivière.'),
-  ],
-  rush: () => [L('Rush hour', 'Heure de pointe'), L('Five lanes of packed, faster traffic.', 'Cinq voies de circulation dense et rapide.')],
-  railway: () => [
-    L('Railway', 'Chemin de fer'),
-    L('Trains thunder by: watch the red signals.', 'Des trains passent en trombe : surveillez les feux.'),
-  ],
-  turtles: () => [
-    L('Turtle bay', 'Baie des tortues'),
-    L('Ride turtles, but some of them dive.', 'Montez sur les tortues, mais certaines plongent.'),
-  ],
-  flood: () => [L('Flood', 'Inondation'), L('The river has swallowed half the road.', 'La rivière a englouti la moitié de la route.')],
-  night: () => [L('Night', 'Nuit'), L('Dark out: you only see what is near.', 'Il fait noir : vous ne voyez que de près.')],
-};
-
-const REWARD_NAMES: Record<Reward, () => string> = {
-  freeze: () => L('Traffic frozen!', 'Circulation gelée!'),
-  shield: () => L('Shield!', 'Bouclier!'),
-  bigFreeze: () => L('Big freeze!', 'Grand gel!'),
-};
+import { help, REWARD_NAMES, variantOf } from './text';
 
 /** Seconds before a train shows up that its signal starts blinking. */
 const WARN_S = 2;
@@ -66,11 +34,6 @@ const WARN_S = 2;
 const CELL = 32;
 const W = COLS * CELL;
 const H = ROWS * CELL;
-
-/** Seconds per home for a fast clean run (three stars) and a decent one (two stars, one splash allowed). */
-const fastPerHome = (d: Difficulty) => byLevel(d, [4.5, 4.5, 5.5, 6.5, 6.5]);
-const okPerHome = (d: Difficulty) => byLevel(d, [8, 9, 10, 11, 11]);
-const base = (d: Difficulty) => homesFor(d) * ((START_ROW - GOAL_ROW) * ROW_POINTS + HOME_POINTS) + LIVES * LIFE_BONUS;
 
 export const crossing: GameDef = {
   id: 'crossing',
@@ -81,65 +44,24 @@ export const crossing: GameDef = {
     return L('Hop across the road and river to reach home.', 'Sautez par-dessus route et rivière jusqu’à l’abri.');
   },
   category: 'move',
-  help: () => ({
-    goal: L(
-      'Hop your critter into the home slots across the far bank before the time runs out.',
-      'Menez votre bestiole jusqu’aux abris de l’autre rive avant la fin du temps.',
-    ),
-    steps: [
-      L(
-        'Cross the road between the cars: getting hit costs a heart.',
-        'Traversez la route entre les voitures : vous faire frapper coûte un cœur.',
-      ),
-      L(
-        'On the river, ride the logs: they carry you along. The water, or drifting off the edge, costs a heart.',
-        'Sur la rivière, montez sur les billots : ils vous emportent. L’eau, ou sortir par le bord, coûte un cœur.',
-      ),
-      L(
-        'Each home slot takes one critter; the hedge between them blocks the way.',
-        'Chaque abri accueille une bestiole; la haie entre les abris bloque le passage.',
-      ),
-      L(
-        'Levels vary: trains (a red signal blinks first), turtles that dive, crocodiles whose jaws bite, floods, night.',
-        'Les niveaux varient : trains (un feu rouge clignote avant), tortues qui plongent, crocodiles qui mordent, inondations, nuit.',
-      ),
-      L(
-        'Swipe to hop one square. Tap above your critter to hop forward, beside it to hop sideways.',
-        'Balayez pour sauter d’une case. Touchez au-dessus de la bestiole pour avancer, à côté pour aller de côté.',
-      ),
-      L(
-        'Keyboard: arrows or WASD to hop, Space to hop forward, P to pause.',
-        'Clavier : flèches ou WASD pour sauter, Espace pour avancer, P pour la pause.',
-      ),
-    ],
-    tips: [
-      L(
-        `New rows are worth ${ROW_POINTS}, a home ${HOME_POINTS}; each second left adds ${TIME_POINTS} and each heart ${LIFE_BONUS}.`,
-        `Chaque nouvelle rangée vaut ${ROW_POINTS}, un abri ${HOME_POINTS}; chaque seconde restante ajoute ${TIME_POINTS} et chaque cœur ${LIFE_BONUS}.`,
-      ),
-      L(
-        'Grass strips are safe: wait there for a gap or the right log.',
-        'Les bandes de gazon sont sûres : attendez-y une ouverture ou le bon billot.',
-      ),
-      L(
-        `Hop forward quickly without stopping: ${STREAK_TIERS[0]} in a row freezes traffic, ${STREAK_TIERS[1]} gives a shield against one hit, ${STREAK_TIERS[2]} a longer freeze.`,
-        `Avancez vite sans vous arrêter : ${STREAK_TIERS[0]} sauts de suite gèlent la circulation, ${STREAK_TIERS[1]} donnent un bouclier contre un coup, ${STREAK_TIERS[2]} un gel plus long.`,
-      ),
-    ],
-  }),
-  stars: (d) => {
-    const n = homesFor(d);
-    return [
-      base(d) - LIFE_BONUS + Math.round(timeFor(d) - n * okPerHome(d)) * TIME_POINTS,
-      base(d) + Math.round(timeFor(d) - n * fastPerHome(d)) * TIME_POINTS,
-    ];
-  },
-  par: (d) => Math.round(homesFor(d) * okPerHome(d) + 5),
+  help,
+  // Score = 120 per home row run + 100 per home + 10 per second left + 50 per heart. ★★★ takes a clean
+  // run at near-perfect reflexes (a hop as soon as the way opens, streak freezes used); ★★ a clean run
+  // hopping about every 0.3 s. From Hard up, a slow and careful run (a hop every 0.45 s) earns one star,
+  // and at Master it often runs out of time.
+  stars: (d) =>
+    byLevel(d, [
+      [780, 900],
+      [990, 1190],
+      [1180, 1410],
+      [1260, 1530],
+      [1240, 1520],
+    ] as const),
+  par: (d) => byLevel(d, [15, 20, 35, 45, 45]),
   pad: () => ({ left: 'dpad' }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s));
     const arena = new Arena(ctx.root, W, H, () => draw());
     /** Last hop: where it started, for the jump animation, and its direction (the eyes look that way). */
     let from = { x: s.x, row: s.row };
@@ -190,8 +112,9 @@ export const crossing: GameDef = {
       for (let r = 0; r < ROWS; r++) {
         const lane = s.lanes[r];
         const y = r * CELL;
-        g.globalAlpha = lane.kind === 'river' ? 0.5 : lane.kind === 'road' ? 0.28 : 0.22;
-        g.fillStyle = lane.kind === 'river' ? c.p[1] : lane.kind === 'road' ? c.muted : c.p[2];
+        const road = lane.kind === 'road' && !lane.median;
+        g.globalAlpha = lane.kind === 'river' ? 0.5 : road ? 0.28 : 0.22;
+        g.fillStyle = lane.kind === 'river' ? c.p[1] : road ? c.muted : c.p[2];
         g.fillRect(0, y, W, CELL);
         g.globalAlpha = 1;
         if (lane.kind === 'river') {
@@ -210,7 +133,7 @@ export const crossing: GameDef = {
           g.globalAlpha = 1;
         }
         if (lane.rail) drawRail(g, lane, y);
-        else if (lane.kind === 'road' && s.lanes[r + 1].kind === 'road' && !s.lanes[r + 1].rail) {
+        else if (road && s.lanes[r + 1].kind === 'road' && !s.lanes[r + 1].rail && !s.lanes[r + 1].median) {
           g.strokeStyle = c.cell;
           g.lineWidth = 2;
           g.setLineDash([10, 10]);
@@ -228,6 +151,12 @@ export const crossing: GameDef = {
         const x = col * CELL;
         arena.box(g, x + 3, 4, CELL - 6, CELL - 6, k === lastSlot && homeFlash > 0 ? c.good : c.cellAlt, 6, false);
         if (s.filled[k]) drawHopper(g, x + CELL / 2, CELL / 2, 0.8, 2);
+        else if (gatorAt(s.lanes, k, s.clock)) drawGator(g, x, 0);
+        else if (gatorSoon(s.lanes, k, s.clock) < 1) {
+          // Bubbles: a gator is about to surface here.
+          g.fillStyle = c.p[2];
+          for (let b = 0; b < 3; b++) arena.disc(g, x + 10 + b * 6, 14 + Math.sin(arena.time * 9 + b * 2) * 3, 2, c.p[2]);
+        }
       });
       g.strokeStyle = c.ink;
       g.lineWidth = arena.lw * 0.8;
@@ -247,6 +176,14 @@ export const crossing: GameDef = {
           const w = it.len * CELL;
           if (it.type === 'turtle') {
             drawTurtles(g, x, y, it.len, sunk(it, s.clock));
+            continue;
+          }
+          if (it.type === 'lily') {
+            drawLily(g, x, y, sunk(it, s.clock));
+            continue;
+          }
+          if (it.type === 'snake') {
+            drawSnake(g, x, y, w, lane.speed > 0);
             continue;
           }
           if (it.type === 'train') {
@@ -302,6 +239,62 @@ export const crossing: GameDef = {
           }
         }
       }
+    }
+
+    /** A lily pad (a disc with a notch), fading as it sinks (`under` 0 to 1). */
+    function drawLily(g: CanvasRenderingContext2D, x: number, y: number, under: number) {
+      if (under >= 1) return;
+      const c = arena.colors;
+      g.globalAlpha = 1 - under * 0.8;
+      const cx = x + CELL / 2;
+      const cy = y + CELL / 2;
+      const r = CELL * 0.42 * (1 - under * 0.3);
+      g.fillStyle = c.good;
+      g.strokeStyle = c.ink;
+      g.lineWidth = arena.lw * 0.7;
+      g.beginPath();
+      g.moveTo(cx, cy);
+      g.arc(cx, cy, r, -Math.PI / 2 + 0.35, Math.PI * 1.5 - 0.35);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      g.globalAlpha = 1;
+    }
+
+    /** A snake: a wavy body with a head at the end it slithers towards. */
+    function drawSnake(g: CanvasRenderingContext2D, x: number, y: number, w: number, right: boolean) {
+      const c = arena.colors;
+      const cy = y + CELL / 2;
+      g.strokeStyle = c.p[5];
+      g.lineWidth = 6;
+      g.lineCap = 'round';
+      g.beginPath();
+      for (let k = 0; k <= 12; k++) {
+        const px = x + (w * k) / 12;
+        const py = cy + Math.sin(k * 1.3 + arena.time * 8 * (right ? -1 : 1)) * 4;
+        if (k) g.lineTo(px, py);
+        else g.moveTo(px, py);
+      }
+      g.stroke();
+      g.lineCap = 'butt';
+      const hx = right ? x + w : x;
+      arena.ball(g, hx, cy, 5.5, c.p[5]);
+      arena.disc(g, hx + (right ? 1.5 : -1.5), cy - 2, 1.4, c.coal);
+    }
+
+    /** A gator's head up in a home slot: snout and teeth. */
+    function drawGator(g: CanvasRenderingContext2D, x: number, y: number) {
+      const c = arena.colors;
+      arena.block(g, x + 5, y + 8, CELL - 10, CELL - 14, arena.tone(c.p[2]).lo, 6);
+      g.fillStyle = c.paper;
+      for (let k = 0; k < 4; k++) {
+        g.beginPath();
+        g.moveTo(x + 8 + k * 5, y + 20);
+        g.lineTo(x + 10.5 + k * 5, y + 24);
+        g.lineTo(x + 13 + k * 5, y + 20);
+        g.fill();
+      }
+      for (const ex of [x + 11, x + CELL - 11]) arena.disc(g, ex, y + 12, 2.2, c.p[3]);
     }
 
     /** Train tracks: sleepers and two rails, and a signal at each end that blinks while a train is near. */
@@ -551,7 +544,7 @@ export const crossing: GameDef = {
     });
 
     ctx.score(0);
-    ctx.lives(s.lives, LIVES);
+    ctx.lives(s.lives, s.maxLives);
     status();
     return {
       draw,
@@ -591,7 +584,7 @@ export const crossing: GameDef = {
             fx.burst(wx, wy, c.bad, 6, 100, 2.5, 0.4, 'spark', 0);
             fx.text(wx, wy - CELL * 0.6, L('Bonk!', 'Bang!'), c.bad, 13);
           }
-          ctx.lives(s.lives, LIVES);
+          ctx.lives(s.lives, s.maxLives);
         }
         if (ev.respawned) from = { x: s.x, row: s.row };
         if (secondsLeft() !== shown) status();
