@@ -8,7 +8,7 @@ import { comboPop, comboTier } from '../../kits/combo/combo';
 import { glyphPath } from '../../kits/glyph/glyph';
 import { sfx } from '../../kits/sound/sound';
 import { drawHazards, drawMoles, drawStreak } from './draw';
-import { KIND_NAMES, POWER_NAMES } from './names';
+import { POWER_NAMES, variantOf } from './names';
 import {
   BRUSH,
   CELL,
@@ -77,6 +77,10 @@ export const dig: GameDef = {
         `Gardez l’eau qui coule dans le tuyau : chaque tranche de ${STREAK_TIERS[0] * 5} % d’un coup débloque une prime : dangers inoffensifs, points d’eau ×2, puis un aimant à gemmes.`,
       ),
       L(
+        'From Hard up, the dam holding the water bursts by itself after a while: have your tunnel ready. Some levels have two pockets, or sludge that spreads.',
+        'Dès Difficile, le barrage qui retient l’eau cède de lui-même après un moment : ayez votre tunnel prêt. Certains niveaux ont deux poches, ou de la boue qui s’étend.',
+      ),
+      L(
         `Once the water is flowing, if it stays still for ${SETTLE_S} seconds while you don’t dig, the run ends.`,
         `Une fois que l’eau coule, si elle reste immobile ${SETTLE_S} secondes sans que vous creusiez, la partie se termine.`,
       ),
@@ -101,12 +105,11 @@ export const dig: GameDef = {
     GEM_POINTS + (needFor(d) + 15) * PCT_POINTS,
     3 * GEM_POINTS + cleanFor(d) * PCT_POINTS + (cleanFor(d) - STREAK_TIERS[1] * 5) * PCT_POINTS,
   ],
-  par: (d) => byLevel(d, [25, 30, 35, 45, 55]),
+  par: (d) => byLevel(d, [25, 32, 38, 45, 50]),
   pad: () => ({ left: 'dpad' }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s.kind, s.twist));
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     const need = needFor(ctx.difficulty);
@@ -146,6 +149,8 @@ export const dig: GameDef = {
         P(left, ['gem left', 'gems left'], ['gemme restante', 'gemmes restantes']),
       ];
       if (s.released && !s.done && s.delivered < s.need && s.still > 1) parts.push(L('water still: dig!', 'l’eau stagne : creusez!'));
+      else if (!s.released && Number.isFinite(s.dam))
+        parts.push(L(`dam bursts in ${Math.ceil(s.dam)} s`, `le barrage cède dans ${Math.ceil(s.dam)} s`));
       const t = parts.join(' · ');
       if (t !== shown) ctx.status((shown = t));
     };
@@ -360,6 +365,24 @@ export const dig: GameDef = {
         g.fillStyle = c.bad;
         g.fillText(warn, W / 2, 22);
       }
+      // The dam's countdown over each pocket, louder near the end.
+      if (!s.released && !ended && Number.isFinite(s.dam)) {
+        const urgent = s.dam < 5;
+        g.font = `800 ${urgent ? 14 + 2 * Math.abs(Math.sin(T * 8)) : 12}px ${arena.family}`;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.lineJoin = 'round';
+        g.lineWidth = 3;
+        for (const p of s.pockets) {
+          const x = (p.x + p.w / 2) * CELL;
+          const y = (p.y + p.h / 2) * CELL;
+          const text = `${Math.ceil(s.dam)}`;
+          g.strokeStyle = c.cell;
+          g.strokeText(text, x, y);
+          g.fillStyle = urgent ? c.bad : c.ink;
+          g.fillText(text, x, y);
+        }
+      }
       g.textBaseline = 'alphabetic';
 
       // Before the first dig: a pulse on the water and on the pipe.
@@ -471,6 +494,20 @@ export const dig: GameDef = {
           fx.burst(x, y, c.p[7], 6, 60, 2.5, 0.4, 'dot', -40);
           fx.burst(x, y, c.bad, 3, 50, 2, 0.35, 'spark', 0);
           fx.shake(1, 0.12);
+        }
+        // The dam burst, or the ooze spread: the earth repaints.
+        if (ev.burst) {
+          dirty = true;
+          sfx('boom', { vol: 0.6 });
+          fx.shake(3, 0.3);
+          for (const q of s.pockets)
+            fx.text((q.x + q.w / 2) * CELL, (q.y + q.h + 3) * CELL, L('Dam burst!', 'Le barrage cède!'), c.bad, 13, 1);
+        }
+        if (ev.oozed) {
+          dirty = true;
+          sfx('tick', { vol: 0.4, pitch: -6 });
+          for (const b of s.sludge)
+            fx.ring((b.x + 0.5) * CELL, (b.y + 0.5) * CELL, c.p[7], b.r * CELL * 0.6, b.r * CELL * 1.1, 0.4, arena.lw);
         }
         // Lava hardened by water: steam puffs, and the earth repaints.
         if (ev.steam.length) {

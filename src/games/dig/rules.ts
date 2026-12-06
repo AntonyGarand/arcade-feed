@@ -1,28 +1,35 @@
 import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
 import { dealKind, type Kind } from '../../core/variety';
+import { MAPS } from './pack';
+import {
+  at,
+  type Blob,
+  CELL,
+  COLS,
+  DIRT,
+  DRAIN,
+  DRAIN_W,
+  DRAIN_Y,
+  EMPTY,
+  fromMap,
+  type Gem,
+  LAVA,
+  type Layout,
+  PIPE,
+  POCKET_TOP,
+  POCKET_W,
+  type Pt,
+  type Rect,
+  ROCK,
+  ROWS,
+  SLUDGE,
+  WATER,
+  rim,
+} from './earth';
+import { crawl, MOLE_WAIT_S, tick } from './flow';
 
-/** Playfield in world units (the canvas scales it to the card). */
-export const W = 300;
-export const H = 400;
-/** The earth is a grid of COLS × ROWS cells, CELL world units each. */
-export const COLS = 60;
-export const ROWS = 80;
-export const CELL = 5;
-
-/** What a cell holds. */
-export const EMPTY = 0;
-export const DIRT = 1;
-export const ROCK = 2;
-export const WATER = 3;
-/** Toxic goo: water that touches it is lost. Never moves, can't be dug. */
-export const SLUDGE = 4;
-/** The pipe's mouth: water that enters it is delivered. */
-const DRAIN = 5;
-/** The pipe's wall: solid, like rock. */
-const PIPE = 6;
-/** Lava: water that touches it is lost, and cools the lava it touched into rock. Can't be dug. */
-export const LAVA = 7;
+export { BLOCK, CELL, COLS, DIRT, EMPTY, H, LAVA, parseMap, ROCK, ROWS, SLUDGE, W, WATER, type Pt } from './earth';
 
 /** Digging radius in cells (a tunnel is about five cells wide). */
 export const BRUSH = 2.6;
@@ -30,8 +37,6 @@ export const BRUSH = 2.6;
 const CORRIDOR = BRUSH + 1;
 /** Water simulation steps per second. */
 const TICK = 1 / 75;
-/** Cells a water cell may slide sideways per step. */
-const SPREAD = 3;
 /** Seconds of still water (and no digging) that end the run. */
 export const SETTLE_S = 3;
 /** Seconds of still water that end a run once the goal is met. */
@@ -41,41 +46,55 @@ export const PCT_POINTS = 10;
 export const GEM_POINTS = 150;
 export const GEMS = 3;
 
-const DRAIN_W = 7;
-const DRAIN_Y = 74;
-const POCKET_W = 18;
-const POCKET_TOP = 2;
-
 /** Share of the water the pipe must receive, in percent. */
-export const needFor = (d: Difficulty) => byLevel(d, [50, 55, 60, 65, 70]);
+export const needFor = (d: Difficulty) => byLevel(d, [50, 57, 62, 66, 70]);
 /** Share of the water (percent) a clean run that takes every gem delivers, at least. */
-export const cleanFor = (d: Difficulty) => byLevel(d, [65, 68, 70, 72, 73]);
+export const cleanFor = (d: Difficulty) => byLevel(d, [66, 69, 71, 72, 73]);
 /** Horizontal runs on the planned route (more turns, longer path). */
-export const legsFor = (d: Difficulty) => byLevel(d, [1, 2, 2, 3, 4]);
-const rocksFor = (d: Difficulty) => byLevel(d, [5, 8, 10, 12, 14]);
-export const sludgeFor = (d: Difficulty) => byLevel(d, [0, 0, 2, 3, 4]);
-const cavesFor = (d: Difficulty) => byLevel(d, [1, 2, 2, 3, 3]);
+export const legsFor = (d: Difficulty) => byLevel(d, [1, 2, 3, 4, 4]);
+const rocksFor = (d: Difficulty) => byLevel(d, [5, 9, 12, 15, 18]);
+export const sludgeFor = (d: Difficulty) => byLevel(d, [0, 1, 3, 4, 6]);
+const cavesFor = (d: Difficulty) => byLevel(d, [1, 2, 3, 3, 4]);
 const pocketHFor = (d: Difficulty) => byLevel(d, [8, 8, 8, 9, 9]);
-/** Lava pools on a volcano level (other levels get one from Hard up). */
-const lavaFor = (d: Difficulty) => byLevel(d, [2, 2, 3, 4, 4]);
+/** Lava pools on a volcano level (other levels get two fewer, so some from Hard up). */
+const lavaFor = (d: Difficulty) => byLevel(d, [2, 2, 3, 4, 5]);
 /** Moles on a mole level. */
-export const molesFor = (d: Difficulty) => byLevel(d, [1, 1, 1, 2, 2]);
+export const molesFor = (d: Difficulty) => byLevel(d, [1, 1, 2, 2, 3]);
+/** Seconds before the dam holding the water bursts by itself (from Hard up), and on a flood level. */
+export const damFor = (d: Difficulty) => byLevel(d, [Infinity, Infinity, 40, 32, 26]);
+export const floodFor = (d: Difficulty) => byLevel(d, [20, 18, 15, 13, 11]);
+/** Oozing sludge grows a ring every OOZE_S seconds, up to OOZE_MAX cells wider. */
+export const OOZE_S = 4;
+const OOZE_MAX = 3;
 
-/** The kinds of level: map shapes (switchbacks, caverns, bedrock) and hazard mixes (lava, gem-stealing moles). */
+/**
+ * The kinds of level: map shapes (switchbacks, caverns, bedrock, two pockets, hand-made maps) and
+ * hazard mixes (lava, gem-stealing moles, a dam that bursts early, sludge that spreads).
+ */
 export const KINDS = [
-  { id: 'classic', weight: 2 },
+  { id: 'classic', weight: 1.5 },
+  { id: 'quarry', weight: 1.5 },
   { id: 'zigzag', max: 4 },
   { id: 'caverns' },
   { id: 'volcano', min: 2 },
   { id: 'moles', min: 2 },
+  { id: 'twin', min: 2 },
+  { id: 'flood', min: 2 },
   { id: 'bedrock', min: 3 },
+  { id: 'ooze', min: 3 },
 ] as const satisfies readonly Kind[];
 export type KindId = (typeof KINDS)[number]['id'];
 
-/** A mole: crawls through the earth from its burrow to a gem and steals it, unless dug at or washed away. */
-const MOLE_SPEED = 1.8;
-/** Seconds a mole waits in its burrow at the start (after your first dig) and after a bonk. */
-const MOLE_WAIT_S = 2;
+/** A second hazard stacked on the kind at the top levels. */
+export type TwistId = 'flood' | 'ooze' | 'moles' | 'lava';
+const TWISTS: readonly TwistId[] = ['flood', 'ooze', 'moles', 'lava'];
+/** Lowest level that stacks a twist on every kind. */
+export const TWIST_MIN: Difficulty = 4;
+/** The twists that can go on a kind (not one it already has: a volcano has its lava). */
+export const twistsFor = (kind: KindId): TwistId[] => TWISTS.filter((t) => t !== kind && !(t === 'lava' && kind === 'volcano'));
+/** Does the level have this hazard, as its kind or its twist? */
+const has = (s: { kind: KindId; twist: TwistId | null }, id: TwistId) => s.kind === id || s.twist === id;
+
 export const BONK_S = 3;
 /** Cells from a burrow to the nearest gem, at least. */
 const MOLE_FAR = 26;
@@ -91,19 +110,6 @@ const TIER_POWERS: readonly Power[] = ['purify', 'double', 'magnet', 'magnet'];
 /** Seconds sludge and lava are harmless after a purify. */
 export const PURIFY_S = 6;
 
-export interface Pt {
-  x: number;
-  y: number;
-}
-
-interface Gem extends Pt {
-  /** Where to dig (cells) so the water reaches it: a little dip below the planned tunnel. */
-  dig: Pt;
-  got: boolean;
-  /** A mole took it. */
-  stolen: boolean;
-}
-
 interface Mole extends Pt {
   home: Pt;
   /** Seconds left before it sets off again. */
@@ -118,6 +124,9 @@ interface Mole extends Pt {
 export interface State {
   d: Difficulty;
   kind: KindId;
+  twist: TwistId | null;
+  /** The hand-made map dealt, if any. */
+  map: string | null;
   cell: Uint8Array;
   /** Sideways direction each water cell is sliding: 1 right, 0 left. */
   flow: Uint8Array;
@@ -127,6 +136,8 @@ export interface State {
   toxic: Uint8Array;
   /** Cells next to lava (water there is lost and cools the lava). */
   hot: Uint8Array;
+  /** Each cell's distance to the planned route (and gem dips): spreading sludge keeps clear of it. */
+  dist: Float32Array;
   ticks: number;
   acc: number;
   /** Water cells at the start, alive now, delivered to the pipe, lost to sludge. */
@@ -138,8 +149,8 @@ export interface State {
   need: number;
   gems: Gem[];
   /** Sludge and lava blobs (cell centre and radius), for drawing. */
-  sludge: { x: number; y: number; r: number }[];
-  lava: { x: number; y: number; r: number }[];
+  sludge: Blob[];
+  lava: Blob[];
   moles: Mole[];
   /** Moles bonked by digging, in total (the card watches it for effects). */
   bonks: number;
@@ -154,11 +165,18 @@ export interface State {
   purify: number;
   double: boolean;
   bonus: number;
-  pocket: { x: number; y: number; w: number; h: number };
+  /** The water pockets (two on a twin level). */
+  pockets: { x: number; y: number; w: number; h: number }[];
   /** Pipe mouth: first column, row, width (cells). */
   drain: { x: number; y: number; w: number };
   /** The planned rock-free route from the water to the pipe (cell centres). */
   route: Pt[];
+  /** A twin level's second pocket: its route down to the first one's (empty otherwise). */
+  spur: Pt[];
+  /** Seconds before the dam bursts and the water pours out by itself (Infinity: never). */
+  dam: number;
+  /** Seconds before oozing sludge grows again (Infinity: it doesn't). */
+  ooze: number;
   /** Water has started to move. */
   released: boolean;
   /** Seconds the water has been still with no digging. */
@@ -190,11 +208,14 @@ export interface Events {
   broke: number;
   /** The goal was just reached. */
   goal: boolean;
+  /** The dam burst this frame. */
+  burst: boolean;
+  /** Cells oozing sludge grew by this frame. */
+  oozed: number;
   won: boolean;
   over: boolean;
 }
 
-const at = (x: number, y: number) => y * COLS + x;
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
 function segDist(px: number, py: number, a: Pt, b: Pt) {
@@ -217,53 +238,38 @@ function blob(rng: Rng, cx: number, cy: number, rx: number, ry: number) {
   };
 }
 
-/** Cells next to (or on) a cell of kind `k`, as a mask. */
-function rim(cell: Uint8Array, k: number) {
-  const out = new Uint8Array(COLS * ROWS);
-  for (let y = 0; y < ROWS; y++)
-    for (let x = 0; x < COLS; x++)
-      if (cell[at(x, y)] === k)
-        for (const [ox, oy] of [
-          [0, 0],
-          [1, 0],
-          [-1, 0],
-          [0, 1],
-          [0, -1],
-        ]) {
-          const nx = x + ox;
-          const ny = y + oy;
-          if (nx >= 0 && ny >= 0 && nx < COLS && ny < ROWS) out[at(nx, ny)] = 1;
-        }
-  return out;
-}
-
-/**
- * Deal a level: water pocket, pipe, a guaranteed route between them, then rock, sludge, lava, caves and
- * moles off it, mixed by the kind of level.
- */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
-  const kind = kindId ?? dealKind(rng, d, KINDS).id;
-  const n = kind === 'zigzag' ? Math.min(4, legsFor(d) + 1) : legsFor(d);
-  const cell = new Uint8Array(COLS * ROWS).fill(DIRT);
+/** The generator's layout: the planned route (and a second pocket's spur on a twin level), gems, pockets. */
+function plan(d: Difficulty, rng: Rng, kind: KindId) {
+  const n = kind === 'zigzag' ? Math.min(5, legsFor(d) + 1) : legsFor(d);
   // Turn points alternate between the left and right thirds, so every run crosses the field.
   const zone = (side: number) => (side ? rng.int(41, 53) : rng.int(6, 18));
   const side0 = rng.int(0, 1);
   const xs = Array.from({ length: n + 1 }, (_, k) => zone((side0 + k) % 2));
-  const ph = pocketHFor(d);
-  const px = clamp(xs[0] - POCKET_W / 2, 2, COLS - 2 - POCKET_W);
+  // A twin level splits the water in two smaller pockets, the second one over the first turn.
+  const ph = kind === 'twin' ? Math.ceil(pocketHFor(d) / 2) + 1 : pocketHFor(d);
   const pb = POCKET_TOP + ph - 1;
+  const pocketAt = (x: number): Rect => ({ x: clamp(x - POCKET_W / 2, 2, COLS - 2 - POCKET_W), y: POCKET_TOP, w: POCKET_W, h: ph });
+  const pockets = [pocketAt(xs[0])];
+  if (kind === 'twin') pockets.push(pocketAt(xs[1]));
   // Rows of the runs, each dropping a little towards its end.
   const top = pb + 5;
   const drops = xs.slice(1).map((x, k) => clamp(Math.round(Math.abs(x - xs[k]) / 10), 1, 3));
   const ys: number[] = [];
   if (n === 1) ys.push(rng.int(top + 4, 48));
   else {
-    const gap = Math.floor((60 - top) / (n - 1));
-    for (let k = 0; k < n; k++) ys.push(top + k * gap + rng.int(0, Math.min(2, gap - 15)));
+    const gap = Math.floor((62 - top) / (n - 1));
+    for (let k = 0; k < n; k++) ys.push(top + k * gap + rng.int(0, Math.max(0, Math.min(2, gap - 10))));
   }
   const route: Pt[] = [{ x: xs[0], y: pb }];
   for (let k = 0; k < n; k++) route.push({ x: xs[k], y: ys[k] }, { x: xs[k + 1], y: ys[k] + drops[k] });
   route.push({ x: xs[n], y: DRAIN_Y });
+  const spur: Pt[] =
+    kind === 'twin'
+      ? [
+          { x: xs[1], y: pb },
+          { x: xs[1], y: ys[0] + drops[0] },
+        ]
+      : [];
 
   // Gems: a little below the runs, spread along them.
   const gems: Gem[] = [];
@@ -277,41 +283,74 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     const ly = Math.round(ys[k] + (drops[k] * (gx - xs[k])) / (xs[k + 1] - xs[k]));
     gems.push({ x: gx, y: ly + 5, dig: { x: gx, y: ly + 3 }, got: false, stolen: false });
   }
+  const water: number[] = [];
+  for (const p of pockets) for (let y = p.y; y < p.y + p.h; y++) for (let x = p.x; x < p.x + p.w; x++) water.push(at(x, y));
+  return {
+    n,
+    ys,
+    drops,
+    pb,
+    layout: { cell: new Uint8Array(COLS * ROWS).fill(DIRT), route, spur, gems, pockets, water, pipeX: xs[n], sludge: [], lava: [] },
+  };
+}
+
+/** The hand-made maps that can be dealt at level `d`. */
+export const mapsAt = (d: Difficulty) => MAPS.filter((m) => d >= m.min && d <= m.max);
+
+/**
+ * Deal a level: water pocket(s), pipe and a route between them (generated, or a hand-made map), then
+ * rock, sludge, lava, caves and moles off it, mixed by the kind of level and its twist. `mapId`
+ * forces a hand-made map (tests deal every one).
+ */
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, twistId?: TwistId | null, mapId?: string): State {
+  const forced = MAPS.find((m) => m.id === mapId);
+  const kind: KindId = forced ? 'quarry' : (kindId ?? dealKind(rng, d, KINDS).id);
+  const twist = twistId !== undefined ? twistId : d >= TWIST_MIN ? rng.pick(twistsFor(kind)) : null;
+  const level = { kind, twist };
+  const map = kind === 'quarry' ? (forced ?? rng.pick(mapsAt(d).length ? mapsAt(d) : MAPS)) : null;
+  const planned = map ? null : plan(d, rng, kind);
+  const lay: Layout = map ? fromMap(map) : planned!.layout;
+  const { cell, route, spur, gems, pockets } = lay;
+  const pb = Math.max(...pockets.map((p) => p.y + p.h - 1));
 
   // Distance from every cell to the route (and the gem dips): nothing solid goes near it.
   const dist = new Float32Array(COLS * ROWS);
   for (let y = 0; y < ROWS; y++)
     for (let x = 0; x < COLS; x++) {
       let m = Infinity;
-      for (let i = 1; i < route.length; i++) m = Math.min(m, segDist(x, y, route[i - 1], route[i]));
+      for (const line of [route, spur]) for (let i = 1; i < line.length; i++) m = Math.min(m, segDist(x, y, line[i - 1], line[i]));
       for (const g of gems) m = Math.min(m, Math.hypot(x - g.dig.x, y - g.dig.y));
       dist[at(x, y)] = m;
     }
-  const nearPocket = (x: number, y: number, m: number) => x >= px - m && x < px + POCKET_W + m && y >= POCKET_TOP - m && y <= pb + m;
-  const nearPipe = (x: number, y: number) => y >= DRAIN_Y - 4 && Math.abs(x - xs[n]) <= DRAIN_W / 2 + 4;
+  const nearPocket = (x: number, y: number, m: number) =>
+    pockets.some((p) => x >= p.x - m && x < p.x + p.w + m && y >= p.y - m && y < p.y + p.h + m);
+  const nearPipe = (x: number, y: number) => y >= DRAIN_Y - 4 && Math.abs(x - lay.pipeX) <= DRAIN_W / 2 + 4;
 
-  // Rock: lumpy boulders, and strata under each run (gapped where the route drops through). Bedrock
-  // levels are stacked with them; switchbacks and caverns have fewer boulders.
-  const rocks = rocksFor(d) + (kind === 'bedrock' ? 5 : kind === 'zigzag' || kind === 'caverns' ? -3 : 0);
-  for (let i = 0; i < rocks; i++) {
-    const cx = rng.int(2, COLS - 3);
-    const cy = rng.int(pb + 3, 72);
-    const rx = 2.5 + rng.next() * 5;
-    const ry = 1.8 + rng.next() * 3;
-    const inside = blob(rng, cx, cy, rx, ry);
-    for (let y = Math.floor(cy - ry * 1.4); y <= cy + ry * 1.4; y++)
-      for (let x = Math.floor(cx - rx * 1.4); x <= cx + rx * 1.4; x++)
-        if (x >= 0 && y >= 0 && x < COLS && y < ROWS && inside(x, y) && dist[at(x, y)] > CORRIDOR) cell[at(x, y)] = ROCK;
-  }
-  const strata: [number, number][] = [];
-  for (let k = 0; k < n - 1; k++) strata.push([ys[k] + drops[k] + 8, 1]);
-  // Bedrock: a thick layer under the last run too, and one between the pocket and the first run.
-  if (kind === 'bedrock') strata.push([ys[n - 1] + drops[n - 1] + 6, 2], [pb + 3, 1]);
-  for (const [r0, thick] of strata) {
-    const ph2 = rng.next() * 6.28;
-    for (let x = 0; x < COLS; x++) {
-      const y0 = r0 + Math.round(Math.sin(x * 0.35 + ph2) * 0.8);
-      for (let y = y0; y <= y0 + thick && y < ROWS; y++) if (dist[at(x, y)] > CORRIDOR) cell[at(x, y)] = ROCK;
+  if (planned) {
+    const { n, ys, drops } = planned;
+    // Rock: lumpy boulders, and strata under each run (gapped where the route drops through). Bedrock
+    // levels are stacked with them; switchbacks and caverns have fewer boulders.
+    const rocks = rocksFor(d) + (kind === 'bedrock' ? 5 : kind === 'zigzag' || kind === 'caverns' ? -3 : 0);
+    for (let i = 0; i < rocks; i++) {
+      const cx = rng.int(2, COLS - 3);
+      const cy = rng.int(pb + 3, 72);
+      const rx = 2.5 + rng.next() * 5;
+      const ry = 1.8 + rng.next() * 3;
+      const inside = blob(rng, cx, cy, rx, ry);
+      for (let y = Math.floor(cy - ry * 1.4); y <= cy + ry * 1.4; y++)
+        for (let x = Math.floor(cx - rx * 1.4); x <= cx + rx * 1.4; x++)
+          if (x >= 0 && y >= 0 && x < COLS && y < ROWS && inside(x, y) && dist[at(x, y)] > CORRIDOR) cell[at(x, y)] = ROCK;
+    }
+    const strata: [number, number][] = [];
+    for (let k = 0; k < n - 1; k++) strata.push([ys[k] + drops[k] + 6, 1]);
+    // Bedrock: a thick layer under the last run too, and one between the pocket and the first run.
+    if (kind === 'bedrock') strata.push([ys[n - 1] + drops[n - 1] + 6, 2], [pb + 3, 1]);
+    for (const [r0, thick] of strata) {
+      const ph2 = rng.next() * 6.28;
+      for (let x = 0; x < COLS; x++) {
+        const y0 = r0 + Math.round(Math.sin(x * 0.35 + ph2) * 0.8);
+        for (let y = y0; y <= y0 + thick && y < ROWS; y++) if (dist[at(x, y)] > CORRIDOR && !nearPocket(x, y, 1)) cell[at(x, y)] = ROCK;
+      }
     }
   }
 
@@ -334,7 +373,7 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
       for (let y = Math.floor(cy - r); ok && y <= cy + r; y++)
         for (let x = Math.floor(cx - r); x <= cx + r; x++) {
           if (Math.hypot(x - cx, y - cy) > r) continue;
-          if (dist[at(x, y)] <= CORRIDOR + 1.5 || nearPocket(x, y, 4) || nearPipe(x, y) || cell[at(x, y)] === SLUDGE) ok = false;
+          if (dist[at(x, y)] <= CORRIDOR + 1.5 || nearPocket(x, y, 4) || nearPipe(x, y) || cell[at(x, y)] !== DIRT) ok = false;
           cells.push(at(x, y));
         }
       if (!ok) continue;
@@ -344,44 +383,49 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     }
     return out;
   };
-  const sludge = pools(kind === 'volcano' ? Math.max(0, sludgeFor(d) - 2) : sludgeFor(d), SLUDGE, 1.6);
-  const lava = pools(kind === 'volcano' ? lavaFor(d) : d >= 4 ? 1 : 0, LAVA, 2);
+  const oozing = has(level, 'ooze');
+  const sludgeN = planned
+    ? (kind === 'volcano' ? Math.max(0, sludgeFor(d) - 2) : sludgeFor(d)) + (oozing ? 1 : 0)
+    : oozing && lay.sludge.length < 2
+      ? 2
+      : 0;
+  const lavaN = planned ? (kind === 'volcano' ? lavaFor(d) : d >= 3 ? lavaFor(d) - 2 : 0) : 0;
+  const sludge = [...lay.sludge, ...pools(sludgeN, SLUDGE, 1.6)];
+  const lava = [...lay.lava, ...pools(lavaN + (twist === 'lava' ? 2 : 0), LAVA, 2)];
 
-  // Caves: empty air pockets that waste water if a tunnel breaks into them (big and many in caverns).
-  const caves = kind === 'caverns' ? cavesFor(d) + 4 : kind === 'bedrock' ? 1 : cavesFor(d);
-  for (let i = 0, tries = 0; i < caves && tries < 300; tries++) {
-    const cx = rng.int(3, COLS - 4);
-    const cy = rng.int(pb + 6, 70);
-    const r = kind === 'caverns' ? 2.2 + rng.next() * 1.6 : 1.5 + rng.next();
-    const cells: number[] = [];
-    let ok = true;
-    for (let y = Math.floor(cy - r); y <= cy + r; y++)
-      for (let x = Math.floor(cx - r); x <= cx + r; x++) {
-        if (Math.hypot(x - cx, y - cy) > r) continue;
-        if (dist[at(x, y)] <= CORRIDOR + 0.6 || nearPocket(x, y, 4) || nearPipe(x, y) || cell[at(x, y)] !== DIRT) ok = false;
-        cells.push(at(x, y));
-      }
-    if (!ok) continue;
-    for (const j of cells) cell[j] = EMPTY;
-    i++;
+  if (planned) {
+    // Caves: empty air pockets that waste water if a tunnel breaks into them (big and many in caverns).
+    const caves = kind === 'caverns' ? cavesFor(d) + 4 : kind === 'bedrock' ? 1 : cavesFor(d);
+    for (let i = 0, tries = 0; i < caves && tries < 300; tries++) {
+      const cx = rng.int(3, COLS - 4);
+      const cy = rng.int(pb + 6, 70);
+      const r = kind === 'caverns' ? 2.2 + rng.next() * 1.6 : 1.5 + rng.next();
+      const cells: number[] = [];
+      let ok = true;
+      for (let y = Math.floor(cy - r); y <= cy + r; y++)
+        for (let x = Math.floor(cx - r); x <= cx + r; x++) {
+          if (Math.hypot(x - cx, y - cy) > r) continue;
+          if (dist[at(x, y)] <= CORRIDOR + 0.6 || nearPocket(x, y, 4) || nearPipe(x, y) || cell[at(x, y)] !== DIRT) ok = false;
+          cells.push(at(x, y));
+        }
+      if (!ok) continue;
+      for (const j of cells) cell[j] = EMPTY;
+      i++;
+    }
   }
 
-  // The water pocket, sealed by dirt and rock.
-  let total = 0;
-  for (let y = POCKET_TOP; y <= pb; y++)
-    for (let x = px; x < px + POCKET_W; x++) {
-      cell[at(x, y)] = WATER;
-      total++;
-    }
+  // The water, sealed by dirt and rock.
+  for (const i of lay.water) cell[i] = WATER;
+  const total = lay.water.length;
 
   // The pipe: a mouth two cells deep, walls on both sides and its body below.
-  const dx = xs[n] - (DRAIN_W >> 1);
+  const dx = lay.pipeX - (DRAIN_W >> 1);
   for (let y = DRAIN_Y; y < ROWS; y++)
     for (let x = dx - 1; x <= dx + DRAIN_W; x++) cell[at(x, y)] = x >= dx && x < dx + DRAIN_W && y < DRAIN_Y + 2 ? DRAIN : PIPE;
 
   // Moles: burrows at the field's sides, far from every gem, so a quick digger beats them to it.
   const moles: Mole[] = [];
-  for (let i = 0; i < (kind === 'moles' ? molesFor(d) : 0); i++) {
+  for (let i = 0; i < (has(level, 'moles') ? molesFor(d) : 0); i++) {
     let best: Pt = { x: 1, y: 40 };
     let far = -1;
     for (let t = 0; t < 40; t++) {
@@ -396,11 +440,14 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
   return {
     d,
     kind,
+    twist,
+    map: map?.id ?? null,
     cell,
     flow: new Uint8Array(COLS * ROWS),
     stamp: new Uint32Array(COLS * ROWS),
     toxic: rim(cell, SLUDGE),
     hot: rim(cell, LAVA),
+    dist,
     ticks: 0,
     acc: 0,
     total,
@@ -421,9 +468,12 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     purify: 0,
     double: false,
     bonus: 0,
-    pocket: { x: px, y: POCKET_TOP, w: POCKET_W, h: ph },
+    pockets,
     drain: { x: dx, y: DRAIN_Y, w: DRAIN_W },
     route,
+    spur,
+    dam: has(level, 'flood') ? floodFor(d) : damFor(d),
+    ooze: oozing ? OOZE_S : Infinity,
     released: false,
     still: 0,
     lostAt: -1,
@@ -441,16 +491,7 @@ export const toWorld = (p: Pt): Pt => ({ x: (p.x + 0.5) * CELL, y: (p.y + 0.5) *
 export function dig(s: State, wx: number, wy: number): number {
   if (s.done) return 0;
   const { x: cx, y: cy } = toCell(wx, wy);
-  let n = 0;
-  for (let y = Math.ceil(cy - BRUSH); y <= cy + BRUSH; y++)
-    for (let x = Math.ceil(cx - BRUSH); x <= cx + BRUSH; x++) {
-      if (x < 0 || y < 0 || x >= COLS || y >= ROWS) continue;
-      const i = at(x, y);
-      if (s.cell[i] === DIRT && (x - cx) ** 2 + (y - cy) ** 2 <= BRUSH * BRUSH) {
-        s.cell[i] = EMPTY;
-        n++;
-      }
-    }
+  const n = carve(s, cx, cy);
   if (n) {
     s.dug += n;
     s.still = 0;
@@ -465,6 +506,21 @@ export function dig(s: State, wx: number, wy: number): number {
   return n;
 }
 
+/** Clear the dirt in a brush round cell (cx, cy). Returns the cells removed. */
+function carve(s: State, cx: number, cy: number): number {
+  let n = 0;
+  for (let y = Math.ceil(cy - BRUSH); y <= cy + BRUSH; y++)
+    for (let x = Math.ceil(cx - BRUSH); x <= cx + BRUSH; x++) {
+      if (x < 0 || y < 0 || x >= COLS || y >= ROWS) continue;
+      const i = at(x, y);
+      if (s.cell[i] === DIRT && (x - cx) ** 2 + (y - cy) ** 2 <= BRUSH * BRUSH) {
+        s.cell[i] = EMPTY;
+        n++;
+      }
+    }
+  return n;
+}
+
 /** Dig along a stroke from (ax, ay) to (bx, by), world units. Returns the cells removed. */
 export function digLine(s: State, ax: number, ay: number, bx: number, by: number): number {
   const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / (CELL * 0.5)));
@@ -473,166 +529,43 @@ export function digLine(s: State, ax: number, ay: number, bx: number, by: number
   return n;
 }
 
-/** The scripted solution, in world units: dip under each gem, then the route from the pipe up to the water. */
+/**
+ * The scripted solution, in world units: dip under each gem, then the route from the pipe up to the
+ * water (and a twin level's spur up to its second pocket).
+ */
 export function solution(s: State): Pt[][] {
-  return [...s.gems.map((g) => [toWorld(g.dig)]), s.route.slice().reverse().map(toWorld)];
+  const up = (line: Pt[]) => line.slice().reverse().map(toWorld);
+  return [...s.gems.map((g) => [toWorld(g.dig)]), up(s.route), ...(s.spur.length ? [up(s.spur)] : [])];
+}
+
+/** The dam bursts: each pocket opens where its route starts. */
+function burst(s: State) {
+  for (const line of [s.route, s.spur]) if (line.length) carve(s, line[0].x, line[0].y + 1);
+  s.dam = Infinity;
+}
+
+/** Oozing sludge grows a ring into the dirt round it, never near the planned route. Returns the cells grown. */
+function ooze(s: State): number {
+  const grow = new Set<number>();
+  for (const b of s.sludge) {
+    if (b.r >= (b.r0 ?? b.r) + OOZE_MAX) continue;
+    b.r0 ??= b.r;
+    b.r += 1;
+    for (let y = Math.floor(b.y - b.r); y <= b.y + b.r; y++)
+      for (let x = Math.floor(b.x - b.r); x <= b.x + b.r; x++) {
+        if (x < 0 || y < 0 || x >= COLS || y >= ROWS) continue;
+        const i = at(x, y);
+        if (s.cell[i] === DIRT && Math.hypot(x - b.x, y - b.y) <= b.r && s.dist[i] > CORRIDOR + 1.5) grow.add(i);
+      }
+  }
+  for (const i of grow) s.cell[i] = SLUDGE;
+  if (grow.size) s.toxic = rim(s.cell, SLUDGE);
+  return grow.size;
 }
 
 /** Score so far: points per percent delivered, plus each gem, plus the flow combo's double points. */
 export const scoreOf = (s: State) =>
   Math.floor((100 * s.delivered) / s.total) * PCT_POINTS + s.gems.filter((g) => g.got).length * GEM_POINTS + s.bonus;
-
-/** Water at `i` touched lava: it's lost, and one lava cell it touched cools into rock. */
-function quench(s: State, i: number, ev: Events) {
-  const x = i % COLS;
-  const y = Math.floor(i / COLS);
-  for (const [ox, oy] of [
-    [0, 1],
-    [1, 0],
-    [-1, 0],
-    [0, -1],
-  ]) {
-    const nx = x + ox;
-    const ny = y + oy;
-    if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS || s.cell[at(nx, ny)] !== LAVA) continue;
-    s.cell[at(nx, ny)] = ROCK;
-    ev.steam.push(at(nx, ny));
-    break;
-  }
-  s.hot = rim(s.cell, LAVA);
-}
-
-/** One water step: bottom-up rows, scan direction alternating by row and step (deterministic, no rng). */
-function tick(s: State, ev: Events) {
-  const { cell, flow, stamp } = s;
-  // Purified hazards don't eat water.
-  const toxic = s.purify > 0 ? null : s.toxic;
-  const t = ++s.ticks;
-  const open = (c: number) => c === EMPTY || c === DRAIN;
-  const move = (i: number, j: number, right: number) => {
-    cell[i] = EMPTY;
-    s.released = true;
-    if (cell[j] === DRAIN) {
-      s.water--;
-      s.delivered++;
-      ev.delivered++;
-      return;
-    }
-    cell[j] = WATER;
-    flow[j] = right;
-    stamp[j] = t;
-  };
-  for (let y = ROWS - 1; y >= 0; y--) {
-    const ltr = ((y + t) & 1) === 0;
-    const below = y + 1 < ROWS;
-    for (let k = 0; k < COLS; k++) {
-      const x = ltr ? k : COLS - 1 - k;
-      const i = y * COLS + x;
-      if (cell[i] !== WATER || stamp[i] === t) continue;
-      const burn = toxic && s.hot[i];
-      if (toxic?.[i] || burn) {
-        if (burn) quench(s, i, ev);
-        cell[i] = EMPTY;
-        s.water--;
-        s.lost++;
-        ev.lost++;
-        s.released = true;
-        s.lostAt = i;
-        continue;
-      }
-      if (below && open(cell[i + COLS])) {
-        move(i, i + COLS, flow[i]);
-        ev.fell++;
-        continue;
-      }
-      const dir = flow[i] ? 1 : -1;
-      let done = false;
-      for (let p = 0; p < (below ? 2 : 0) && !done; p++) {
-        const dx = p ? -dir : dir;
-        const nx = x + dx;
-        if (nx < 0 || nx >= COLS || !open(cell[i + dx]) || !open(cell[i + COLS + dx])) continue;
-        move(i, i + COLS + dx, dx > 0 ? 1 : 0);
-        ev.fell++;
-        done = true;
-      }
-      if (done) continue;
-      let to = x;
-      for (let st = 1; st <= SPREAD; st++) {
-        const nx = x + dir * st;
-        if (nx < 0 || nx >= COLS || !open(cell[y * COLS + nx])) break;
-        to = nx;
-        if (cell[y * COLS + nx] === DRAIN || (below && open(cell[(y + 1) * COLS + nx]))) break;
-      }
-      if (to !== x) move(i, y * COLS + to, flow[i]);
-      else flow[i] ^= 1;
-    }
-  }
-  for (let k = 0; k < s.gems.length; k++) {
-    const g = s.gems[k];
-    if (g.got || g.stolen) continue;
-    for (let y = g.y - 1; y <= g.y + 1 && !g.got; y++)
-      for (let x = g.x - 1; x <= g.x + 1; x++)
-        if (x >= 0 && y >= 0 && x < COLS && y < ROWS && cell[at(x, y)] === WATER) {
-          g.got = true;
-          ev.gems.push(k);
-          break;
-        }
-  }
-}
-
-/** Moles crawl to the nearest gem left, grab it and carry it home; water washes them away. */
-function crawl(s: State, dt: number, ev: Events) {
-  if (!s.dug) return;
-  for (const [k, m] of s.moles.entries()) {
-    if (m.gone) continue;
-    // Water around the mole washes it away (a stolen gem it carries drops back in place).
-    let wet = false;
-    for (let y = Math.round(m.y) - 1; y <= Math.round(m.y) + 1 && !wet; y++)
-      for (let x = Math.round(m.x) - 1; x <= Math.round(m.x) + 1; x++)
-        if (x >= 0 && y >= 0 && x < COLS && y < ROWS && s.cell[at(x, y)] === WATER) wet = true;
-    if (wet) {
-      if (m.carrying) s.gems[m.target].stolen = false;
-      m.gone = true;
-      ev.washed.push(k);
-      continue;
-    }
-    if (m.wait > 0) {
-      m.wait -= dt;
-      continue;
-    }
-    if (!m.carrying) {
-      let best = -1;
-      let bd = Infinity;
-      for (const [j, g] of s.gems.entries()) {
-        const dd = Math.hypot(g.x - m.x, g.y - m.y);
-        if (!g.got && !g.stolen && dd < bd) [best, bd] = [j, dd];
-      }
-      m.target = best;
-    }
-    const goal = m.carrying ? m.home : m.target >= 0 ? s.gems[m.target] : m.home;
-    const dx = goal.x - m.x;
-    const dy = goal.y - m.y;
-    const dd = Math.hypot(dx, dy);
-    const v = MOLE_SPEED * dt;
-    if (dd > v) {
-      m.x += (dx / dd) * v;
-      m.y += (dy / dd) * v;
-      continue;
-    }
-    m.x = goal.x;
-    m.y = goal.y;
-    if (m.carrying) {
-      // Home with the gem: it's gone for good. Rest, then go after the next one.
-      m.carrying = false;
-      m.target = -1;
-      m.wait = MOLE_WAIT_S;
-    } else if (m.target >= 0) {
-      s.gems[m.target].stolen = true;
-      m.carrying = true;
-      ev.stolen.push(m.target);
-    }
-  }
-}
 
 /** Water just arrived: feed the flow combo (a step per 5 % delivered) and the double points. */
 function streak(s: State, ev: Events) {
@@ -674,6 +607,8 @@ export function step(s: State, dt: number): Events {
     magnet: -1,
     broke: 0,
     goal: false,
+    burst: false,
+    oozed: 0,
     won: false,
     over: false,
   };
@@ -685,6 +620,14 @@ export function step(s: State, dt: number): Events {
     tick(s, ev);
   }
   s.purify = Math.max(0, s.purify - dt);
+  if (!s.released && (s.dam -= dt) <= 0) {
+    burst(s);
+    ev.burst = true;
+  }
+  if ((s.ooze -= dt) <= 0) {
+    s.ooze = OOZE_S;
+    ev.oozed = ooze(s);
+  }
   crawl(s, dt, ev);
   if (ev.delivered) {
     s.gap = 0;
