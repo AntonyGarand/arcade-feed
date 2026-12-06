@@ -1,6 +1,7 @@
 import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
 import { dealKind, type Kind } from '../../core/variety';
+import { GIRDER_STEP, PACK, packAt, parseFloor, type Layout } from './pack';
 
 /** Playfield in world units; the tower grows upwards (negative y) and the card scrolls with it. */
 export const W = 300;
@@ -52,7 +53,7 @@ const SLOW = 0.6;
 const MAGNET = 2;
 const WIDE = 0.3;
 
-export type KindId = 'classic' | 'windy' | 'crane' | 'shrink' | 'ice' | 'heavy';
+export type KindId = 'classic' | 'windy' | 'crane' | 'shrink' | 'ice' | 'heavy' | 'pack' | 'cart' | 'girders' | 'ghost';
 export const KINDS: readonly (Kind & { id: KindId })[] = [
   { id: 'classic', weight: 1.2 },
   { id: 'windy', min: 2 },
@@ -60,16 +61,36 @@ export const KINDS: readonly (Kind & { id: KindId })[] = [
   { id: 'shrink', min: 2 },
   { id: 'ice', min: 3 },
   { id: 'heavy', min: 3 },
+  { id: 'pack', weight: 1.5 },
+  { id: 'cart', min: 2 },
+  { id: 'girders', min: 3 },
+  { id: 'ghost', min: 4 },
 ];
+
+/** A second modifier stacked on the kind at Expert and Master. */
+export type TwistId = 'ghost' | 'cart' | 'fast' | 'windy' | 'ice';
+export const TWISTS: readonly TwistId[] = ['ghost', 'cart', 'fast', 'windy', 'ice'];
+/** Twists that would repeat the kind, or don't mix with it (the crane swings, it doesn't ride the wind). */
+export const twistsFor = (kind: KindId) => TWISTS.filter((t) => t !== kind && !(kind === 'crane' && t === 'windy'));
+
+/** Moving base: the cart rolls this far each way, once every CART_S seconds. */
+export const CART_AMP = 34;
+const CART_S = 5.5;
+/** Ghost blocks vanish when their centre is this close to the tower's. */
+export const GHOST = 38;
+/** The "fast" twist speeds every slider up this much. */
+const FAST = 1.15;
+/** Girder floors: the slider goes this much faster between them. */
+const GIRDER_SPEED = 1.1;
 
 /** Special blocks: golden (a perfect on it pays and grows), icy (skids on when dropped), heavy (fast, worth double). */
 export type Trait = 'plain' | 'gold' | 'ice' | 'heavy';
 
-export const goalFor = (d: Difficulty) => byLevel(d, [10, 13, 16, 19, 22]);
-const widthFor = (d: Difficulty) => byLevel(d, [150, 135, 120, 110, 100]);
-export const speedFor = (d: Difficulty) => byLevel(d, [100, 115, 130, 145, 160]);
+export const goalFor = (d: Difficulty) => byLevel(d, [10, 14, 18, 22, 26]);
+const widthFor = (d: Difficulty) => byLevel(d, [150, 130, 115, 102, 96]);
+export const speedFor = (d: Difficulty) => byLevel(d, [100, 120, 145, 165, 180]);
 /** How far off (world units) a drop may land and still count as perfect. */
-const toleranceFor = (d: Difficulty) => byLevel(d, [6, 5.5, 5, 4.5, 4.2]);
+const toleranceFor = (d: Difficulty) => byLevel(d, [6, 5.5, 4.8, 4.3, 4]);
 
 interface Block {
   x: number;
@@ -96,8 +117,25 @@ interface Chunk {
 export interface State {
   d: Difficulty;
   kind: KindId;
-  /** Placed blocks, bottom first: blocks[0] is the base. */
+  /** The second modifier (Expert and Master), or null. */
+  twist: TwistId | null;
+  /** The hand-made course of a pack level. */
+  layout: Layout | null;
+  /** Placed blocks, bottom first: blocks[0] is the base. x is measured on the cart (0 when it doesn't move). */
   blocks: Block[];
+  /** Moving base: the cart's offset now, how far it rolls (0: it doesn't) and its clock. */
+  cart: number;
+  cartAmp: number;
+  cartT: number;
+  /** Girders per floor: steps out from the floor below's left and right edges (0: none). */
+  girders: [number, number][];
+  /** The slider bounces between these (world x). */
+  lo: number;
+  hi: number;
+  /** Speed factor for the whole level (the "fast" twist). */
+  pace: number;
+  /** Ghost blocks vanish over the tower. */
+  ghost: boolean;
   /** The sliding block: left edge, width, velocity (signed). */
   x: number;
   w: number;
@@ -137,7 +175,8 @@ const top = (s: State) => s.blocks[s.blocks.length - 1];
 
 /** Speed of the slider on the current floor. */
 function sliderSpeed(s: State) {
-  let v = speedFor(s.d) * Math.min(RAMP_MAX, 1 + RAMP * height(s));
+  let v = speedFor(s.d) * s.pace * Math.min(RAMP_MAX, 1 + RAMP * height(s));
+  if (s.hi - s.lo < W) v *= GIRDER_SPEED;
   if (s.trait === 'heavy') v *= HEAVY_SPEED;
   if (s.slow > 0) v *= SLOW;
   return v;
@@ -149,7 +188,14 @@ export const tolerance = (s: State) => s.tol * (s.magnet > 0 ? MAGNET : 1);
 /** Where the sliding block would land if dropped now (icy blocks skid on). */
 export function landX(s: State): number {
   if (s.trait !== 'ice') return s.x;
-  return Math.max(0, Math.min(W - s.w, s.x + Math.sign(s.v) * SLIP));
+  return Math.max(s.lo, Math.min(s.hi - s.w, s.x + Math.sign(s.v) * SLIP));
+}
+
+/** Ghost levels: is the sliding block out of sight (over the tower)? */
+export function hidden(s: State): boolean {
+  if (!s.ghost || s.done) return false;
+  const t = top(s);
+  return Math.abs(s.x + s.w / 2 - (t.x + s.cart + t.w / 2)) < GHOST;
 }
 
 /** Swing half-width and centre for the crane (the block swings across the whole field). */
@@ -162,7 +208,12 @@ function spawn(s: State) {
   s.trait = s.traits[s.blocks.length] ?? 'plain';
   s.wind = s.winds[s.blocks.length] ?? 0;
   s.w = s.w0 = top(s).w;
-  s.x = fromRight ? W - s.w : 0;
+  // Girders on this floor close the slide in around the tower (wherever the cart may roll it).
+  const [gl, gr] = s.girders[s.blocks.length] ?? [0, 0];
+  const t = top(s);
+  s.lo = gl ? Math.max(0, t.x - s.cartAmp - gl * GIRDER_STEP) : 0;
+  s.hi = gr ? Math.min(W, t.x + t.w + s.cartAmp + gr * GIRDER_STEP) : W;
+  s.x = fromRight ? s.hi - s.w : s.lo;
   s.v = (fromRight ? -1 : 1) * sliderSpeed(s);
   s.phase = fromRight ? Math.PI / 2 : -Math.PI / 2;
 }
@@ -171,10 +222,12 @@ function spawn(s: State) {
 function dealFloors(s: State) {
   const n = s.goal + 2;
   const gold = s.kind === 'classic' ? 0.2 : 0.1;
-  const ice = s.kind === 'ice' ? 0.45 : 0;
+  const ice = s.kind === 'ice' ? 0.45 : s.twist === 'ice' ? 0.25 : 0;
   const heavy = s.kind === 'heavy' ? 0.4 : 0;
+  const windy = s.kind === 'windy' || s.twist === 'windy';
   s.traits = ['plain'];
   s.winds = [0];
+  s.girders = [[0, 0]];
   let wind = s.rng.chance(0.5) ? 1 : -1;
   for (let i = 1; i < n; i++) {
     const r = s.rng.next();
@@ -182,17 +235,54 @@ function dealFloors(s: State) {
     s.traits.push(i <= 2 ? 'plain' : r < ice ? 'ice' : r < ice + heavy ? 'heavy' : r < ice + heavy + gold ? 'gold' : 'plain');
     // Gusts keep a direction for a few floors, then turn.
     if (s.rng.chance(0.3)) wind = -wind;
-    s.winds.push(s.kind === 'windy' ? wind * (0.5 + s.rng.next() * 0.5) : 0);
+    s.winds.push(windy ? wind * (0.5 + s.rng.next() * 0.5) : 0);
+    // Girder levels: most floors get a girder on one side or both, 2 to 6 steps out (like the
+    // hand-made courses: tight but never closer than a perfect drop needs).
+    const g: [number, number] = [0, 0];
+    if (s.kind === 'girders' && i > 1 && s.rng.chance(0.75)) {
+      const side = s.rng.int(0, 2);
+      if (side !== 1) g[0] = s.rng.int(2, 6);
+      if (side !== 0) g[1] = s.rng.int(2, 6);
+    }
+    s.girders.push(g);
+  }
+  // A pack course sets every floor (cycling through its specs), keeping only the wind from above.
+  if (s.layout) {
+    const floors = s.layout.floors;
+    for (let i = 1; i < n; i++) {
+      const f = parseFloor(floors[(i - 1) % floors.length]);
+      s.girders[i] = [f.left, f.right];
+      s.traits[i] = f.trait;
+    }
   }
 }
 
 /** Deal a level: the base slab, centred, and the first block sliding in. */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
+export interface LevelOptions {
+  /** Force the twist (null: none); by default Expert and Master deal one. */
+  twist?: TwistId | null;
+  /** Force a pack layout by id (pack levels). */
+  layout?: string;
+}
+
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, opts: LevelOptions = {}): State {
   const kind = kindId ?? dealKind(rng, d, KINDS).id;
+  const layout = kind === 'pack' ? (PACK.find((p) => p.id === opts.layout) ?? rng.pick(packAt(d).length ? packAt(d) : PACK)) : null;
+  const twist = opts.twist !== undefined ? opts.twist : d >= 4 ? rng.pick(twistsFor(kind)) : null;
   const baseW = widthFor(d);
   const s: State = {
     d,
     kind,
+    twist,
+    layout,
+    cart: 0,
+    cartAmp: kind === 'cart' || twist === 'cart' ? CART_AMP : 0,
+    cartT: 0,
+    girders: [],
+    lo: 0,
+    hi: W,
+    pace: twist === 'fast' ? FAST : 1,
+    ghost: kind === 'ghost' || twist === 'ghost',
     blocks: [{ x: (W - baseW) / 2 + rng.int(-20, 20), w: baseW, perfect: false, trait: 'plain' }],
     x: 0,
     w: baseW,
@@ -240,7 +330,7 @@ export interface DropResult {
 
 function fall(s: State, x: number, w: number, dir: number) {
   s.chunks.push({
-    x,
+    x: x + s.cart,
     y: floorY(s.blocks.length),
     w,
     vx: dir * 40,
@@ -257,7 +347,7 @@ function widen(s: State, b: { x: number; w: number }, grow: number) {
   const g = Math.min(grow, s.baseW - b.w);
   if (g <= 0) return false;
   b.w += g;
-  b.x = Math.max(0, Math.min(W - b.w, b.x - g / 2));
+  b.x = Math.max(s.cartAmp, Math.min(W - s.cartAmp - b.w, b.x - g / 2));
   return true;
 }
 
@@ -273,7 +363,8 @@ export function drop(s: State): DropResult | null {
   if (s.done) return null;
   const t = top(s);
   const res: DropResult = { kind: 'cut', cut: 0, points: 0, grew: false, gold: false, tier: 0, power: null, cleared: false, over: false };
-  const sx = landX(s);
+  // On the cart's frame: the tower rolls with it.
+  const sx = landX(s) - s.cart;
   const left = Math.max(sx, t.x);
   const right = Math.min(sx + s.w, t.x + t.w);
   if (right - left < MIN_W) {
@@ -330,6 +421,10 @@ export function drop(s: State): DropResult | null {
 
 /** Advance by `dt` seconds: the slider moves (slides, rides the wind or swings), cut pieces fall away. */
 export function step(s: State, dt: number) {
+  if (s.cartAmp && !s.done) {
+    s.cartT += dt;
+    s.cart = s.cartAmp * Math.sin((2 * Math.PI * s.cartT) / CART_S);
+  }
   if (!s.done) {
     const speed = sliderSpeed(s);
     if (s.kind === 'crane') {
@@ -343,11 +438,11 @@ export function step(s: State, dt: number) {
       const dir = Math.sign(s.v) || 1;
       s.v = dir * speed * (1 + WIND * s.wind * dir);
       s.x += s.v * dt;
-      if (s.x < 0) {
-        s.x = -s.x;
+      if (s.x < s.lo) {
+        s.x = 2 * s.lo - s.x;
         s.v = Math.abs(s.v);
-      } else if (s.x > W - s.w) {
-        s.x = 2 * (W - s.w) - s.x;
+      } else if (s.x > s.hi - s.w) {
+        s.x = 2 * (s.hi - s.w) - s.x;
         s.v = -Math.abs(s.v);
       }
     }

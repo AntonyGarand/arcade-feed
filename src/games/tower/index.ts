@@ -5,7 +5,7 @@ import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { haptic, sfx } from '../../kits/sound/sound';
-import { KIND_NAMES, POWER_NAMES } from './names';
+import { KIND_NAMES, POWER_NAMES, TWIST_BLURBS } from './names';
 import {
   BH,
   BLOCK_POINTS,
@@ -17,6 +17,7 @@ import {
   GROUND,
   H,
   height,
+  hidden,
   landX,
   PERFECT_POINTS,
   POWER_FLOORS,
@@ -65,7 +66,10 @@ export const tower: GameDef = {
         'Golden blocks pay a bonus for a perfect drop on them; icy ones skid on; steel ones slide faster but count double.',
         'Les blocs dorés paient un bonus pour un parfait sur eux; les glacés dérapent; ceux d’acier glissent plus vite mais comptent double.',
       ),
-      L('Miss the tower completely and it’s over.', 'Si le bloc rate complètement la tour, c’est terminé.'),
+      L(
+        'Miss the tower completely and it’s over. Some levels roll the tower on a cart, put girders in the block’s way, or hide the block over the tower.',
+        'Si le bloc rate complètement la tour, c’est terminé. Certains niveaux font rouler la tour sur un chariot, mettent des poutres sur le chemin du bloc ou le cachent au-dessus de la tour.',
+      ),
       L(
         'Tap anywhere (or Space, Enter, ↓) to drop the block; P to pause.',
         'Touchez n’importe où (ou Espace, Entrée, ↓) pour lâcher le bloc; P pour la pause.',
@@ -95,7 +99,11 @@ export const tower: GameDef = {
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant({
+      id: [s.kind, s.layout?.id, s.twist].filter(Boolean).join(':'),
+      name: s.layout ? s.layout.name() : kindName,
+      blurb: s.twist ? TWIST_BLURBS[s.twist]() : kindBlurb,
+    });
     let ended = false;
     /** After the run, the arena's own frames keep the sliced pieces falling (see `linger`). */
     let lingerAt = 0;
@@ -241,8 +249,8 @@ export const tower: GameDef = {
         const off = (t.w - s.w) / 2;
         g.fillStyle = c.good;
         g.globalAlpha = 0.25 + 0.1 * Math.sin(arena.time * 8);
-        g.fillRect(t.x + off - tol, y - 4, tol * 2, BH + 4);
-        g.fillRect(t.x + off + s.w - tol, y - 4, tol * 2, BH + 4);
+        g.fillRect(t.x + s.cart + off - tol, y - 4, tol * 2, BH + 4);
+        g.fillRect(t.x + s.cart + off + s.w - tol, y - 4, tol * 2, BH + 4);
         g.globalAlpha = 1;
       }
       if (s.kind === 'shrink' && s.w0 - s.w > 1) {
@@ -265,6 +273,33 @@ export const tower: GameDef = {
         g.lineTo(cx + 9, y);
         g.stroke();
         arena.disc(g, cx, y - 7, 2.5, c.muted);
+      }
+      // Girders: steel beams the block bounces off.
+      for (const [x0, x1] of [
+        [0, s.lo],
+        [s.hi, W],
+      ])
+        if (x1 - x0 > 0.5) {
+          arena.block(g, x0, y + 2, x1 - x0, BH - 4, c.coal, 1.5, false);
+          g.strokeStyle = c.muted;
+          g.lineWidth = arena.lw * 0.5;
+          g.beginPath();
+          for (let k = x0 + 4; k < x1 - 4; k += 10) {
+            g.moveTo(k, y + BH - 3);
+            g.lineTo(k + 6, y + 3);
+          }
+          g.stroke();
+        }
+      if (hidden(s)) {
+        // A ghost block: only a faint outline while it crosses the tower.
+        g.strokeStyle = c.muted;
+        g.globalAlpha = 0.25;
+        g.lineWidth = arena.lw * 0.5;
+        g.setLineDash([2, 4]);
+        g.strokeRect(s.x, y, s.w, BH);
+        g.setLineDash([]);
+        g.globalAlpha = 1;
+        return;
       }
       slab(g, s.x, y, s.w, fill(s.blocks.length, s.trait), s.trait);
       if (s.trait === 'ice') {
@@ -343,10 +378,20 @@ export const tower: GameDef = {
 
       // The tower, base first (the base is a plain foundation slab).
       const last = s.blocks.length - 1;
+      if (s.cartAmp) {
+        // The cart: a flatbed on wheels under the base, and its track.
+        const b = s.blocks[0];
+        g.fillStyle = c.muted;
+        g.fillRect(-4, GROUND - 2, W + 8, 2);
+        for (const wx of [b.x + 14, b.x + b.w - 14]) {
+          arena.disc(g, wx + s.cart, GROUND - 6, 6, c.coal);
+          arena.disc(g, wx + s.cart, GROUND - 6, 2, c.muted);
+        }
+      }
       for (const [i, b] of s.blocks.entries()) {
-        const y = floorY(i) - (i === last ? HOVER * land : 0);
-        if (i === 0) arena.block(g, b.x, y, b.w, BH, c.muted, 2.5);
-        else slab(g, b.x, y, b.w, fill(i, b.trait), b.trait);
+        const y = floorY(i) - (i === last ? HOVER * land : 0) - (i === 0 && s.cartAmp ? 10 : 0);
+        if (i === 0) arena.block(g, b.x + s.cart, y, b.w, BH + (s.cartAmp ? 10 : 0), c.muted, 2.5);
+        else slab(g, b.x + s.cart, y, b.w, fill(i, b.trait), b.trait);
       }
       // Perfect glow: the last block shines, then fades.
       if (glow > 0 && last > 0) {
@@ -354,7 +399,7 @@ export const tower: GameDef = {
         g.globalAlpha = glow * 0.6;
         g.fillStyle = c.paper;
         g.beginPath();
-        g.roundRect(b.x, floorY(last), b.w, BH, arena.r(2.5));
+        g.roundRect(b.x + s.cart, floorY(last), b.w, BH, arena.r(2.5));
         g.fill();
         g.globalAlpha = 1;
       }
@@ -375,7 +420,7 @@ export const tower: GameDef = {
         g.lineWidth = arena.lw * 0.5;
         g.setLineDash([3, 3]);
         g.beginPath();
-        for (const ex of [t.x, t.x + t.w]) {
+        for (const ex of [t.x + s.cart, t.x + t.w + s.cart]) {
           g.moveTo(ex, floorY(last));
           g.lineTo(ex, y - 8);
         }
@@ -428,7 +473,7 @@ export const tower: GameDef = {
       if (!r.over) land = 1;
       const i = s.blocks.length - 1;
       const b = s.blocks[r.over ? 0 : i];
-      const cx = r.over ? W / 2 : b.x + b.w / 2;
+      const cx = r.over ? W / 2 : b.x + s.cart + b.w / 2;
       const y = at(floorY(i) + BH / 2);
       const rise = Math.min(i, 14);
       if (r.kind === 'perfect') {
@@ -436,8 +481,8 @@ export const tower: GameDef = {
         haptic(15);
         glow = 1;
         fx.ring(cx, y, c.accent, b.w * 0.3, b.w * 0.75, 0.4, arena.lw * 1.4);
-        fx.burst(b.x, y, c.paper, 5, 90, 2.5, 0.35, 'spark', 0, Math.PI, 1);
-        fx.burst(b.x + b.w, y, c.paper, 5, 90, 2.5, 0.35, 'spark', 0, 0, 1);
+        fx.burst(b.x + s.cart, y, c.paper, 5, 90, 2.5, 0.35, 'spark', 0, Math.PI, 1);
+        fx.burst(b.x + s.cart + b.w, y, c.paper, 5, 90, 2.5, 0.35, 'spark', 0, 0, 1);
         fx.text(cx, y - 22, L('Perfect', 'Parfait'), c.accent, 15, 0.9);
         comboPop(fx, cx + 44, y - 18, s.streak, c.accent);
         if (r.gold) {
@@ -453,7 +498,8 @@ export const tower: GameDef = {
         sfx('hit', { pitch: rise - 4 });
         // Dust where the overhang snapped off.
         for (const ch of s.chunks.slice(-2))
-          if (ch.floor === i) fx.burst(ch.x < b.x ? b.x : b.x + b.w, y, fill(i, b.trait), 8, 90, 3, 0.4, 'square', 300);
+          if (ch.floor === i)
+            fx.burst(ch.x < b.x + s.cart ? b.x + s.cart : b.x + s.cart + b.w, y, fill(i, b.trait), 8, 90, 3, 0.4, 'square', 300);
         fx.shake(1.5 + Math.min(3, r.cut / 15), 0.2);
       } else {
         sfx('error');

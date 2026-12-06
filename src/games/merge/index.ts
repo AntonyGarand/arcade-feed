@@ -8,13 +8,14 @@ import { gestures } from '../../kits/gesture/gesture';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { glyphPath } from '../../kits/glyph/glyph';
 import { haptic, sfx } from '../../kits/sound/sound';
-import { KIND_NAMES, POWER_NAMES } from './names';
+import { KIND_NAMES, POWER_NAMES, TWIST_BLURBS } from './names';
 import {
   aim,
   BLAST,
   BOMB_MAX,
   CHAIN_S,
   CHAIN_TIERS,
+  CLOCK_BONUS,
   createLevel,
   drop,
   dropBudget,
@@ -23,8 +24,9 @@ import {
   FLOOR,
   floorOf,
   H,
+  insetAt,
   LINE,
-  OVERFLOW_S,
+  PEG_R,
   type PieceType,
   RADII,
   step,
@@ -58,12 +60,16 @@ export const merge: GameDef = {
         'Chaque taille a sa couleur et son symbole; la rangée du haut montre l’ordre jusqu’à l’objectif.',
       ),
       L(
-        'If fruit stays above the dashed line for 2 seconds, the jar overflows.',
-        'Si un fruit reste au-dessus de la ligne pointillée pendant 2 secondes, le bocal déborde.',
+        'If fruit stays above the dashed line for a moment (shorter at higher levels), the jar overflows.',
+        'Si un fruit reste au-dessus de la ligne pointillée un moment (moins longtemps aux niveaux élevés), le bocal déborde.',
       ),
       L(
         'Rainbow wildcards merge with any fruit; grey rocks never merge but crumble next to a merge; bombs clear small fruit and rocks.',
         'Les jokers arc-en-ciel fusionnent avec tout fruit; les roches grises ne fusionnent pas mais se brisent près d’une fusion; les bombes effacent petits fruits et roches.',
+      ),
+      L(
+        'Some jars are shaped, have pegs, wind that pushes falling fruit, or a clock; set jars start with fruit inside.',
+        'Certains bocaux ont une forme, des clous, du vent qui pousse les fruits ou une minuterie; les bocaux préparés contiennent déjà des fruits.',
       ),
       L(
         'Drag or point to aim, release or tap to drop. Keyboard: ← → or A D to aim, Space or ↓ to drop, P to pause.',
@@ -83,22 +89,30 @@ export const merge: GameDef = {
         `Reaching the goal in fewer drops earns ${DROP_BONUS} points per drop saved.`,
         `Atteindre l’objectif en moins de lâchers rapporte ${DROP_BONUS} points par lâcher épargné.`,
       ),
+      L(
+        `Against the clock, each second left is worth ${CLOCK_BONUS} points.`,
+        `Contre la montre, chaque seconde restante vaut ${CLOCK_BONUS} points.`,
+      ),
     ],
   }),
   stars: (d) =>
     byLevel(d, [
-      [300, 350],
-      [740, 860],
-      [620, 720],
-      [1350, 1580],
-      [1450, 1650],
+      [320, 380],
+      [760, 900],
+      [1350, 1650],
+      [1400, 1700],
+      [2650, 3000],
     ] as const),
   par: (d) => Math.round(dropBudget(d) * 1.6),
   pad: () => ({ left: leftRight(), right: [btn(' ', 'drop', L('Drop', 'Lâcher'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant({
+      id: [s.kind, s.layout?.id, s.twist].filter(Boolean).join(':'),
+      name: s.layout ? s.layout.name() : kindName,
+      blurb: s.twist ? TWIST_BLURBS[s.twist]() : kindBlurb,
+    });
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     let done = false;
@@ -116,6 +130,7 @@ export const merge: GameDef = {
         [
           L(`goal: size ${s.target + 1}`, `objectif : taille ${s.target + 1}`),
           P(s.drops, ['drop', 'drops'], ['lâcher', 'lâchers']),
+          Number.isFinite(s.clock) ? `${Math.ceil(s.clock)} s` : '',
           s.chain > 1 ? L(`chain ×${s.chain}`, `chaîne ×${s.chain}`) : '',
         ]
           .filter(Boolean)
@@ -328,7 +343,7 @@ export const merge: GameDef = {
       const warn = s.over > 0;
       g.fillStyle = c.bad;
       g.globalAlpha = warn ? 0.12 + 0.1 * Math.sin(arena.time * 14) : 0.05;
-      g.fillRect(s.left, top, s.right - s.left, LINE - top);
+      g.fillRect(s.left, top, s.right - s.left, s.line - top);
       g.globalAlpha = arena.dark ? 0.1 : 0.35;
       g.fillStyle = c.paper;
       g.fillRect(s.left + 4, top + 6, 3, FLOOR - top - 16);
@@ -359,7 +374,12 @@ export const merge: GameDef = {
       }
       // Next fruit, top right.
       const nr = Math.min(12, RADII[s.next]);
-      piece(g, s.nextType, s.next, W - 12 - nr, 18, nr, false);
+      if (s.blind) {
+        g.fillStyle = c.muted;
+        g.font = `800 16px ${arena.family}`;
+        g.textAlign = 'center';
+        g.fillText('?', W - 12 - nr, 24);
+      } else piece(g, s.nextType, s.next, W - 12 - nr, 18, nr, false);
       g.fillStyle = c.muted;
       g.font = `700 9px ${arena.family}`;
       g.textAlign = 'center';
@@ -370,13 +390,13 @@ export const merge: GameDef = {
       g.lineWidth = warn ? arena.lw * 1.2 : arena.lw * 0.6;
       g.setLineDash([6, 4]);
       g.beginPath();
-      g.moveTo(s.left, LINE);
-      g.lineTo(s.right, LINE);
+      g.moveTo(s.left, s.line);
+      g.lineTo(s.right, s.line);
       g.stroke();
       g.setLineDash([]);
       if (warn) {
         g.fillStyle = c.bad;
-        g.fillRect(s.left, LINE + 3, ((s.right - s.left) * s.over) / OVERFLOW_S, 4);
+        g.fillRect(s.left, s.line + 3, ((s.right - s.left) * s.over) / s.overflowS, 4);
       }
 
       for (const b of s.bodies) {
@@ -400,11 +420,47 @@ export const merge: GameDef = {
       g.lineCap = 'round';
       g.beginPath();
       g.moveTo(s.left, top);
-      g.lineTo(s.left, FLOOR);
-      g.lineTo(s.right, FLOOR);
+      for (let y = top; y <= FLOOR; y += 6) g.lineTo(s.left + insetAt(s, y), y);
+      g.lineTo(s.left + insetAt(s, FLOOR), FLOOR);
+      g.lineTo(s.right - insetAt(s, FLOOR), FLOOR);
+      for (let y = FLOOR; y >= top; y -= 6) g.lineTo(s.right - insetAt(s, y), y);
       g.lineTo(s.right, top);
       g.stroke();
       g.lineCap = 'butt';
+      // Shaped jars: the space outside the walls is filled in.
+      if (s.shape !== 'straight') {
+        g.fillStyle = c.cellAlt;
+        for (const side of [-1, 1]) {
+          const x0 = side < 0 ? s.left : s.right;
+          g.beginPath();
+          g.moveTo(x0, top);
+          for (let y = top; y <= FLOOR; y += 6) g.lineTo(x0 - side * insetAt(s, y), y);
+          g.lineTo(x0, FLOOR);
+          g.closePath();
+          g.fill();
+        }
+      }
+      // Pegs.
+      for (const p of s.pegs) arena.ball(g, p.x, p.y, PEG_R, c.muted, false);
+      // Wind: arrows above the jar pointing the way it blows.
+      if (s.wind && !done) {
+        g.strokeStyle = c.accent;
+        g.lineWidth = arena.lw * 0.8;
+        g.globalAlpha = 0.7;
+        const drift = ((arena.time * 40) % 40) * s.windDir;
+        for (let i = 0; i < 3; i++) {
+          const x = (s.left + s.right) / 2 + (i - 1) * 40 + drift * 0.3;
+          const y = LINE - 12;
+          g.beginPath();
+          g.moveTo(x - 8 * s.windDir, y);
+          g.lineTo(x + 8 * s.windDir, y);
+          g.lineTo(x + 4 * s.windDir, y - 4);
+          g.moveTo(x + 8 * s.windDir, y);
+          g.lineTo(x + 4 * s.windDir, y + 4);
+          g.stroke();
+        }
+        g.globalAlpha = 1;
+      }
 
       if (!done) {
         // Piece in hand, its drop guide down to where it would land, and a ghost there.
@@ -520,7 +576,8 @@ export const merge: GameDef = {
             for (const b of s.bodies)
               if (b.type === 'fruit' && b.k <= BOMB_MAX + 1) fx.ring(b.x, b.y, c.good, 4, RADII[b.k] * 1.6, 0.4, arena.lw);
         }
-        if (ev.merged || ev.power || ev.blasts.length) status();
+        if (ev.merged || ev.power || ev.blasts.length || (Number.isFinite(s.clock) && Math.ceil(s.clock + dt) !== Math.ceil(s.clock)))
+          status();
         if (s.biggest > biggest) {
           // A new size: its ladder slot lights up.
           biggest = s.biggest;

@@ -1,20 +1,21 @@
 import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
 import { dealKind, type Kind } from '../../core/variety';
+import { PACK, packAt, type Layout } from './pack';
 
 /** Board size per level: [columns, rows]. */
 export const sizeFor = (d: Difficulty) =>
   byLevel(d, [
     [7, 9],
     [8, 10],
-    [8, 11],
     [9, 11],
     [9, 12],
+    [10, 13],
   ] as const);
-export const minesFor = (d: Difficulty) => byLevel(d, [8, 12, 16, 20, 24]);
-export const livesFor = (d: Difficulty) => byLevel(d, [2, 2, 2, 1, 1]);
-/** Seconds to clear the board, counted from the first tap. */
-export const timeFor = (d: Difficulty) => byLevel(d, [60, 70, 80, 90, 100]);
+export const minesFor = (d: Difficulty) => byLevel(d, [8, 13, 19, 24, 31]);
+export const livesFor = (d: Difficulty) => byLevel(d, [2, 2, 1, 1, 1]);
+/** Seconds to clear the board, counted from the start of the run. */
+export const timeFor = (d: Difficulty) => byLevel(d, [60, 66, 74, 80, 92]);
 
 /** Points per safe cell opened. */
 export const CELL_POINTS = 5;
@@ -41,7 +42,7 @@ export const FREEZE_S = 5;
 export const SCOUT_CELLS = 3;
 export const TIME_S = 10;
 
-export type KindId = 'classic' | 'donut' | 'cross' | 'scatter' | 'treasure' | 'sprint';
+export type KindId = 'classic' | 'donut' | 'cross' | 'scatter' | 'treasure' | 'sprint' | 'pack' | 'fuse' | 'fading' | 'dense';
 export const KINDS: readonly (Kind & { id: KindId })[] = [
   { id: 'classic', weight: 1.2 },
   { id: 'donut' },
@@ -49,7 +50,30 @@ export const KINDS: readonly (Kind & { id: KindId })[] = [
   { id: 'scatter', min: 2 },
   { id: 'treasure' },
   { id: 'sprint', min: 3 },
+  { id: 'pack', weight: 1.5 },
+  { id: 'fuse', min: 2 },
+  { id: 'fading', min: 3 },
+  { id: 'dense', min: 4 },
 ];
+
+/** A second modifier stacked on the kind at Expert and Master. */
+export type TwistId = 'fading' | 'fuse' | 'tight' | 'denser';
+export const TWISTS: readonly TwistId[] = ['fading', 'fuse', 'tight', 'denser'];
+/** Twists that would repeat the kind. */
+export const twistsFor = (kind: KindId) =>
+  TWISTS.filter((t) => t !== kind && !(kind === 'dense' && t === 'denser') && !(kind === 'sprint' && t === 'tight'));
+/** Fading boards: an open number shows this long, then fades until tapped again. */
+export const FADE_S = 4;
+/** Fuses: safe cells lit with a fuse; open one in time for seconds back, or it burns and takes some. */
+export const FUSES = 3;
+export const FUSE_BACK_S = 3;
+export const FUSE_BURN_S = 8;
+/** The tight twist's share of the clock, and the denser twist's mines. */
+const TIGHT = 0.85;
+const DENSER = 1.15;
+/** Dense boards: this much smaller, with this many more mines for their size. */
+const DENSE_SIDE = 1;
+const DENSE_MINES = 1.12;
 /** Sprint boards start with this share of the clock, and every safe cell opened adds SPRINT_S. */
 const SPRINT_SHARE = 0.55;
 export const SPRINT_S = 0.5;
@@ -57,6 +81,16 @@ export const SPRINT_S = 0.5;
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** The second modifier (Expert and Master), or null. */
+  twist: TwistId | null;
+  /** The hand-made shape of a pack level. */
+  layout: Layout | null;
+  /** Fading boards: when each open number was last shown (board clock), -1 never. */
+  fading: boolean;
+  seen: number[];
+  /** Fused cells: where, and the clock time they burn at (a cell leaves the list when opened or burnt). */
+  fuses: { i: number; at: number }[];
+  fuseCount: number;
   cols: number;
   rows: number;
   /** Holes in the board's shape: not cells at all (never mines, never counted). */
@@ -78,6 +112,10 @@ export interface State {
   nb: number[][];
   /** Mines are laid on the first tap, so it is always safe. */
   placed: boolean;
+  /** Points per cell and per second scale by this, so smaller boards pay like the level's full one. */
+  scale: number;
+  /** Seconds left pay by this, so a shorter (or longer) clock pays like the level's full board. */
+  clockScale: number;
   /** Safe cells opened / to open. */
   opened: number;
   safe: number;
@@ -105,6 +143,9 @@ export interface Events {
   boom: boolean;
   /** Bonus cells opened this time. */
   bonus: { i: number; kind: Bonus }[];
+  /** Fused cells opened in time, and ones that burnt. */
+  defused: number[];
+  burnt: number[];
   /** The streak reached milestone `tier` (1-based) and unlocked `power`; cells the scout opened. */
   tier: number;
   power: Power | null;
@@ -113,7 +154,18 @@ export interface Events {
   over: boolean;
 }
 
-const none = (): Events => ({ opened: 0, boom: false, bonus: [], tier: 0, power: null, scouted: [], won: false, over: false });
+const none = (): Events => ({
+  opened: 0,
+  boom: false,
+  bonus: [],
+  defused: [],
+  burnt: [],
+  tier: 0,
+  power: null,
+  scouted: [],
+  won: false,
+  over: false,
+});
 
 /** Cells reachable from `from` through non-hole cells (8-way). */
 function reach(cols: number, rows: number, hole: boolean[], from: number): number {
@@ -178,12 +230,23 @@ function shape(kind: KindId, cols: number, rows: number, rng: Rng): boolean[] {
   return hole;
 }
 
+export interface LevelOptions {
+  /** Force the twist (null: none); by default Expert and Master deal one. */
+  twist?: TwistId | null;
+  /** Force a pack layout by id (pack levels). */
+  layout?: string;
+}
+
 /** An empty board in the kind's shape: the mines are laid out on the first tap. */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, opts: LevelOptions = {}): State {
   const kind = kindId ?? dealKind(rng, d, KINDS).id;
-  const [cols, rows] = sizeFor(d);
+  const layout = kind === 'pack' ? (PACK.find((p) => p.id === opts.layout) ?? rng.pick(packAt(d).length ? packAt(d) : PACK)) : null;
+  const twist = opts.twist !== undefined ? opts.twist : d >= 4 ? rng.pick(twistsFor(kind)) : null;
+  const [fc, fr] = sizeFor(d);
+  const cols = layout ? Math.max(...layout.rows.map((r) => r.length)) : kind === 'dense' ? fc - DENSE_SIDE : fc;
+  const rows = layout ? layout.rows.length : kind === 'dense' ? fr - DENSE_SIDE : fr;
   const n = cols * rows;
-  const hole = shape(kind, cols, rows, rng);
+  const hole = layout ? layout.rows.flatMap((r) => [...r.padEnd(cols, '.')].map((ch) => ch !== '#')) : shape(kind, cols, rows, rng);
   const nb: number[][] = [];
   for (let i = 0; i < n; i++) {
     const c = i % cols;
@@ -200,13 +263,22 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     nb.push(list);
   }
   const real = n - hole.filter(Boolean).length;
-  // The same share of mines as a full board.
-  const count = Math.round((minesFor(d) * real) / n);
-  const limit =
-    kind === 'sprint' ? Math.round(timeFor(d) * SPRINT_SHARE) : kind === 'treasure' ? Math.round(timeFor(d) * 0.92) : timeFor(d);
+  // The same share of mines as the level's full board (more on dense boards and with the denser twist).
+  const density = (minesFor(d) / (fc * fr)) * (kind === 'dense' ? DENSE_MINES : 1) * (twist === 'denser' ? DENSER : 1);
+  const count = Math.round(density * real);
+  // The clock scales with the safe cells to open (shaped and dense boards have fewer), with some
+  // extra on shaped boards: holes break up the cascades, so they take more taps per cell.
+  const base = ((timeFor(d) * (real - count)) / (fc * fr - minesFor(d))) * (1 + (1.5 * (n - real)) / n);
+  const limit = Math.round(base * (kind === 'sprint' ? SPRINT_SHARE : kind === 'treasure' ? 0.92 : 1) * (twist === 'tight' ? TIGHT : 1));
   return {
     d,
     kind,
+    twist,
+    layout,
+    fading: kind === 'fading' || twist === 'fading',
+    seen: new Array<number>(n).fill(-1),
+    fuses: [],
+    fuseCount: kind === 'fuse' || twist === 'fuse' ? FUSES : 0,
     cols,
     rows,
     hole,
@@ -223,6 +295,8 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     placed: false,
     opened: 0,
     safe: real - count,
+    scale: (fc * fr - minesFor(d)) / Math.max(1, real - count),
+    clockScale: timeFor(d) / base,
     lives: livesFor(d),
     limit,
     time: 0,
@@ -356,7 +430,7 @@ function place(s: State, first: number) {
   const spots = [...Array(n).keys()].filter((i) => !s.hole[i] && !near(i));
   for (let tries = 1; ; tries++) {
     // A very stubborn seed drops a mine now and then rather than dealing forever.
-    if (tries % 400 === 0 && s.count > 1) s.count--;
+    if (tries % 400 === 0 && s.count > 0) s.count--;
     s.rng.shuffle(spots);
     s.mine.fill(false);
     for (let k = 0; k < s.count; k++) s.mine[spots[k]] = true;
@@ -370,6 +444,10 @@ function place(s: State, first: number) {
   flood({ ...s, flag: first0.map(() => false) }, first0, first);
   const free = s.rng.shuffle([...Array(n).keys()].filter((i) => !s.hole[i] && !s.mine[i] && !first0[i]));
   for (let k = 0; k < s.clocks + s.gems && k < free.length; k++) s.bonus[free[k]] = k < s.clocks ? 'clock' : 'gem';
+  // Fuses on other safe cells, burning one after another across the clock.
+  const rest = free.slice(s.clocks + s.gems);
+  for (let k = 0; k < s.fuseCount && k < rest.length; k++)
+    s.fuses.push({ i: rest[k], at: s.time + (s.limit - s.time) * (0.3 + (0.45 * k) / Math.max(1, s.fuseCount - 1)) });
   s.placed = true;
 }
 
@@ -382,7 +460,7 @@ function around(s: State, i: number) {
 function finish(s: State, ev: Events) {
   if (s.opened === s.safe) {
     const left = Math.max(0, Math.ceil(s.limit - s.time));
-    s.score += left * TIME_POINTS + s.lives * LIFE_BONUS + (s.wrongFlags ? 0 : CLEAN_BONUS);
+    s.score += Math.round(left * TIME_POINTS * s.clockScale) + s.lives * LIFE_BONUS + (s.wrongFlags ? 0 : CLEAN_BONUS);
     s.done = true;
     ev.won = true;
   }
@@ -392,9 +470,16 @@ function finish(s: State, ev: Events) {
 function collect(s: State, cells: number[], ev: Events) {
   ev.opened += cells.length;
   s.opened += cells.length;
-  s.score += cells.length * CELL_POINTS;
+  s.score += Math.round(cells.length * CELL_POINTS * s.scale);
   if (s.kind === 'sprint') s.limit += cells.length * SPRINT_S;
   for (const j of cells) {
+    s.seen[j] = s.time;
+    const f = s.fuses.findIndex((x) => x.i === j);
+    if (f >= 0) {
+      s.fuses.splice(f, 1);
+      s.limit += FUSE_BACK_S;
+      ev.defused.push(j);
+    }
     const b = s.bonus[j];
     if (!b) continue;
     s.bonus[j] = '';
@@ -430,6 +515,8 @@ export function reveal(s: State, i: number): Events {
   if (!s.placed) place(s, i);
   let targets = [i];
   if (s.open[i]) {
+    // On a fading board, tapping an open cell shows it and its open neighbours again.
+    if (s.fading) for (const j of [i, ...s.nb[i]]) if (s.open[j]) s.seen[j] = s.time;
     const { hidden, marked } = around(s, i);
     if (!s.num[i] || marked !== s.num[i]) return ev;
     targets = hidden.filter((j) => !s.flag[j]);
@@ -473,6 +560,9 @@ export function toggleFlag(s: State, i: number): boolean {
   return true;
 }
 
+/** Fading boards: is the number on open cell `i` showing? */
+export const showing = (s: State, i: number) => !s.fading || s.done || (s.seen[i] >= 0 && s.time - s.seen[i] < FADE_S);
+
 /** Mines not yet flagged or gone off (can go negative with too many flags). */
 export const minesLeft = (s: State) => s.count - s.flag.filter(Boolean).length - s.boom.filter(Boolean).length;
 
@@ -488,6 +578,12 @@ export function tick(s: State, dt: number): Events {
   const run = Math.max(0, dt - s.freeze);
   s.freeze = Math.max(0, s.freeze - dt);
   s.time += run;
+  // A fuse that burns down takes seconds off the clock.
+  for (const f of s.fuses.filter((x) => s.time >= x.at)) {
+    s.fuses.splice(s.fuses.indexOf(f), 1);
+    s.limit -= FUSE_BURN_S;
+    ev.burnt.push(f.i);
+  }
   if (s.time >= s.limit) {
     s.time = s.limit;
     s.done = true;
