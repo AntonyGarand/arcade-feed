@@ -69,20 +69,16 @@ export const dig: GameDef = {
         'L’eau qui atteint une gemme la récolte : creusez un petit creux jusqu’à chacune.',
       ),
       L(
-        'Red lava eats water too, but hardens into rock where it’s hit. Moles crawl for your gems: dig at one to send it home, or wash it away.',
-        'La lave rouge mange aussi l’eau, mais durcit en roche là où elle est touchée. Les taupes rampent vers vos gemmes : creusez dessus pour les renvoyer, ou noyez-les.',
+        'Red lava eats water too, but hardens into rock where it’s hit. Moles crawl for your gems: dig at one to send it home, or wash it away. Some sludge spreads over time.',
+        'La lave rouge mange aussi l’eau, mais durcit en roche là où elle est touchée. Les taupes rampent vers vos gemmes : creusez dessus pour les renvoyer, ou noyez-les. Certaines boues s’étendent avec le temps.',
       ),
       L(
         `Keep the water pouring into the pipe: every ${STREAK_TIERS[0] * 5}% in one go unlocks a reward: harmless hazards, water points ×2, then a gem magnet.`,
         `Gardez l’eau qui coule dans le tuyau : chaque tranche de ${STREAK_TIERS[0] * 5} % d’un coup débloque une prime : dangers inoffensifs, points d’eau ×2, puis un aimant à gemmes.`,
       ),
       L(
-        'From Hard up, the dam holding the water bursts by itself after a while: have your tunnel ready. Some levels have two pockets, or sludge that spreads.',
-        'Dès Difficile, le barrage qui retient l’eau cède de lui-même après un moment : ayez votre tunnel prêt. Certains niveaux ont deux poches, ou de la boue qui s’étend.',
-      ),
-      L(
-        `Once the water is flowing, if it stays still for ${SETTLE_S} seconds while you don’t dig, the run ends.`,
-        `Une fois que l’eau coule, si elle reste immobile ${SETTLE_S} secondes sans que vous creusiez, la partie se termine.`,
+        `From Hard up, the dam holding the water bursts by itself after a while: have your tunnel ready. Once the water flows, if it stays still for ${SETTLE_S} seconds while you don’t dig, the run ends.`,
+        `Dès Difficile, le barrage qui retient l’eau cède de lui-même après un moment : ayez votre tunnel prêt. Une fois que l’eau coule, si elle reste immobile ${SETTLE_S} secondes sans que vous creusiez, la partie se termine.`,
       ),
     ],
     tips: [
