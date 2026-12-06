@@ -67,10 +67,9 @@ export const tower: GameDef = {
         'Les blocs dorés paient un bonus pour un parfait sur eux; les glacés dérapent; ceux d’acier glissent plus vite mais comptent double.',
       ),
       L(
-        'Some levels roll the tower on a cart, put girders in the block’s way, or hide the block over the tower.',
-        'Certains niveaux font rouler la tour sur un chariot, mettent des poutres sur le chemin du bloc ou le cachent au-dessus de la tour.',
+        'Miss the tower completely and it’s over. Some levels roll the tower on a cart, put girders in the block’s way, or hide the block over the tower.',
+        'Si le bloc rate complètement la tour, c’est terminé. Certains niveaux font rouler la tour sur un chariot, mettent des poutres sur le chemin du bloc ou le cachent au-dessus de la tour.',
       ),
-      L('Miss the tower completely and it’s over.', 'Si le bloc rate complètement la tour, c’est terminé.'),
       L(
         'Tap anywhere (or Space, Enter, ↓) to drop the block; P to pause.',
         'Touchez n’importe où (ou Espace, Entrée, ↓) pour lâcher le bloc; P pour la pause.',
