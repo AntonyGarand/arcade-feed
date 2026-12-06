@@ -281,7 +281,8 @@ describe('chain rules', () => {
       let t = 0;
       for (; t < 300 && !ev.lost; t += DT) ev = step(s, DT);
       expect(ev.lost, `level ${d}`).toBe(true);
-      expect(t).toBeGreaterThan(20);
+      // Even Master's quick push gives a few seconds before an untouched chain arrives.
+      expect(t).toBeGreaterThan(12);
       expect(s.chain.at(-1)!.p).toBeGreaterThanOrEqual(s.track.length);
       // Over: nothing moves any more.
       expect(step(s, DT).lost).toBe(false);
@@ -293,10 +294,13 @@ describe('chain rules', () => {
       const seeds = [1, 2, 3, 4, 5, 6].map((k) => k * 13 + d);
       const fast = seeds.map((seed) => autopilot(d, seed));
       const slow = seeds.map((seed) => autopilot(d, seed, 1.2));
-      for (const r of [...fast, ...slow]) {
+      // Master is meant to beat a slow hand some of the time; quick play still clears it.
+      const runs = d === 5 ? fast : [...fast, ...slow];
+      for (const r of runs) {
         expect(r.win, `level ${d}`).toBe(true);
         expect(r.s.popped).toBeGreaterThanOrEqual(countFor(d));
       }
+      if (d === 5) expect(slow.filter((r) => r.win).length, 'slow hand at Master').toBeGreaterThanOrEqual(2);
       const stars = fast.map((r) => starsFor(chain, d, true, r.s.score));
       const slowStars = slow.map((r) => starsFor(chain, d, true, r.s.score));
       expect(stars.filter((n) => n >= 2).length, `level ${d}`).toBeGreaterThanOrEqual(4);

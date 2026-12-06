@@ -47,12 +47,12 @@ const COIN_SLOW = 4;
 export const STREAK_TIERS = [3, 6, 10, 15, 21] as const;
 const REWARDS = ['slow', 'bomb', 'back', 'wild', 'bomb'] as const;
 export type Power = (typeof REWARDS)[number];
-/** Slow-mo: seconds, and the chain's speed while it runs. */
+/** Slow-mo: seconds, and the chain's speed while it runs (weaker at the top levels). */
 export const SLOW_S = 6;
-const SLOW_K = 0.35;
-/** Push-back: seconds, and how fast the chain rolls back. */
+const slowFor = (d: Difficulty) => byLevel(d, [0.35, 0.35, 0.45, 0.55, 0.7]);
+/** Push-back: seconds, and how fast the chain rolls back (slower at the top levels). */
 export const BACK_S = 1.6;
-const BACK_SPEED = 70;
+const backFor = (d: Difficulty) => byLevel(d, [70, 70, 60, 50, 35]);
 /** Surging chains: period (seconds) and swing of their speed around the usual. */
 const SURGE_T = 8;
 const SURGE_K = 0.8;
@@ -93,10 +93,10 @@ export const TWIST_FROM: Difficulty = 4;
 /** Chameleons: seconds between two colour changes. */
 export const CHAMELEON_S = 3;
 
-export const countFor = (d: Difficulty) => byLevel(d, [22, 34, 48, 62, 74]);
+export const countFor = (d: Difficulty) => byLevel(d, [22, 36, 54, 72, 90]);
 export const coloursFor = (d: Difficulty) => byLevel(d, [3, 4, 5, 6, 6]);
 /** Steady push of the chain, world units per second. */
-export const speedFor = (d: Difficulty) => byLevel(d, [8, 11.5, 15.5, 19.5, 23]);
+export const speedFor = (d: Difficulty) => byLevel(d, [8, 12.5, 18, 28, 44]);
 /** Turns of the spiral: fewer is a shorter track. */
 export const turnsFor = (d: Difficulty) => byLevel(d, [2.05, 1.85, 1.65, 1.48, 1.35]);
 /** Share of the track the chain rolls in quickly before slowing down. */
@@ -581,7 +581,7 @@ export function grant(s: State, p: Power) {
   else if (p === 'back') {
     s.back = BACK_S;
     // Don't let the quick roll-in undo it.
-    s.intro = Math.min(s.intro, head(s) - BACK_S * BACK_SPEED - D);
+    s.intro = Math.min(s.intro, head(s) - BACK_S * backFor(s.d) - D);
   } else s.power = p;
 }
 
@@ -623,8 +623,8 @@ function roll(s: State, dt: number, ev: Events) {
   const short = s.intro - head(s);
   let v = s.pace;
   if (s.surge) v *= 1 + SURGE_K * Math.sin((s.t / SURGE_T) * Math.PI * 2);
-  if (s.slow > 0) v *= SLOW_K;
-  s.speed = s.back > 0 ? -BACK_SPEED : short > 0 ? v + (INTRO_SPEED - v) * Math.max(0.12, Math.min(1, short / 90)) : v;
+  if (s.slow > 0) v *= slowFor(s.d);
+  s.speed = s.back > 0 ? -backFor(s.d) : short > 0 ? v + (INTRO_SPEED - v) * Math.max(0.12, Math.min(1, short / 90)) : v;
   const gaps = new Set<number>();
   for (let i = 0; i + 1 < c.length; i++) if (!touching(c[i], c[i + 1])) gaps.add(c[i].id);
   let i = 0;
