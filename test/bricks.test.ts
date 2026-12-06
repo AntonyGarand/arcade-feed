@@ -1,27 +1,38 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { _setLocaleForTests } from '../src/core/i18n';
 import { Rng } from '../src/core/rng';
-import { LEVELS } from '../src/core/types';
-import { kindsAt } from '../src/core/variety';
+import { LEVELS, type Difficulty } from '../src/core/types';
+import { kindsAt, type Kind } from '../src/core/variety';
+import { variantFor } from '../src/games/bricks/names';
+import { PACK, packAt } from '../src/games/bricks/pack';
 import {
   brickCount,
   createLevel,
+  DANGER_Y,
   grant,
   KINDS,
   launch,
   left,
   LIFE_BONUS,
   LIVES,
+  livesFor,
   PADDLE_Y,
+  solid,
   step,
+  TWISTS,
   W,
   type KindId,
+  type LevelOptions,
+  type State,
 } from '../src/games/bricks/rules';
 
 const DT = 1 / 60;
 
+afterEach(() => _setLocaleForTests('en'));
+
 /** Play with a paddle that tracks the ball (offset a little, so bounces vary). Returns the end state. */
-function autopilot(d: (typeof LEVELS)[number], seed: number, seconds = 900, kind?: KindId) {
-  const s = createLevel(d, new Rng(seed), kind);
+function autopilot(d: Difficulty, seed: number, seconds = 900, opts?: LevelOptions) {
+  const s = createLevel(d, new Rng(seed), opts);
   let end: 'cleared' | 'over' | '' = '';
   for (let t = 0; t < seconds && !end; t += DT) {
     // Follow the lowest ball on its way down.
@@ -34,23 +45,52 @@ function autopilot(d: (typeof LEVELS)[number], seed: number, seconds = 900, kind
   return { s, end };
 }
 
+/** Cleared by the autopilot on one of a few seeds (Master is meant to be lost now and then). */
+function clearable(d: Difficulty, opts: LevelOptions, seeds = 4) {
+  for (let seed = 0; seed < seeds; seed++) if (autopilot(d, 40 + seed, 900, opts).end === 'cleared') return true;
+  return false;
+}
+
+/** The parts of a dealt wall that must repeat from the same seed. */
+const snapshot = (s: State) => ({
+  kind: s.kind,
+  layout: s.layout,
+  twist: s.twist,
+  aim: s.aim,
+  bricks: s.bricks.map((b) => [b.x, b.y, b.hp, b.c, b.trait, b.cool]),
+});
+
 describe('bricks rules', () => {
-  it('deals the same wall from the same seed', () => {
-    const a = createLevel(3, new Rng(42));
-    const b = createLevel(3, new Rng(42));
-    expect(a.kind).toBe(b.kind);
-    expect(a.bricks).toEqual(b.bricks);
-    expect(left(a)).toBe(brickCount(3));
+  it('deals the same wall from the same seed, at every level', () => {
+    for (const d of LEVELS)
+      for (const seed of [1, 42, 977]) {
+        const a = createLevel(d, new Rng(seed));
+        const b = createLevel(d, new Rng(seed));
+        expect(snapshot(a), `${d} ${seed}`).toEqual(snapshot(b));
+      }
+    expect(left(createLevel(3, new Rng(42), { kind: 'wall' }))).toBe(brickCount(3));
   });
 
   it('gets harder: more rows, a narrower paddle and a faster ball', () => {
     for (const d of LEVELS.slice(1)) {
-      const lo = createLevel((d - 1) as typeof d, new Rng(1));
-      const hi = createLevel(d, new Rng(1));
-      expect(brickCount(d)).toBeGreaterThanOrEqual(brickCount((d - 1) as typeof d));
+      const lo = createLevel((d - 1) as Difficulty, new Rng(1), { kind: 'wall', twist: null });
+      const hi = createLevel(d, new Rng(1), { kind: 'wall', twist: null });
+      expect(brickCount(d)).toBeGreaterThan(brickCount((d - 1) as Difficulty));
       expect(hi.pw).toBeLessThan(lo.pw);
       expect(hi.speed).toBeGreaterThan(lo.speed);
+      expect(hi.window).toBeLessThanOrEqual(lo.window);
     }
+  });
+
+  it('stacks a twist from Expert up, never below', () => {
+    const seen = new Set<string>();
+    for (let seed = 0; seed < 80; seed++) {
+      for (const d of [1, 2, 3] as const) expect(createLevel(d, new Rng(seed)).twist).toBeNull();
+      const s = createLevel(5, new Rng(seed));
+      expect(s.twist).not.toBeNull();
+      seen.add(s.twist!);
+    }
+    expect(seen.size).toBe(TWISTS.length);
   });
 
   it('rests the ball on the paddle, then launches it upwards', () => {
@@ -64,7 +104,7 @@ describe('bricks rules', () => {
 
   it('can be cleared by a paddle that follows the ball, with the life bonus', () => {
     for (const d of LEVELS) {
-      const { s, end } = autopilot(d, 11 + d);
+      const { s, end } = autopilot(d, 11 + d, 900, { kind: 'wall' });
       expect(end, `level ${d}`).toBe('cleared');
       expect(left(s)).toBe(0);
       expect(s.score).toBeGreaterThanOrEqual(brickCount(d) * 10 + s.lives * LIFE_BONUS);
@@ -84,27 +124,41 @@ describe('bricks rules', () => {
     }
     expect(over).toBe(true);
     expect(lost).toBe(LIVES);
+    expect(livesFor(1)).toBe(LIVES);
     expect(s.balls[0].y).toBeGreaterThan(PADDLE_Y);
   });
 
-  it('deals every kind of wall with the same number of bricks to clear, and each can be cleared', () => {
-    for (const d of [3, 5] as const)
+  it('deals every generated kind with about the same bricks to clear (tough ones make up for room)', () => {
+    for (const d of LEVELS)
       for (const { id } of kindsAt(d, KINDS)) {
-        const s0 = createLevel(d, new Rng(9), id);
-        expect(left(s0), `${id} ${d}`).toBe(brickCount(d));
-        const { end } = autopilot(d, 20 + d, 900, id);
-        expect(end, `${id} level ${d}`).toBe('cleared');
+        if (id === 'pack') continue;
+        for (const seed of [9, 10, 11]) {
+          const s = createLevel(d, new Rng(seed), { kind: id, twist: null });
+          const hits = s.bricks.reduce((n, b) => n + (b.trait === 'steel' ? 0 : b.hp), 0);
+          expect(left(s), `${id} ${d}`).toBeGreaterThanOrEqual(brickCount(d) * 0.9);
+          expect(left(s), `${id} ${d}`).toBeLessThanOrEqual(brickCount(d));
+          expect(hits, `${id} ${d}`).toBeGreaterThanOrEqual(brickCount(d));
+        }
       }
+  });
+
+  it('lets the autopilot clear every kind at both ends of the levels that deal it', () => {
+    for (const k of KINDS as readonly Kind[])
+      for (const d of [k.min ?? 1, k.max ?? 5]) expect(clearable(d, { kind: k.id as KindId, twist: null }), `${k.id} ${d}`).toBe(true);
+  });
+
+  it('lets the autopilot clear Master with each twist', () => {
+    for (const twist of TWISTS) expect(clearable(5, { kind: 'wall', twist }), twist).toBe(true);
   });
 
   it('deals different kinds across seeds', () => {
     const seen = new Set<string>();
-    for (let seed = 0; seed < 60; seed++) seen.add(createLevel(4, new Rng(seed)).kind);
-    expect(seen.size).toBeGreaterThanOrEqual(5);
+    for (let seed = 0; seed < 80; seed++) seen.add(createLevel(4, new Rng(seed)).kind);
+    expect(seen.size).toBeGreaterThanOrEqual(8);
   });
 
   it('a long streak unlocks a wide paddle, then multiball', () => {
-    const s = createLevel(2, new Rng(4), 'wall');
+    const s = createLevel(2, new Rng(4), { kind: 'wall' });
     launch(s);
     const tiers: string[] = [];
     for (let t = 0; t < 300 && tiers.length < 2 && left(s); t += DT) {
@@ -116,7 +170,7 @@ describe('bricks rules', () => {
   });
 
   it('only loses a life once every ball has fallen', () => {
-    const s = createLevel(1, new Rng(6), 'wall');
+    const s = createLevel(1, new Rng(6), { kind: 'wall' });
     launch(s);
     grant(s, 'multi');
     expect(s.balls.length).toBe(3);
@@ -129,4 +183,120 @@ describe('bricks rules', () => {
     expect(s.lives).toBe(LIVES);
     expect(s.balls.length).toBe(2);
   });
+
+  it('lets the ball pass through a phantom brick while it is a ghost', () => {
+    const s = createLevel(3, new Rng(2), { kind: 'phantom' });
+    launch(s);
+    const b = s.bricks[0];
+    // Find a moment when this brick is a ghost.
+    while (solid(s, b)) s.t += 0.1;
+    s.t -= DT;
+    const ball = s.balls[0];
+    Object.assign(ball, { x: b.x + b.w / 2, y: b.y + b.h + 4, vx: 0, vy: -200 });
+    step(s, DT);
+    expect(s.bricks).toContain(b);
+    expect(b.hp).toBe(createLevel(3, new Rng(2), { kind: 'phantom' }).bricks[0].hp);
+    expect(ball.vy).toBeLessThan(0);
+  });
+
+  it('grows a broken brick back next to a standing one, but not alone', () => {
+    const s = createLevel(3, new Rng(2), { kind: 'regrow' });
+    launch(s);
+    s.balls[0] = { x: W / 2, y: PADDLE_Y - 30, vx: 0, vy: -1 };
+    const n = left(s);
+    // Break one brick in the middle of the wall: it comes back.
+    const mid = s.bricks.find((b) => b.row === 1 && b.col === 3)!;
+    Object.assign(mid, { hp: 1, trait: 'plain' });
+    const ball = { x: mid.x + mid.w / 2, y: mid.y + mid.h + 5, vx: 0, vy: -100 };
+    s.balls.push(ball);
+    step(s, DT);
+    expect(left(s)).toBe(n - 1);
+    s.balls = [{ x: W / 2, y: PADDLE_Y - 30, vx: 0, vy: -1 }];
+    let regrew = false;
+    for (let t = 0; t < 12 && !regrew; t += DT) {
+      s.balls[0].y = PADDLE_Y - 30;
+      regrew = step(s, DT).regrew;
+    }
+    expect(regrew).toBe(true);
+    expect(left(s)).toBe(n);
+    // A brick with no neighbours left never comes back.
+    s.bricks = s.bricks.filter((b) => b === s.bricks[0]);
+    s.sprouts = [];
+    const lone = s.bricks[0];
+    Object.assign(lone, { hp: 1, trait: 'plain' });
+    s.balls = [{ x: lone.x + lone.w / 2, y: lone.y + lone.h + 5, vx: 0, vy: -100 }];
+    expect(step(s, DT).cleared).toBe(true);
+  });
+
+  it('costs a life when the creeping wall reaches the line, and pushes it back up', () => {
+    const s = createLevel(3, new Rng(2), { kind: 'creep' });
+    launch(s);
+    s.drop = DANGER_Y - Math.max(...s.bricks.map((b) => b.y0 + b.h)) - 1;
+    s.creepIn = 0;
+    const ev = step(s, DT);
+    expect(ev.overrun).toBe(true);
+    expect(ev.lostLife).toBe(true);
+    expect(s.lives).toBe(livesFor(3) - 1);
+    expect(Math.max(...s.bricks.map((b) => b.y + b.h))).toBeLessThan(DANGER_Y - 40);
+  });
+
+  it('freezes the paddle when a turret bolt hits it', () => {
+    const s = createLevel(4, new Rng(2), { kind: 'turrets', twist: null });
+    expect(s.bricks.filter((b) => b.trait === 'turret').length).toBeGreaterThanOrEqual(2);
+    launch(s);
+    s.balls[0] = { x: 20, y: 30, vx: 0, vy: 1 };
+    let stunned = false;
+    for (let t = 0; t < 8 && !stunned; t += DT) {
+      s.target = s.bolts[0]?.x ?? s.px;
+      s.balls[0].y = 30;
+      stunned = step(s, DT).stunned;
+    }
+    expect(stunned).toBe(true);
+    const px = s.px;
+    s.target = px + 80;
+    step(s, DT);
+    expect(s.px).toBe(px);
+  });
+
+  it('has at least 12 well-formed hand-made walls with unique ids', () => {
+    expect(PACK.length).toBeGreaterThanOrEqual(12);
+    expect(new Set(PACK.map((p) => p.id)).size).toBe(PACK.length);
+    for (const p of PACK) {
+      expect(p.rows.length, p.id).toBeLessThanOrEqual(9);
+      expect(p.min, p.id).toBeLessThanOrEqual(p.max);
+      for (const r of p.rows) expect(r, p.id).toMatch(/^[.#TSBGU]{7}$/);
+    }
+  });
+
+  it('deals at least three hand-made walls at every level, each about the level’s size', () => {
+    for (const d of LEVELS) {
+      expect(packAt(d).length, `level ${d}`).toBeGreaterThanOrEqual(3);
+      for (const p of packAt(d)) {
+        const s = createLevel(d, new Rng(3), { kind: 'pack', layout: p.id, twist: null });
+        const hits = s.bricks.reduce((n, b) => n + (b.trait === 'steel' ? 0 : b.hp), 0);
+        expect(left(s), `${p.id} ${d}`).toBeGreaterThanOrEqual(brickCount(d) * 0.6);
+        expect(left(s), `${p.id} ${d}`).toBeLessThanOrEqual(brickCount(d) * 1.3);
+        expect(hits, `${p.id} ${d}`).toBeGreaterThanOrEqual(brickCount(d));
+      }
+    }
+  });
+
+  it('lets the autopilot clear every hand-made wall at both ends of its range', () => {
+    for (const p of PACK)
+      for (const d of [p.min, p.max]) expect(clearable(d, { kind: 'pack', layout: p.id, twist: null }), `${p.id} ${d}`).toBe(true);
+  });
+
+  for (const locale of ['en', 'fr'] as const)
+    it(`keeps every kind, wall and twist name short (${locale})`, () => {
+      _setLocaleForTests(locale);
+      for (const k of KINDS)
+        for (const layout of k.id === 'pack' ? PACK.map((p) => p.id) : [null])
+          for (const twist of [null, ...TWISTS]) {
+            const v = variantFor(k.id, layout, twist);
+            expect(v.name.length, `${k.id} ${layout}`).toBeGreaterThan(0);
+            expect(v.name.length, `${k.id} ${layout}`).toBeLessThanOrEqual(18);
+            expect(v.blurb!.length, `${k.id} ${layout} ${twist}`).toBeGreaterThan(0);
+            expect(v.blurb!.length, `${k.id} ${layout} ${twist}`).toBeLessThanOrEqual(60);
+          }
+    });
 });
