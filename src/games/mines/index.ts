@@ -8,7 +8,7 @@ import { DX, DY, gestures, keyDir, type Point } from '../../kits/gesture/gesture
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { haptic, sfx } from '../../kits/sound/sound';
 import { drawBonus, drawFlag, drawMine } from './draw';
-import { KIND_NAMES, POWER_NAMES } from './names';
+import { KIND_NAMES, POWER_NAMES, TWIST_BLURBS } from './names';
 import {
   CELL_POINTS,
   CLEAN_BONUS,
@@ -16,6 +16,9 @@ import {
   FREEZE_S,
   GEM_POINTS,
   createLevel,
+  FADE_S,
+  FUSE_BACK_S,
+  FUSE_BURN_S,
   SCOUT_CELLS,
   startCell,
   STREAK_S,
@@ -23,13 +26,11 @@ import {
   TIME_S,
   LIFE_BONUS,
   livesFor,
-  minesFor,
   minesLeft,
   reveal,
-  sizeFor,
+  showing,
   tick,
   TIME_POINTS,
-  timeFor,
   toggleFlag,
   type Events,
 } from './rules';
@@ -45,8 +46,7 @@ const LONG_S = 0.35;
 const TONE = [1, 2, 0, 4, 6, 5, 3, 7];
 
 /** Seconds a quick, sure player needs for a typical board (about one tap a second). */
-const strongFor = (d: Difficulty) => byLevel(d, [15, 25, 32, 36, 46]);
-const safeFor = (d: Difficulty) => sizeFor(d)[0] * sizeFor(d)[1] - minesFor(d);
+const strongFor = (d: Difficulty) => byLevel(d, [13, 21, 34, 42, 52]);
 
 export const mines: GameDef = {
   id: 'mines',
@@ -90,6 +90,10 @@ export const mines: GameDef = {
     ],
     tips: [
       L(
+        `Some fields have lit fuses on safe cells: open one in time for ${FUSE_BACK_S} s, or it burns ${FUSE_BURN_S} s off the clock. On fading fields, numbers fade after ${FADE_S} s: tap an open cell to see it and its neighbours again.`,
+        `Certains champs ont des mèches allumées sur des cases sûres : ouvrez-en une à temps pour ${FUSE_BACK_S} s, sinon elle brûle ${FUSE_BURN_S} s du chrono. Sur les champs à encre pâle, les chiffres pâlissent après ${FADE_S} s : touchez une case ouverte pour la revoir avec ses voisines.`,
+      ),
+      L(
         `Open cells quickly (under ${STREAK_S} s apart) for a streak: ${STREAK_TIERS[0]} freeze the clock ${FREEZE_S} s, ${STREAK_TIERS[1]} send a scout to open ${SCOUT_CELLS} safe cells, ${STREAK_TIERS[2]} add ${TIME_S} s.`,
         `Ouvrez des cases rapidement (moins de ${STREAK_S} s d’écart) pour une série : ${STREAK_TIERS[0]} gèlent le chrono ${FREEZE_S} s, ${STREAK_TIERS[1]} envoient un éclaireur ouvrir ${SCOUT_CELLS} cases sûres, ${STREAK_TIERS[2]} ajoutent ${TIME_S} s.`,
       ),
@@ -103,20 +107,25 @@ export const mines: GameDef = {
       ),
     ],
   }),
-  stars: (d) => {
-    const cells = safeFor(d) * CELL_POINTS;
-    const lives = livesFor(d);
-    return [
-      cells + (lives - 1) * LIFE_BONUS + (timeFor(d) - 2 * strongFor(d)) * TIME_POINTS,
-      // A quick player also finds the bonus cells and freezes the clock once.
-      cells + lives * LIFE_BONUS + CLEAN_BONUS + (timeFor(d) - strongFor(d) + CLOCK_S + FREEZE_S) * TIME_POINTS + GEM_POINTS,
-    ];
-  },
+  // ★★ for a clear at a steady pace; ★★★ for a quick, clean one that finds the bonus cells (about a
+  // tap a second, no wrong flag). Smaller boards pay per cell and per second like the full one.
+  stars: (d) =>
+    byLevel(d, [
+      [1100, 1440],
+      [1150, 1500],
+      [900, 1380],
+      [1100, 1550],
+      [1150, 1600],
+    ] as const),
   par: (d) => Math.round(strongFor(d) * 1.6),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant({
+      id: [s.kind, s.layout?.id, s.twist].filter(Boolean).join(':'),
+      name: s.layout ? s.layout.name() : kindName,
+      blurb: s.twist ? TWIST_BLURBS[s.twist]() : kindBlurb,
+    });
     const max = livesFor(ctx.difficulty);
     const arena = new Arena(ctx.root, W, H, () => draw());
     const cs = Math.floor(Math.min((W - 2 * PAD) / s.cols, (H - BAR - 2 * PAD) / s.rows));
@@ -188,7 +197,13 @@ export const mines: GameDef = {
         ctx.score(s.score);
         if (!ev.boom) sfx(ev.opened > 1 ? 'pop' : 'tick', { pitch: ev.opened > 1 ? Math.min(8, ev.opened / 4) : 0 });
         if (ev.opened > 1) fx.ring(cx, cy, c.accent, cs * 0.3, cs * (1.2 + Math.min(3, ev.opened / 8)), 0.45, arena.lw);
-        fx.text(cx, cy - cs * 0.4, `+${ev.opened * CELL_POINTS}`, ev.opened > 8 ? c.accent : c.fg, ev.opened > 8 ? 14 : 11);
+        fx.text(
+          cx,
+          cy - cs * 0.4,
+          `+${Math.round(ev.opened * CELL_POINTS * s.scale)}`,
+          ev.opened > 8 ? c.accent : c.fg,
+          ev.opened > 8 ? 14 : 11,
+        );
       }
       const centreOf = (i: number) => ({ x: ox + (i % s.cols) * cs + cs / 2, y: oy + Math.floor(i / s.cols) * cs + cs / 2 });
       for (const b of ev.bonus) {
@@ -199,6 +214,7 @@ export const mines: GameDef = {
         fx.text(p.x, p.y - cs * 0.6, b.kind === 'clock' ? `+${CLOCK_S} s` : `+${GEM_POINTS}`, col, 15, 1);
         sfx('coin', { pitch: b.kind === 'clock' ? 2 : 5 });
       }
+      fuses(ev);
       if (ev.opened && !ev.boom) comboPop(fx, cx + cs * 0.6, cy - cs * 0.6, s.streak, c.accent);
       if (ev.power) {
         const col = ev.power === 'freeze' ? c.p[5] : ev.power === 'scout' ? c.good : c.accent;
@@ -245,6 +261,23 @@ export const mines: GameDef = {
         ctx.score(s.score);
         ctx.win();
       } else if (ev.over) ctx.lose();
+    }
+
+    /** Fuses opened in time pay seconds back; burnt ones flare up and take seconds away. */
+    function fuses(ev: Pick<Events, 'defused' | 'burnt'>) {
+      const c = arena.colors;
+      for (const [cells, good] of [
+        [ev.defused, true],
+        [ev.burnt, false],
+      ] as const)
+        for (const i of cells) {
+          const x = ox + (i % s.cols) * cs + cs / 2;
+          const y = oy + Math.floor(i / s.cols) * cs + cs / 2;
+          fx.burst(x, y, good ? c.good : c.bad, 12, 120, 3, 0.5, 'spark', 0);
+          fx.text(x, y - cs * 0.6, good ? `+${FUSE_BACK_S} s` : `−${FUSE_BURN_S} s`, good ? c.good : c.bad, 15, 1);
+          sfx(good ? 'coin' : 'error');
+          if (!good) fx.shake(3, 0.25);
+        }
     }
 
     /** The run is over: on a lost board the hidden mines show up one after another. */
@@ -306,6 +339,20 @@ export const mines: GameDef = {
           const gold = s.bonus[i] && !s.flag[i];
           arena.block(g, x + 1.5, y + 1.5 + down, cs - 3, cs - 3 - down, gold ? mix(tile, c.p[3], 0.35) : tile, 4, !down);
           if (gold && !s.done) drawBonus(arena, g, mx, my + down, cs, s.bonus[i] === 'clock');
+          const fuse = s.done ? undefined : s.fuses.find((f) => f.i === i);
+          if (fuse) {
+            // A lit fuse: a ring that burns down, red and flickering near the end.
+            const left = Math.max(0, fuse.at - s.time);
+            const k = Math.min(1, left / 20);
+            g.strokeStyle = left < 5 ? c.bad : c.p[3];
+            g.lineWidth = arena.lw * 1.4;
+            g.globalAlpha = left < 5 ? 0.6 + 0.4 * Math.sin(arena.time * 14) : 1;
+            g.beginPath();
+            g.arc(mx, my + down, cs * 0.32, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * k);
+            g.stroke();
+            g.globalAlpha = 1;
+            arena.disc(g, mx, my + down, cs * 0.1, c.p[3]);
+          }
           const pop = since < 0 ? 0 : since < 0.3 ? Math.max(0.01, outBack(since / 0.3, 2.4)) : 1;
           if (s.flag[i]) {
             drawFlag(arena, g, mx, my, cs, won ? c.good : c.bad, pop);
@@ -328,6 +375,11 @@ export const mines: GameDef = {
         }
         // Open: the tray shows through; the number pops in as the ripple reaches it.
         const v = s.num[i];
+        if (v && !showing(s, i)) {
+          // A faded number: a faint dot shows the cell holds one.
+          arena.disc(g, mx, my, cs * 0.07, c.muted);
+          continue;
+        }
         if (v) {
           const k = outBack(Math.min(1, age[i] / 0.22), 2);
           if (k <= 0.01) continue;
@@ -464,6 +516,7 @@ export const mines: GameDef = {
         for (let i = 0; i < n; i++) if (age[i] < 1) age[i] = Math.min(1, age[i] + dt);
         arena.update(dt);
         const ev = tick(s, dt);
+        if (ev.burnt.length) fuses(ev);
         const secs = Math.ceil(s.limit - s.time);
         if (secs !== shown) {
           if (secs <= 5 && secs > 0 && !s.freeze) sfx('tick', { pitch: 5 - secs });
