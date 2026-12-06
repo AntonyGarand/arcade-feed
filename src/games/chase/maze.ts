@@ -14,16 +14,37 @@ export const PATH = 1;
 export const DOOR = 2;
 export const DEN = 3;
 
-/** The kinds of maze a level can deal. */
+/**
+ * The kinds of maze a level can deal. `garden` is a hand-made maze from the pack; the others are carved
+ * here, each with its own twist (see `rules.ts`).
+ */
 export const KINDS = [
-  { id: 'classic', weight: 2 },
-  { id: 'meadow' },
+  { id: 'classic', weight: 2, max: 3 },
+  { id: 'garden', weight: 2 },
+  { id: 'meadow', max: 4 },
   { id: 'tunnels' },
   { id: 'night', min: 2 },
   { id: 'hawks', min: 2 },
+  { id: 'gates', min: 2 },
+  { id: 'hungry', min: 2 },
   { id: 'ghosts', min: 3 },
+  { id: 'pincer', min: 3 },
+  { id: 'bog', min: 3 },
 ] as const satisfies readonly Kind[];
 export type KindId = (typeof KINDS)[number]['id'];
+
+/**
+ * A second modifier stacked on the kind of maze at Expert and Master, so top runs rarely repeat. A twist
+ * never doubles the kind's own trick.
+ */
+export const TWISTS = ['night', 'hungry', 'pincer', 'lean', 'bog', 'rush'] as const;
+export type TwistId = (typeof TWISTS)[number];
+
+/** Pick the twist for a level (only at Expert and Master). */
+export function dealTwist(d: Difficulty, rng: Rng, kind: KindId): TwistId | null {
+  if (d < 4) return null;
+  return rng.pick(TWISTS.filter((t) => t !== kind && !(t === 'pincer' && kind === 'hawks')));
+}
 
 /** Maze nodes across and down (the grid is twice as big, plus one). */
 export const sizeFor = (d: Difficulty) =>
@@ -37,10 +58,29 @@ export const sizeFor = (d: Difficulty) =>
 
 /** Chance to open each extra corridor (more loops, more escape routes); a meadow is far more open. */
 const loopsFor = (d: Difficulty, kind: KindId) =>
-  kind === 'meadow' ? byLevel(d, [0.6, 0.58, 0.55, 0.52, 0.5]) : byLevel(d, [0.34, 0.3, 0.28, 0.25, 0.22]);
+  kind === 'meadow' ? byLevel(d, [0.6, 0.56, 0.52, 0.48, 0.45]) : byLevel(d, [0.34, 0.3, 0.26, 0.22, 0.19]);
 
-/** Carve a mirrored, loopy maze with no dead ends; returns the grid. */
-export function carve(d: Difficulty, rng: Rng, kind: KindId) {
+/** A maze ready to play: its cells, the nest, the start, berries, cells without seeds, side passages. */
+export interface Layout {
+  cols: number;
+  rows: number;
+  grid: Uint8Array;
+  den: number;
+  start: number;
+  /** The cell above the nest's door. */
+  exit: number;
+  berries: number[];
+  /** Path cells dealt without a seed (besides the start and the side passages). */
+  bare: number[];
+  /** Rows with a side passage. */
+  tunnels: number[];
+}
+
+/**
+ * Carve a mirrored, loopy maze with no dead ends. Like the hand-made ones, extra loops go where they
+ * save the longest detour (a shortcut out of a long corridor), not into tiny squares.
+ */
+export function carve(d: Difficulty, rng: Rng, kind: KindId): Layout {
   const [nx, ny] = sizeFor(d);
   const cols = 2 * nx + 1;
   const rows = 2 * ny + 1;
@@ -85,6 +125,25 @@ export function carve(d: Difficulty, rng: Rng, kind: KindId) {
     }
   }
   // No dead ends: give every node with one exit a second one.
+  /** Node steps from node `a` to node `b` over open corridors. */
+  const detour = (a: number, b: number) => {
+    const dist = new Map([[a, 0]]);
+    const todo = [a];
+    for (let k = 0; k < todo.length; k++) {
+      const n = todo[k];
+      const [i, j] = [n % nx, Math.floor(n / nx)];
+      for (let q = 0; q < 4; q++) {
+        const [i2, j2] = [i + DX[q], j + DY[q]];
+        const m = j2 * nx + i2;
+        if (i2 < 0 || j2 < 0 || i2 >= nx || j2 >= ny || dist.has(m)) continue;
+        if (grid[cell(i, j) + DX[q] + DY[q] * cols] !== PATH) continue;
+        dist.set(m, dist.get(n)! + 1);
+        if (m === b) return dist.get(m)!;
+        todo.push(m);
+      }
+    }
+    return 99;
+  };
   const degree = (i: number, j: number) => [0, 1, 2, 3].filter((k) => grid[cell(i, j) + DX[k] + DY[k] * cols] === PATH).length;
   for (let j = 0; j < ny; j++)
     for (let i = 0; i < nx; i++) {
@@ -92,9 +151,14 @@ export function carve(d: Difficulty, rng: Rng, kind: KindId) {
       const shut = edges.filter((e) => grid[at(e)] === WALL && ends(e).includes(j * nx + i));
       open(rng.pick(shut));
     }
-  // Extra loops.
+  // Extra loops, likelier where the way round between the two ends is long.
   const p = loopsFor(d, kind);
-  for (const e of edges) if (grid[at(e)] === WALL && rng.chance(p)) open(e);
+  for (const e of edges) {
+    if (grid[at(e)] !== WALL) continue;
+    const [a, b] = ends(e);
+    const way = detour(a, b);
+    if (rng.chance(p * Math.min(1.6, Math.max(0.35, (way - 2) / 5)))) open(e);
+  }
 
   // The nest (three cells) and its door on top; a side passage on one row.
   const den = cell(ic, jm);
@@ -103,5 +167,11 @@ export function carve(d: Difficulty, rng: Rng, kind: KindId) {
   const rowsOk = rng.shuffle([...Array(ny).keys()].filter((j) => j > 0 && j < ny - 1 && j !== jm));
   const tunnels = rowsOk.slice(0, kind === 'tunnels' ? 3 : 1).map((j) => 2 * j + 1);
   for (const r of tunnels) grid[r * cols] = grid[r * cols + cols - 1] = PATH;
-  return { cols, rows, grid, den, nx, ny, ic, jm, cell, tunnels };
+  const berries = [
+    [0, 1],
+    [nx - 1, 1],
+    [0, ny - 2],
+    [nx - 1, ny - 2],
+  ].map(([i, j]) => cell(i, j));
+  return { cols, rows, grid, den, start: cell(ic, ny - 1), exit: cell(ic, jm - 1), berries, bare: [], tunnels };
 }

@@ -8,20 +8,17 @@ import { comboPop, comboTier } from '../../kits/combo/combo';
 import { haptic, sfx } from '../../kits/sound/sound';
 import { glyphPath } from '../../kits/glyph/glyph';
 import {
-  CLAIMED,
-  COLS,
   createLevel,
   DOUBLE_S,
+  EGG_POINTS,
   FREEZE_S,
   GEM_POINTS,
   goalFor,
   LIFE_BONUS,
-  LIVES,
   MARKER_SPEED,
   OVER_POINTS,
   parFor,
   percent,
-  ROWS,
   starGoals,
   step,
   stop,
@@ -29,10 +26,11 @@ import {
   STREAK_WINDOW,
   TIME_POINTS,
   turn,
-  WALL,
   type Power,
 } from './rules';
-import { KIND_NAMES, POWER_NAMES } from './names';
+import { CLAIMED, COLS, ROWS, WALL } from './field';
+import { POWER_NAMES, variantOf } from './names';
+import { drawFuse, drawItems } from './pieces';
 
 const CELL = 5;
 const W = COLS * CELL;
@@ -80,6 +78,10 @@ export const claim: GameDef = {
     ],
     tips: [
       L(
+        `Some fields burn your open lines with a fuse, hatch sparks from eggs (fence one in for ${EGG_POINTS}), or run against a clock. From Expert on, a twist joins in.`,
+        `Certains terrains brûlent vos lignes ouvertes avec une mèche, font éclore des étincelles d’œufs (enfermez-en un pour ${EGG_POINTS}) ou jouent contre la montre. Dès Expert, une variante s’ajoute.`,
+      ),
+      L(
         `Bigger captures pay more per percent. Each life left adds ${LIFE_BONUS}, each second under par ${TIME_POINTS}, each percent beyond the goal ${OVER_POINTS}.`,
         `Les grosses prises rapportent plus par pour cent. Chaque vie restante ajoute ${LIFE_BONUS}, chaque seconde sous la normale ${TIME_POINTS}, chaque pour cent au-delà de l’objectif ${OVER_POINTS}.`,
       ),
@@ -98,8 +100,7 @@ export const claim: GameDef = {
   pad: () => ({ left: 'dpad' }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s));
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     const rng = ctx.rng;
@@ -136,6 +137,7 @@ export const claim: GameDef = {
           L(`${pct}% claimed`, `${pct} % conquis`),
           L(`goal ${goalFor(s.d)}%`, `objectif ${goalFor(s.d)} %`),
           s.streak > 1 ? L(`streak ${s.streak}`, `série ${s.streak}`) : '',
+          s.limit ? L(`${Math.max(0, Math.ceil(s.limit - s.time))} s left`, `${Math.max(0, Math.ceil(s.limit - s.time))} s restantes`) : '',
         ]
           .filter(Boolean)
           .join(' · '),
@@ -248,36 +250,7 @@ export const claim: GameDef = {
       g.lineWidth = arena.lw * 0.7;
       g.stroke(paths.edges);
 
-      // Gems: bobbing hexagons waiting to be fenced in.
-      s.gems.forEach((i, n) => {
-        const bob = Math.sin(now * 3 + n * 1.7) * 1.2;
-        g.fillStyle = arena.tone(c.good).glow;
-        g.beginPath();
-        g.arc(cx(i), cy(i) + bob, 9 + Math.sin(now * 5 + n) * 1.2, 0, Math.PI * 2);
-        g.fill();
-        arena.gem(g, cx(i), cy(i) + bob, 6.5, c.good, (gg, r) => glyphPath(gg, 5, 0, 0, r));
-      });
-      // Mines: dark spiked balls with a blinking light.
-      for (const i of s.mines) {
-        const x = cx(i);
-        const y = cy(i);
-        g.strokeStyle = c.coal;
-        g.lineWidth = 1.6;
-        g.beginPath();
-        for (let k = 0; k < 8; k++) {
-          const a = (k * Math.PI) / 4;
-          g.moveTo(x + Math.cos(a) * 3, y + Math.sin(a) * 3);
-          g.lineTo(x + Math.cos(a) * 7.5, y + Math.sin(a) * 7.5);
-        }
-        g.stroke();
-        arena.ball(g, x, y, 5, c.coal);
-        if (Math.sin(now * 6 + i) > 0) {
-          g.fillStyle = c.bad;
-          g.beginPath();
-          g.arc(x, y, 1.8, 0, Math.PI * 2);
-          g.fill();
-        }
-      }
+      drawItems(arena, g, s, cx, cy);
 
       const [mx, my] = glide(prevPos, s.pos, moveAt, MARKER_SPEED);
       // The erased line, fading out in red.
@@ -305,6 +278,7 @@ export const claim: GameDef = {
         g.strokeStyle = c.fg;
         g.lineWidth = CELL * 0.45;
         g.stroke();
+        drawFuse(arena, g, s, cx, cy);
         g.lineCap = 'butt';
       }
 
@@ -445,6 +419,7 @@ export const claim: GameDef = {
       if (s.streak > 0) bars.push([s.streakLeft / STREAK_WINDOW, c.accent, `×${s.streak}`]);
       if (s.freeze > 0) bars.push([s.freeze / FREEZE_S, mix(c.bad, c.paper, 0.55), '❄']);
       if (s.double > 0) bars.push([s.double / DOUBLE_S, c.good, '×2']);
+      if (s.limit) bars.push([1 - s.time / s.limit, s.limit - s.time < 10 ? c.bad : c.fg, `${Math.max(0, Math.ceil(s.limit - s.time))}`]);
       g.font = `800 8px ${arena.family}`;
       g.textBaseline = 'middle';
       g.textAlign = 'left';
@@ -483,7 +458,8 @@ export const claim: GameDef = {
     });
 
     ctx.score(0);
-    ctx.lives(s.lives, LIVES);
+    ctx.lives(s.lives, s.maxLives);
+    let shownSecs = -1;
     status();
     return {
       draw,
@@ -573,6 +549,20 @@ export const claim: GameDef = {
           status();
           paths = null;
         } else if (s.streak === 0 && streak > 0) status();
+        for (const i of ev.eggs) {
+          fx.burst(cx(i), cy(i), c.paper, 12, 100, 3, 0.5, 'dot', 0);
+          fx.text(cx(i), cy(i) - 10, `+${EGG_POINTS}`, c.good, 12);
+        }
+        for (const i of ev.hatched) {
+          sfx('hit', { pitch: 2 });
+          fx.burst(cx(i), cy(i), c.bad, 14, 130, 3, 0.5, 'spark', 0);
+          fx.ring(cx(i), cy(i), c.bad, 3, 26, 0.4, arena.lw);
+        }
+        if (s.limit && Math.ceil(s.limit - s.time) !== shownSecs) {
+          shownSecs = Math.ceil(s.limit - s.time);
+          status();
+          if (shownSecs <= 5 && shownSecs > 0) sfx('tick');
+        }
         if (ev.boom >= 0) {
           const bx = cx(ev.boom);
           const by = cy(ev.boom);
@@ -590,7 +580,8 @@ export const claim: GameDef = {
         if (ev.lostLife) {
           ghost = [start, ...trail];
           ghostAt = now;
-          ctx.lives(s.lives, LIVES);
+          ctx.lives(s.lives, s.maxLives);
+          if (ev.burnt) fx.text(cx(s.pos), cy(s.pos) - 14, L('Burnt!', 'Brûlé!'), c.bad, 13);
           fx.shake(5, 0.35);
           fx.flash(c.bad, 0.3, 0.35);
           fx.burst(cx(ev.hitAt), cy(ev.hitAt), c.bad, 14, 130, 3, 0.5, 'spark', 0);

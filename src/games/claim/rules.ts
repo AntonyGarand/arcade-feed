@@ -1,13 +1,12 @@
 import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
 import { dealKind, type Kind } from '../../core/variety';
-import { DX, DY, type Dir } from '../../kits/gesture/gesture';
+import type { Dir } from '../../kits/gesture/gesture';
+import { biggestArea, CLAIMED, COLS, idx, isEdge, layField, N, nearest, next, OPEN, ROWS, solid, START, TRAIL, WALL } from './field';
+import { PACK, packAt } from './pack';
 
-/** The field in cells; the outer ring starts claimed. */
-export const COLS = 56;
-export const ROWS = 68;
-const N = COLS * ROWS;
-export const LIVES = 3;
+/** Lives at each level: Master gives one fewer. */
+export const livesFor = (d: Difficulty) => byLevel(d, [3, 3, 3, 3, 2]);
 /** Clear bonus: per life left, per second under par, per percent beyond the goal. */
 export const LIFE_BONUS = 100;
 export const TIME_POINTS = 5;
@@ -19,20 +18,25 @@ const SAFE_S = 1.6;
 /** How close (in cells) a spark must come to the drawing marker to hit it. */
 const TOUCH = 1.4;
 
-/** Cell values. Wall: claimed from the start (frame, notches); claimed: won by the player. */
-export const OPEN = 0;
-export const WALL = 1;
-export const CLAIMED = 2;
-export const TRAIL = 3;
-
-export const goalFor = (d: Difficulty) => byLevel(d, [65, 70, 72, 75, 78]);
-export const sparksFor = (d: Difficulty) => byLevel(d, [1, 1, 2, 2, 3]);
-export const crawlersFor = (d: Difficulty) => byLevel(d, [0, 1, 1, 2, 2]);
+export const goalFor = (d: Difficulty) => byLevel(d, [65, 72, 76, 80, 83]);
+export const sparksFor = (d: Difficulty) => byLevel(d, [1, 2, 2, 3, 3]);
+export const crawlersFor = (d: Difficulty) => byLevel(d, [0, 1, 2, 2, 3]);
 /** Spark speed along each axis, in cells per second (they fly diagonally). */
-export const sparkSpeedFor = (d: Difficulty) => byLevel(d, [8, 9, 10, 11, 12]);
-const crawlSpeedFor = (d: Difficulty) => byLevel(d, [0, 8, 9, 10, 11]);
+export const sparkSpeedFor = (d: Difficulty) => byLevel(d, [8, 10, 11.5, 12.5, 14]);
+const crawlSpeedFor = (d: Difficulty) => byLevel(d, [0, 8, 10, 11, 12]);
 /** Pre-claimed blocks along the edges, so every field has its own shape. */
-const notchesFor = (d: Difficulty) => byLevel(d, [0, 1, 2, 2, 3]);
+const notchesFor = (d: Difficulty) => byLevel(d, [0, 1, 2, 3, 3]);
+/** Stray mines on the fields that aren't minefields. */
+const strayMinesFor = (d: Difficulty) => byLevel(d, [0, 0, 1, 2, 3]);
+/** A fuse burns along an open line after this many seconds, at this many cells per second (the marker does 15). */
+const fuseDelayFor = (d: Difficulty) => byLevel(d, [2, 1.7, 1.5, 1.35, 1.2]);
+const fuseSpeedFor = (d: Difficulty) => byLevel(d, [18, 19, 20, 21.5, 23]);
+/** Seconds between two hatchings of an egg, and the most sparks eggs can add. */
+export const HATCH_S = 11;
+const HATCH_MAX = 3;
+export const EGG_POINTS = 60;
+/** The clock of a blitz field, in seconds. */
+const limitFor = (d: Difficulty) => byLevel(d, [80, 80, 85, 95, 100]);
 export const parFor = (d: Difficulty) => byLevel(d, [60, 70, 80, 90, 100]);
 /** Gems hidden in the open field: claim the ground under one to collect it. */
 export const gemsFor = (d: Difficulty) => byLevel(d, [2, 2, 3, 3, 3]);
@@ -51,27 +55,42 @@ export const FREEZE_S = 4;
 const STORM_FREEZE_S = 6;
 export const DOUBLE_S = 10;
 /** Seconds between two turns of a seeker spark towards the drawing marker. */
-const SEEK_S = 1.1;
+const seekFor = (d: Difficulty) => byLevel(d, [1.1, 1.1, 1, 0.9, 0.8]);
 
-/** The kinds of field a level can deal. */
+/**
+ * The kinds of field a level can deal. `handmade` is a field from the pack; `fuse` burns along open
+ * lines, `nest` has eggs that hatch sparks, `blitz` has a clock.
+ */
 export const KINDS = [
-  { id: 'open', weight: 2 },
+  { id: 'open', weight: 2, max: 3 },
+  { id: 'handmade', weight: 2 },
   { id: 'rocks' },
   { id: 'swarm', min: 2 },
   { id: 'minefield', min: 2 },
   { id: 'hunt', min: 2 },
+  { id: 'fuse', min: 2 },
+  { id: 'blitz', min: 2 },
   { id: 'comet', min: 3 },
+  { id: 'nest', min: 3 },
 ] as const satisfies readonly Kind[];
 export type KindId = (typeof KINDS)[number]['id'];
 
+/** A second modifier stacked on the kind at Expert and Master; never the kind's own trick. */
+export const TWISTS = ['fuse', 'blitz', 'mines', 'seeker', 'egg', 'crawler'] as const;
+export type TwistId = (typeof TWISTS)[number];
+const SAME: Partial<Record<TwistId, KindId>> = { fuse: 'fuse', blitz: 'blitz', mines: 'minefield', seeker: 'hunt', egg: 'nest' };
+
 /**
- * Two stars: a clear with a life to spare. Three: no life lost, mostly big captures, and a quarter of
- * the par time to spare. Set a little above the bare captures, since streak powers (double points)
- * and gems add to every kind of field.
+ * Two stars: a clear with a life to spare and some big captures. Three: no life lost, mostly big
+ * captures with a streak of double points or gems, and a good share of the par time to spare.
  */
 export const starGoals = (d: Difficulty): [number, number] => {
   const base = goalFor(d) * 10;
-  return [Math.round(base * 1.25) + 2 * LIFE_BONUS, Math.round(base * 1.5) + 3 * LIFE_BONUS + Math.round(parFor(d) * 0.25) * TIME_POINTS];
+  const lives = livesFor(d);
+  return [
+    Math.round(base * byLevel(d, [1.3, 1.4, 1.5, 1.6, 1.7])) + (lives - 1) * LIFE_BONUS,
+    Math.round(base * byLevel(d, [1.7, 1.9, 2.1, 2.25, 2.35])) + lives * LIFE_BONUS + Math.round(parFor(d) * 0.3) * TIME_POINTS,
+  ];
 };
 
 /** A spark: a point (in cells) bouncing diagonally inside the open area. */
@@ -96,9 +115,28 @@ interface Crawler {
   memo: number[];
 }
 
+/** An egg in the open: it hatches a spark every `HATCH_S` until a capture shuts it in. */
+interface Egg {
+  at: number;
+  t: number;
+}
+
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** The twist stacked on the kind (Expert and Master), and the hand-made field, if any. */
+  twist: TwistId | null;
+  field: string;
+  maxLives: number;
+  /** Fuse: whether lines burn, seconds the current line has been open, and how far the fuse has burnt (cells). */
+  fuse: boolean;
+  drawT: number;
+  burn: number;
+  eggs: Egg[];
+  hatched: number;
+  /** Seconds on the clock (0: no clock). */
+  limit: number;
+  seek: number;
   grid: Uint8Array;
   goal: number;
   /** Open cells at the start (the 100 %), and how many the player has claimed. */
@@ -139,61 +177,23 @@ export interface State {
   won: boolean;
 }
 
-export const idx = (c: number, r: number) => r * COLS + c;
-const solid = (v: number) => v === WALL || v === CLAIMED;
-export const START = idx(COLS >> 1, ROWS - 1);
-
-/** The neighbour of cell `i` in direction `d`, or -1 off the field. */
-export function next(i: number, d: Dir): number {
-  const c = (i % COLS) + DX[d];
-  const r = Math.floor(i / COLS) + DY[d];
-  return c < 0 || r < 0 || c >= COLS || r >= ROWS ? -1 : idx(c, r);
-}
-
-/** A claimed cell touching (8 ways) a cell that isn't: where the marker and the crawlers can go. */
-export function isEdge(s: State, i: number): boolean {
-  if (i < 0 || !solid(s.grid[i])) return false;
-  const c = i % COLS;
-  const r = Math.floor(i / COLS);
-  for (let dr = -1; dr <= 1; dr++)
-    for (let dc = -1; dc <= 1; dc++) {
-      const cc = c + dc;
-      const rr = r + dr;
-      if ((dc || dr) && cc >= 0 && rr >= 0 && cc < COLS && rr < ROWS && !solid(s.grid[idx(cc, rr)])) return true;
-    }
-  return false;
-}
-
-/** The nearest cell to `from` (4-way steps through any cell) that passes `ok`. */
-function nearest(from: number, ok: (i: number) => boolean): number {
-  const seen = new Uint8Array(N);
-  const todo = [from];
-  seen[from] = 1;
-  for (let k = 0; k < todo.length; k++) {
-    const i = todo[k];
-    if (ok(i)) return i;
-    for (let d = 0; d < 4; d++) {
-      const j = next(i, d as Dir);
-      if (j >= 0 && !seen[j]) {
-        seen[j] = 1;
-        todo.push(j);
-      }
-    }
-  }
-  return from;
-}
-
 /**
- * Deal a field: its kind, the claimed frame, a few seeded notches, rocks, mines and gems, sparks in the
- * upper part and crawlers on top.
+ * Deal a field: its kind (and twist from Expert up), the claimed frame, a few seeded notches, rocks,
+ * mines and gems, sparks in the upper part and crawlers on top. A hand-made field brings its own
+ * shape and setup. Tests can force the kind, the twist and the field.
  */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
-  const kind = kindId ?? dealKind(rng, d, KINDS).id;
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, opts: { twist?: TwistId | null; field?: string } = {}): State {
+  const kind = opts.field ? 'handmade' : (kindId ?? dealKind(rng, d, KINDS).id);
+  const twist = opts.twist !== undefined ? opts.twist : d >= 4 ? rng.pick(TWISTS.filter((t) => SAME[t] !== kind)) : null;
   const grid = new Uint8Array(N);
   for (let r = 0; r < ROWS; r++)
     for (let c = 0; c < COLS; c++) if (r === 0 || c === 0 || r === ROWS - 1 || c === COLS - 1) grid[idx(c, r)] = WALL;
   const mid = COLS >> 1;
-  for (let k = 0; k < notchesFor(d); k++) {
+  const hand = kind === 'handmade' ? (PACK.find((f) => f.id === opts.field) ?? rng.pick(packAt(d))) : null;
+  const laid = hand ? layField(hand, grid) : null;
+  // Like the hand-made fields, a generated one is often symmetric: each notch gets a mirror twin.
+  const twins = !hand && d >= 2 && rng.chance(0.5);
+  for (let k = 0; k < (hand ? 0 : notchesFor(d)); k++) {
     const side = rng.int(0, 3);
     const along = side % 2 === 0 ? COLS : ROWS;
     const len = rng.int(7, 14);
@@ -206,6 +206,7 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
         const c = side === 0 || side === 2 ? a + t : side === 1 ? COLS - 1 - u : u;
         const r = side === 1 || side === 3 ? a + t : side === 0 ? u : ROWS - 1 - u;
         grid[idx(c, r)] = WALL;
+        if (twins) grid[idx(COLS - 1 - c, r)] = WALL;
       }
   }
   /** No wall cell within `m` cells of (c, r)? */
@@ -249,18 +250,34 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     }
     return out;
   };
-  const mineCount = kind === 'minefield' ? byLevel(d, [4, 5, 6, 7, 8]) : d >= 4 && kind !== 'comet' ? 2 : 0;
-  const mines = scatter(mineCount, []);
-  const gems = scatter(gemsFor(d), mines);
+  const mineCount =
+    (kind === 'minefield' ? byLevel(d, [4, 6, 8, 9, 10]) : hand || kind === 'comet' ? 0 : strayMinesFor(d)) + (twist === 'mines' ? 3 : 0);
+  const mines = [...(laid?.mines ?? []), ...scatter(mineCount, laid?.mines ?? [])];
+  const gems = laid ? laid.gems : scatter(gemsFor(d), mines);
+  const eggs = laid?.eggs ?? [];
+  if (kind === 'nest') eggs.push(...scatter(d >= 5 ? 3 : 2, [...mines, ...gems]));
+  if (twist === 'egg') eggs.push(...scatter(1, [...mines, ...gems, ...eggs]));
   let open0 = 0;
   for (const v of grid) if (v === OPEN) open0++;
   // Enemy mix: a swarm of slow sparks, fewer comets that fly fast, or a seeker that hunts your line.
-  const sparkN = kind === 'swarm' ? sparksFor(d) + 2 : kind === 'comet' ? Math.max(1, sparksFor(d) - 1) : sparksFor(d);
+  const sparkN = kind === 'swarm' ? sparksFor(d) + 2 : kind === 'comet' || kind === 'nest' ? Math.max(1, sparksFor(d) - 1) : sparksFor(d);
   const speed = sparkSpeedFor(d) * (kind === 'swarm' ? 0.65 : kind === 'comet' ? 1.45 : 1);
-  const crawlN = kind === 'swarm' ? Math.max(0, crawlersFor(d) - 1) : crawlersFor(d);
+  const crawlN =
+    (hand ? hand.crawlers : kind === 'swarm' ? Math.max(0, crawlersFor(d) - 1) : crawlersFor(d)) + (twist === 'crawler' ? 1 : 0);
+  const lives = livesFor(d);
   const s: State = {
     d,
     kind,
+    twist,
+    field: hand?.id ?? '',
+    maxLives: lives,
+    fuse: kind === 'fuse' || twist === 'fuse',
+    drawT: 0,
+    burn: 0,
+    eggs: eggs.map((at, k) => ({ at, t: HATCH_S + k * 3 })),
+    hatched: 0,
+    limit: kind === 'blitz' || twist === 'blitz' ? limitFor(d) : 0,
+    seek: seekFor(d),
     grid,
     goal: goalFor(d),
     open0,
@@ -276,7 +293,7 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     sparkSpeed: speed,
     crawlers: [],
     crawlSpeed: crawlSpeedFor(d),
-    lives: LIVES,
+    lives,
     safe: 0,
     time: 0,
     score: 0,
@@ -297,23 +314,34 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) if (grid[idx(c + dc, r + dr)] !== OPEN) return false;
     return true;
   };
-  for (let k = 0; k < sparkN; k++) {
-    let c = mid;
-    let r = 12;
-    for (let tries = 0; tries < 200; tries++) {
-      c = rng.int(4, COLS - 5);
-      r = rng.int(6, Math.floor(ROWS * 0.55));
-      if (roomy(c, r)) break;
-    }
-    const seek = kind === 'hunt' && k === 0;
+  const add = (c: number, r: number, seek: boolean) => {
     const v = seek ? s.sparkSpeed * 0.85 : s.sparkSpeed;
     const spark: Spark = { x: c + 0.5, y: r + 0.5, vx: rng.chance(0.5) ? v : -v, vy: rng.chance(0.5) ? v : -v };
-    if (seek) Object.assign(spark, { seek, aim: SEEK_S });
+    if (seek) Object.assign(spark, { seek, aim: s.seek });
     s.sparks.push(spark);
+  };
+  if (laid) {
+    for (const i of laid.sparks) add(i % COLS, Math.floor(i / COLS), false);
+    for (const i of laid.seekers) add(i % COLS, Math.floor(i / COLS), true);
+  } else
+    for (let k = 0; k < sparkN; k++) {
+      let c = mid;
+      let r = 12;
+      for (let tries = 0; tries < 200; tries++) {
+        c = rng.int(4, COLS - 5);
+        r = rng.int(6, Math.floor(ROWS * 0.55));
+        if (roomy(c, r)) break;
+      }
+      add(c, r, kind === 'hunt' && k === 0);
+    }
+  if (twist === 'seeker') {
+    const k = s.sparks.find((x) => !x.seek) ?? s.sparks[0];
+    Object.assign(k, { seek: true, aim: s.seek });
   }
   for (let k = 0; k < crawlN; k++) {
-    const pos = nearest(idx(mid + (k ? -2 : 2), 0), (i) => isEdge(s, i));
-    s.crawlers.push({ pos, dir: k ? 3 : 1, hand: k ? -1 : 1, acc: 0, memo: [] });
+    // Two start near the top middle, a third further along the top edge.
+    const pos = nearest(idx(mid + (k === 2 ? 14 : k ? -2 : 2), 0), (i) => isEdge(s, i));
+    s.crawlers.push({ pos, dir: k % 2 ? 3 : 1, hand: k % 2 ? -1 : 1, acc: 0, memo: [] });
   }
   return s;
 }
@@ -350,6 +378,12 @@ export interface StepEvents {
   defused: number[];
   /** A mine went off under the marker (cell), or -1. */
   boom: number;
+  /** Eggs shut in by a capture (cells); eggs that hatched a spark this step (cells). */
+  eggs: number[];
+  hatched: number[];
+  /** The fuse reached the marker, or the clock ran out. */
+  burnt: boolean;
+  timeUp: boolean;
   /** The shield absorbed a hit this step (at `hitAt`). */
   shielded: boolean;
   /** A streak milestone reached this step (1-based) and what it unlocked; 0 for none. */
@@ -359,33 +393,6 @@ export interface StepEvents {
   bonus: number;
   won: boolean;
   over: boolean;
-}
-
-/** The largest 4-connected open area, as a mask. */
-function biggestArea(s: State): Uint8Array {
-  const label = new Int32Array(N);
-  let best = 0;
-  let bestSize = 0;
-  let n = 0;
-  for (let i = 0; i < N; i++) {
-    if (s.grid[i] !== OPEN || label[i]) continue;
-    n++;
-    label[i] = n;
-    const todo = [i];
-    for (let k = 0; k < todo.length; k++)
-      for (let d = 0; d < 4; d++) {
-        const j = next(todo[k], d as Dir);
-        if (j >= 0 && s.grid[j] === OPEN && !label[j]) {
-          label[j] = n;
-          todo.push(j);
-        }
-      }
-    if (todo.length > bestSize) {
-      bestSize = todo.length;
-      best = n;
-    }
-  }
-  return Uint8Array.from(label, (l) => (l === best && best ? 1 : 0));
 }
 
 /** Close the trail: claim it, then every open cell no spark can reach. */
@@ -414,6 +421,7 @@ function capture(s: State, ev: StepEvents) {
   s.claimed += fresh.length;
   s.trail = [];
   s.drawing = false;
+  s.burn = s.drawT = 0;
   s.dir = -1;
   const pct = (fresh.length / s.open0) * 100;
   ev.fresh = fresh;
@@ -425,7 +433,9 @@ function capture(s: State, ev: StepEvents) {
   ev.defused = s.mines.filter((i) => s.grid[i] === CLAIMED);
   s.gems = s.gems.filter((i) => s.grid[i] !== CLAIMED);
   s.mines = s.mines.filter((i) => s.grid[i] !== CLAIMED);
-  ev.gain += ev.gems.length * GEM_POINTS + ev.defused.length * MINE_POINTS;
+  ev.eggs = s.eggs.filter((e) => s.grid[e.at] === CLAIMED).map((e) => e.at);
+  s.eggs = s.eggs.filter((e) => s.grid[e.at] !== CLAIMED);
+  ev.gain += ev.gems.length * GEM_POINTS + ev.defused.length * MINE_POINTS + ev.eggs.length * EGG_POINTS;
   s.score += ev.gain;
   if (pct >= STREAK_MIN_PCT) addStreak(s, ev);
   // Claimed ground can swallow the marker or cut it off on a small pocket: move it to the edge of the
@@ -494,6 +504,7 @@ function moveMarker(s: State, ev: StepEvents) {
       s.drawing = true;
       s.start = s.pos;
       s.trail = [];
+      s.burn = s.drawT = 0;
       ev.started = true;
     } else if (!isEdge(s, j)) {
       s.dir = -1;
@@ -588,6 +599,10 @@ export function step(s: State, dt: number): StepEvents {
     gems: [],
     defused: [],
     boom: -1,
+    eggs: [],
+    hatched: [],
+    burnt: false,
+    timeUp: false,
     shielded: false,
     tier: 0,
     unlocked: null,
@@ -613,21 +628,25 @@ export function step(s: State, dt: number): StepEvents {
   if (s.freeze > 0) s.freeze = Math.max(0, s.freeze - dt);
   else {
     for (const k of s.sparks) {
-      if (k.seek && (k.aim = (k.aim ?? SEEK_S) - dt) <= 0) {
-        k.aim = SEEK_S;
+      if (k.seek && (k.aim = (k.aim ?? s.seek) - dt) <= 0) {
+        k.aim = s.seek;
         if (s.drawing) aimAt(k, s.pos);
       }
       moveSpark(s, k, dt);
     }
     for (const cr of s.crawlers) for (cr.acc += dt * s.crawlSpeed; cr.acc >= 1; cr.acc--) moveCrawler(s, cr);
+    hatch(s, dt, ev);
+    if (s.fuse && s.drawing && (s.drawT += dt) > fuseDelayFor(s.d)) s.burn += fuseSpeedFor(s.d) * dt;
   }
   // A mine goes off once, whatever happens next.
   if (ev.boom >= 0) s.mines = s.mines.filter((i) => i !== ev.boom);
-  const at = ev.boom >= 0 ? ev.boom : hit(s);
+  ev.burnt = s.fuse && s.drawing && s.safe <= 0 && s.burn >= s.trail.length;
+  const at = ev.boom >= 0 ? ev.boom : ev.burnt ? s.pos : hit(s);
   if (at >= 0 && s.shield > 0) {
     // The shield takes the hit: the line stays, and the marker is safe for a moment.
     s.shield--;
     s.safe = SAFE_S;
+    if (ev.burnt) s.burn = s.drawT = 0;
     ev.shielded = true;
     ev.hitAt = at;
   } else if (at >= 0) {
@@ -639,6 +658,7 @@ export function step(s: State, dt: number): StepEvents {
     s.trail = [];
     if (s.drawing) s.pos = s.start;
     s.drawing = false;
+    s.burn = s.drawT = 0;
     s.dir = -1;
     s.safe = SAFE_S;
     if (s.lives <= 0) {
@@ -646,5 +666,22 @@ export function step(s: State, dt: number): StepEvents {
       ev.over = true;
     }
   }
+  if (s.limit && s.time >= s.limit && !s.over) {
+    s.over = true;
+    ev.over = ev.timeUp = true;
+  }
   return ev;
+}
+
+/** Eggs count down and hatch a spark (a few at most); the new spark flies off a different way each time. */
+function hatch(s: State, dt: number, ev: StepEvents) {
+  for (const e of s.eggs) {
+    if ((e.t -= dt) > 0) continue;
+    e.t = HATCH_S;
+    if (s.hatched >= HATCH_MAX) continue;
+    const v = s.sparkSpeed;
+    const n = s.hatched++;
+    s.sparks.push({ x: (e.at % COLS) + 0.5, y: Math.floor(e.at / COLS) + 0.5, vx: n % 2 ? v : -v, vy: n % 4 < 2 ? -v : v });
+    ev.hatched.push(e.at);
+  }
 }

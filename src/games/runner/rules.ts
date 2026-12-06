@@ -1,46 +1,41 @@
 import type { Rng } from '../../core/rng';
-import { byLevel, type Difficulty } from '../../core/types';
-import { dealKind, type Kind } from '../../core/variety';
+import type { Difficulty } from '../../core/types';
+import { dealKind } from '../../core/variety';
+import {
+  BAR_GAP,
+  BARREL,
+  BIRD_H,
+  birdX,
+  buildTrack,
+  type Coin,
+  COIN_R,
+  dealTwist,
+  DIVE_S,
+  DUCK_H,
+  GRAVITY,
+  JUMP,
+  KINDS,
+  type KindId,
+  livesFor,
+  LOW_BIRD,
+  type Obstacle,
+  PH,
+  PW,
+  speedAt,
+  SPRING,
+  SWIPE_DUCK_S,
+  type TwistId,
+} from './track';
 
-/** Playfield in world units (the canvas scales it to the card). */
-export const W = 260;
-export const H = 310;
-/** Screen height of the running surface. */
-export const GROUND = 250;
-/** The runner stays at this screen x; the track scrolls past. */
-export const RX = 58;
-/** Runner box: width, standing and ducking heights. */
-export const PW = 18;
-const PH = 30;
-const DUCK_H = 15;
-/** Overhead bars leave this much room above the ground: enough to duck under, not to stand. */
-export const BAR_GAP = 21;
-export const COIN_R = 6;
-const GRAVITY = 1900;
-/** Take-off speed of a jump; letting go early cuts the climb to `CUT`. */
-const JUMP = 640;
+/** Letting go of jump early cuts the climb to `CUT`. */
 const CUT = 240;
 /** Ducking in the air slams you down at this speed. */
 const SLAM = 700;
-/** A swipe down keeps you ducked this long (a held ↓ for as long as it's held). */
-const SWIPE_DUCK_S = 0.6;
 /** A fresh hop lower than this is undone by a duck. */
 const HOP_UNDO = 40;
 const INVULNERABLE_S = 1.3;
 /** Falling this far into a pit costs a heart. */
 const PIT_DEPTH = 46;
-/** Reaction time we allow between landing and the next obstacle, in seconds. */
-const REACT_S = 0.42;
-
-/** A spring pad's launch speed (much higher than a jump), and its width. */
-const SPRING = 860;
-export const SPRING_W = 22;
-/** Seconds a spring launch stays above the ground. */
-const SPRING_AIR = (2 * SPRING) / GRAVITY;
-/** Bird box: width and height. Low birds fly at `LOW_BIRD` (jump them), high ones at `BAR_GAP` (duck them). */
-const BIRD_W = 18;
-export const BIRD_H = 12;
-const LOW_BIRD = 4;
 /** Seconds a duck lasts once under a tunnel's roof (refreshed while under it). */
 const TUNNEL_HOLD = 0.25;
 
@@ -56,93 +51,13 @@ export const MAGNET_R = 26;
 
 export const COIN_POINTS = 10;
 export const LIFE_BONUS = 100;
-/** Coins in a group (an arc over an obstacle, or a line under a bar). */
-const GROUP = 5;
-
-/** Track length to run (faster kinds run a longer track in the same time). */
-export const lengthFor = (d: Difficulty) => byLevel(d, [5200, 6400, 7600, 8800, 10000]);
-/** Running speed at the start; it climbs by `RAMP` by the finish line. */
-export const speedFor = (d: Difficulty) => byLevel(d, [175, 195, 215, 235, 255]);
-const RAMP = 0.3;
-export const livesFor = (d: Difficulty) => byLevel(d, [3, 3, 3, 2, 2]);
-/** City obstacles by level: low blocks always, pits from Medium, overhead bars from Hard. */
-const cityPieces = (d: Difficulty): Piece[] =>
-  byLevel<Piece[]>(d, [
-    ['block'],
-    ['block', 'block', 'pit'],
-    ['block', 'pit', 'bar'],
-    ['block', 'pit', 'pit', 'bar'],
-    ['block', 'pit', 'bar', 'bar'],
-  ]);
-/** Extra room between obstacles, in seconds of running (less is denser). */
-export const slackFor = (d: Difficulty) => byLevel(d, [0.9, 0.7, 0.5, 0.35, 0.25]);
-/** Coin groups on offer. */
-const groupsFor = (d: Difficulty) => byLevel(d, [8, 9, 10, 11, 12]);
-export const coinsFor = (d: Difficulty) => groupsFor(d) * GROUP;
-
-/** The kinds of run a level can deal. */
-export const KINDS = [
-  { id: 'city', weight: 2 },
-  { id: 'woods' },
-  { id: 'springs', min: 2 },
-  { id: 'underpass', min: 3 },
-  { id: 'sprint', min: 2 },
-] as const satisfies readonly Kind[];
-export type KindId = (typeof KINDS)[number]['id'];
-
-/** What each kind of run throws at you. */
-function piecesFor(kind: KindId, d: Difficulty): Piece[] {
-  switch (kind) {
-    case 'woods':
-      return d === 1 ? ['block', 'block', 'bird'] : ['block', 'pit', 'bird', 'bird'];
-    case 'springs':
-      return [...cityPieces(d).filter((p) => p !== 'bar'), 'spring', 'spring'];
-    case 'underpass':
-      return d >= 4 ? ['block', 'pit', 'bar', 'tunnel', 'tunnel'] : ['block', 'block', 'bar', 'tunnel', 'tunnel'];
-    case 'sprint':
-      return ['block', 'block', 'pit'];
-    default:
-      return cityPieces(d);
-  }
-}
-/** A sprint runs a fifth faster (on a track a fifth longer). */
-const paceOf = (kind: KindId) => (kind === 'sprint' ? 1.2 : 1);
-
-/**
- * A piece of track: a crate (`block`), a hole (`pit`; a wide chasm after a spring), a hanging `bar`,
- * a long low `tunnel` (stay ducked), a `spring` pad that launches you high, or a `bird` flying along.
- */
-type Piece = 'block' | 'pit' | 'bar' | 'tunnel' | 'spring' | 'bird';
-
-interface Obstacle {
-  kind: Piece;
-  /** Track x of the left edge, and width. A bird is here when the runner meets it (see `birdX`). */
-  x: number;
-  w: number;
-  /** Block height; a bird's flying height (its bottom). 0 otherwise. */
-  h: number;
-  /** Birds: their own speed along the run, as a share of yours (they fly the same way, slower). */
-  k?: number;
-  /** A pit too wide to jump: the spring before it clears it. */
-  chasm?: boolean;
-  /** Passed (counted for the combo, or spoiled by a bump). */
-  done?: boolean;
-  /** Smashed by a dash (crates, birds): gone. */
-  smashed?: boolean;
-}
-
-interface Coin {
-  x: number;
-  /** Height above the ground. */
-  y: number;
-  taken: boolean;
-  /** Group index: taking a whole group counts for the combo. */
-  g: number;
-}
 
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** The twist stacked on the kind (Expert and Master), and the hand-made sections spliced in. */
+  twist: TwistId | null;
+  sections: string[];
   /** Speed multiplier of this kind of run. */
   pace: number;
   length: number;
@@ -183,109 +98,22 @@ export interface State {
   shield: number;
 }
 
-/** Running speed at track position `x`: it ramps up along the run (`pace` for faster kinds). */
-export const speedAt = (d: Difficulty, x: number, pace = 1) => speedFor(d) * pace * (1 + (RAMP * Math.max(0, x)) / (lengthFor(d) * pace));
 const speedOf = (s: State) => speedAt(s.d, s.x, s.pace);
-/** Track x of a bird's centre when the runner's centre is at `x`: it meets you right over its slot. */
-export const birdX = (o: Obstacle, x: number) => o.x + o.w / 2 + (x - o.x - o.w / 2) * (o.k ?? 0);
-
-/** Seconds a full jump stays above height `h`. */
-const airAbove = (h: number) => (2 * Math.sqrt(Math.max(0, JUMP * JUMP - 2 * GRAVITY * h))) / GRAVITY;
-/** Highest point of a full jump. */
-const APEX = (JUMP * JUMP) / (2 * GRAVITY);
-/** Seconds from take-off to the top of a full jump. */
-export const APEX_S = JUMP / GRAVITY;
+/** Birds and barrels move along the track; everything else stays put. */
+const moving = (o: Obstacle) => o.kind === 'bird' || o.kind === 'barrel';
 
 /**
- * Deal a run: its kind, obstacles and coins along the track, all from the seed. Every obstacle is
- * checked against the jump at the speed you'll be running when you reach it, with room to land and
- * react; a chasm against the spring launch before it.
+ * Deal a run: its kind (and twist from Expert up), then the track, all from the seed. Tests can force
+ * both.
  */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, twistId?: TwistId | null): State {
   const kind = kindId ?? dealKind(rng, d, KINDS).id;
-  const pace = paceOf(kind);
-  const length = Math.round(lengthFor(d) * pace);
-  const pieces = piecesFor(kind, d);
-  const speed = (x: number) => speedAt(d, x, pace);
-  /** Room to land, see the next obstacle and react, at the speed by then. */
-  const room = (x: number) => speed(x) * (2 * APEX_S + REACT_S + slackFor(d) * (0.4 + rng.next()));
-  const obstacles: Obstacle[] = [];
-  let x = 700 * pace; // a calm start: the first obstacle is a few seconds away
-  let last: Piece | '' = '';
-  while (x < length - 300 * pace) {
-    const v = speed(x);
-    let piece = rng.pick(pieces);
-    if (piece === last && piece !== 'block' && rng.chance(0.5)) piece = 'block';
-    last = piece;
-    if (piece === 'spring') {
-      // A spring pad, then a chasm too wide to jump that its launch clears with room to spare.
-      obstacles.push({ kind: 'spring', x, w: SPRING_W, h: 0 });
-      const cx = x + SPRING_W + 6;
-      const reach = Math.floor(-SPRING_W / 2 - 6 + 0.85 * v * SPRING_AIR - PW / 2);
-      const jumpable = airAbove(0) * v * 0.8 - PW;
-      const cw = Math.min(reach, Math.round(Math.max(jumpable + 8, reach * (0.8 + rng.next() * 0.12))));
-      obstacles.push({ kind: 'pit', x: cx, w: cw, h: 0, chasm: true });
-      x = cx + cw + speed(cx) * SPRING_AIR * 0.25 + room(cx + cw);
-      continue;
-    }
-    let w: number;
-    let h = 0;
-    let k: number | undefined;
-    if (piece === 'block') {
-      h = rng.int(18, byLevel(d, [34, 42, 50, 56, 62]));
-      // The runner must clear the block's top with its whole width while above it.
-      const most = airAbove(h + 6) * v * 0.8 - PW;
-      w = Math.max(14, Math.min(rng.int(16, byLevel(d, [30, 40, 50, 60, 70])), most));
-    } else if (piece === 'pit') {
-      // A full jump crosses it with a fifth of its flight to spare.
-      const most = airAbove(0) * v * 0.8 - PW;
-      w = Math.min(rng.int(byLevel(d, [40, 44, 50, 56, 60]), byLevel(d, [60, 80, 100, 115, 130])), most);
-    } else if (piece === 'bar') {
-      // A bar is ducked under: passing it must fit inside one swiped duck.
-      const most = (SWIPE_DUCK_S - 0.2) * v - PW;
-      w = Math.min(rng.int(30, byLevel(d, [40, 50, 70, 85, 100])), most);
-    } else if (piece === 'tunnel') {
-      // Long: a duck started before it lasts as long as you stay under its roof.
-      w = rng.int(110, byLevel(d, [150, 170, 200, 230, 260]));
-    } else {
-      // A bird flying your way, slower: low ones are jumped, high ones (Hard and up) ducked. It
-      // closes in slower than a crate, so both fit inside a full jump or a swiped duck.
-      w = BIRD_W;
-      h = d >= 3 && rng.chance(0.5) ? BAR_GAP : LOW_BIRD;
-      k = 0.2 + rng.next() * 0.2;
-    }
-    w = Math.round(w);
-    obstacles.push(k == null ? { kind: piece, x, w, h } : { kind: piece, x, w, h, k });
-    x += w + room(x + w);
-  }
-  const coins: Coin[] = [];
-  // No coins on a spring's flight: it flies itself, so they'd be free.
-  const spots = obstacles.map((_, i) => i).filter((i) => obstacles[i].kind !== 'spring' && !obstacles[i].chasm);
-  const slots = rng.shuffle(spots).slice(0, groupsFor(d));
-  slots.forEach((i, g) => {
-    const o = obstacles[i];
-    const v = speed(o.x);
-    const mid = o.x + o.w / 2;
-    for (let k = 0; k < GROUP; k++) {
-      const t = (k - (GROUP - 1) / 2) * 0.1;
-      if (o.kind === 'bar' || o.kind === 'tunnel' || (o.kind === 'bird' && o.h === BAR_GAP))
-        // Under a bar, a tunnel or a high bird: a low line.
-        coins.push({ x: o.x + (o.w * (k + 0.5)) / GROUP, y: 8, taken: false, g });
-      // Elsewhere: along a full jump whose top is over the obstacle.
-      else coins.push({ x: mid + v * t, y: APEX - 0.5 * GRAVITY * t * t + PH / 2, taken: false, g });
-    }
-  });
-  // Groups the obstacles can't hold (short tracks, many springs): a low coin road on the calm start.
-  for (let i = slots.length; i < groupsFor(d); i++)
-    for (let k = 0; k < GROUP; k++) coins.push({ x: 90 + (i - slots.length) * 72 + k * 16, y: 10, taken: false, g: i });
-  coins.sort((a, b) => a.x - b.x);
+  const twist = twistId !== undefined ? twistId : dealTwist(d, rng, kind);
   return {
     d,
     kind,
-    pace,
-    length,
-    obstacles,
-    coins,
+    twist,
+    ...buildTrack(d, rng, kind, twist),
     x: 0,
     y: 0,
     vy: 0,
@@ -365,9 +193,10 @@ function supportAt(s: State, left: number, right: number, feet: number): number 
 function touches(s: State, o: Obstacle, left: number, right: number): boolean {
   if (o.smashed) return false;
   const top = s.y + heightOf(s);
-  if (o.kind === 'bird') {
+  if (moving(o)) {
     const bx = birdX(o, s.x);
-    return bx - o.w / 2 < right - 2 && bx + o.w / 2 > left + 2 && o.h < top - 2 && o.h + BIRD_H > s.y + 2;
+    const tall = o.kind === 'barrel' ? BARREL : BIRD_H;
+    return bx - o.w / 2 < right - 2 && bx + o.w / 2 > left + 2 && o.h < top - 2 && o.h + tall > s.y + 2;
   }
   if (!(o.x < right - 2 && o.x + o.w > left + 2)) return false;
   if (o.kind === 'block') return s.y < o.h - 3;
@@ -375,7 +204,7 @@ function touches(s: State, o: Obstacle, left: number, right: number): boolean {
 }
 
 /** Whether the runner is past obstacle `o`. */
-const passed = (s: State, o: Obstacle) => (o.kind === 'bird' ? birdX(o, s.x) + o.w / 2 < s.x - PW / 2 : o.x + o.w < s.x - PW / 2);
+const passed = (s: State, o: Obstacle) => (moving(o) ? birdX(o, s.x) + o.w / 2 < s.x - PW / 2 : o.x + o.w < s.x - PW / 2);
 
 export interface StepEvents {
   coin: boolean;
@@ -385,6 +214,8 @@ export interface StepEvents {
   landed: boolean;
   /** A spring launched you. */
   sprung: boolean;
+  /** A diving bird dropped low this step. */
+  dived: boolean;
   /** The combo grew this step (a clean pass or a whole coin group). */
   combo: boolean;
   /** A combo milestone reached this step (1-based), and what it unlocked; 0 for none. */
@@ -441,6 +272,7 @@ export function step(s: State, dt: number): StepEvents {
     shielded: false,
     landed: false,
     sprung: false,
+    dived: false,
     combo: false,
     tier: 0,
     unlocked: null,
@@ -510,13 +342,21 @@ export function step(s: State, dt: number): StepEvents {
         ev.sprung = true;
       }
 
+  // Divers drop from high to low as they close in.
+  for (const o of s.obstacles)
+    if (o.dive && !o.dived && birdX(o, s.x) - s.x < v * (1 - (o.k ?? 0)) * DIVE_S) {
+      o.dived = true;
+      o.h = LOW_BIRD;
+      ev.dived = true;
+    }
+
   // Bumps: the side of a block, a bar or a tunnel at head height, a bird. A dash smashes through.
   for (const o of s.obstacles) {
     if (!touches(s, o, left, right)) continue;
     if (s.dash > 0) {
-      if (o.kind === 'block' || o.kind === 'bird') {
+      if (o.kind === 'block' || moving(o)) {
         o.smashed = true;
-        ev.smashed.push(o.kind === 'bird' ? { x: birdX(o, s.x), y: o.h + BIRD_H / 2 } : { x: o.x + o.w / 2, y: o.h / 2 });
+        ev.smashed.push(moving(o) ? { x: birdX(o, s.x), y: o.h + BIRD_H / 2 } : { x: o.x + o.w / 2, y: o.h / 2 });
       }
       continue;
     }

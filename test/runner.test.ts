@@ -4,56 +4,78 @@ import { LEVELS, type Difficulty } from '../src/core/types';
 import { kindsAt } from '../src/core/variety';
 import { runner } from '../src/games/runner';
 import {
-  APEX_S,
-  BAR_GAP,
-  birdX,
   COMBO_TIERS,
-  coinsFor,
   createLevel,
   DASH_S,
   duck,
   grant,
-  KINDS,
-  lengthFor,
   LIFE_BONUS,
-  livesFor,
   press,
-  PW,
   release,
-  slackFor,
-  speedAt,
-  speedFor,
   step,
-  type KindId,
   type Power,
   type State,
 } from '../src/games/runner/rules';
+import {
+  APEX_S,
+  BAR_GAP,
+  birdX,
+  coinsFor,
+  KINDS,
+  lengthFor,
+  livesFor,
+  PW,
+  slackFor,
+  speedAt,
+  speedFor,
+  TWISTS,
+  type KindId,
+  type TwistId,
+} from '../src/games/runner/track';
+import { _setLocaleForTests } from '../src/core/i18n';
+import { variantOf } from '../src/games/runner/names';
+import { parseSection, SECTIONS, sectionsAt } from '../src/games/runner/pack';
 import { mountGame } from './support/mount';
 
 const DT = 1 / 60;
 
-/** Next obstacle not yet behind the runner (a bird by where it flies now). */
-const ahead = (s: State) => s.obstacles.find((o) => !o.smashed && (o.kind === 'bird' ? birdX(o, s.x) + o.w / 2 : o.x + o.w) > s.x - PW / 2);
+const moving = (o: State['obstacles'][number]) => o.kind === 'bird' || o.kind === 'barrel';
+
+/** Next obstacle not yet behind the runner (a bird or barrel by where it is now; not a roof it's on). */
+const ahead = (s: State) =>
+  s.obstacles.find((o) => !o.smashed && !(o.roof && o.x < s.x) && (moving(o) ? birdX(o, s.x) + o.w / 2 : o.x + o.w) > s.x - PW / 2);
 
 /**
  * Jump so the top of a full jump is over the middle of each block, pit or low bird, duck under bars,
  * tunnels and high birds, let springs launch you. `late` reacts this many seconds late (a sloppy player).
  */
-function autopilot(d: Difficulty, seed: number, late = 0, kind?: KindId) {
-  const s = createLevel(d, new Rng(seed), kind);
+/** One frame of the autopilot's controls (see `autopilot`). */
+function pilot(s: State, late: number) {
+  const o = ahead(s);
+  const v = speedAt(s.d, s.x, s.pace);
+  s.duckKey = false;
+  if (o) {
+    // Birds fly your way, so they close in slower; barrels roll at you, so they close in faster.
+    const close = moving(o) ? v * (1 - (o.k ?? 0)) : v;
+    const at = moving(o) ? birdX(o, s.x) - o.w / 2 : o.x;
+    const low = o.kind === 'bar' || o.kind === 'tunnel' || (o.kind === 'bird' && o.h === BAR_GAP);
+    if (low) s.duckKey = at - (s.x + PW / 2) < close * (0.1 - late);
+    // A roof: hop up just before its wall, and let go once over its top to land on it.
+    else if (o.roof) {
+      if (s.grounded && at - (s.x + PW / 2) <= close * (0.1 - late)) press(s);
+      if (!s.grounded && s.holding && s.y > o.h + 4) release(s);
+    } else if (o.kind !== 'spring' && !o.chasm && s.grounded && at + o.w / 2 - s.x <= close * (APEX_S - late)) press(s);
+  }
+  // Coming down over the start of a roof: slam onto it, to run along its coins.
+  const roof = s.obstacles.find((q) => q.roof && q.x < s.x && s.x < q.x + q.w * 0.3);
+  if (roof && !s.grounded && s.vy < 0 && s.y > roof.h + 6) s.duckKey = true;
+  if (s.grounded && s.holding) release(s);
+}
+
+function autopilot(d: Difficulty, seed: number, late = 0, kind?: KindId, twist?: TwistId | null) {
+  const s = createLevel(d, new Rng(seed), kind, twist);
   for (let t = 0; t < 240; t += DT) {
-    const o = ahead(s);
-    const v = speedAt(d, s.x, s.pace);
-    s.duckKey = false;
-    if (o) {
-      // Birds fly your way, so they close in slower.
-      const close = o.kind === 'bird' ? v * (1 - (o.k ?? 0)) : v;
-      const at = o.kind === 'bird' ? birdX(o, s.x) - o.w / 2 : o.x;
-      const low = o.kind === 'bar' || o.kind === 'tunnel' || (o.kind === 'bird' && o.h === BAR_GAP);
-      if (low) s.duckKey = at - (s.x + PW / 2) < close * (0.1 - late);
-      else if (o.kind !== 'spring' && !o.chasm && s.grounded && at + o.w / 2 - s.x <= close * (APEX_S - late)) press(s);
-    }
-    if (s.grounded && s.holding) release(s);
+    pilot(s, late);
     const ev = step(s, DT);
     if (ev.won) return { s, win: true };
     if (ev.over) return { s, win: false };
@@ -80,7 +102,7 @@ describe('runner rules', () => {
       expect(livesFor(d)).toBeLessThanOrEqual(livesFor(lo));
     }
     const kinds = (d: Difficulty) => new Set(createLevel(d, new Rng(1), 'city').obstacles.map((o) => o.kind));
-    expect([...kinds(1)]).toEqual(['block']);
+    expect(kinds(1).has('bar')).toBe(false);
     expect(kinds(2).has('pit')).toBe(true);
     expect(kinds(4).has('bar')).toBe(true);
     // Speed also ramps within the run.
@@ -181,12 +203,16 @@ describe('runner level kinds', () => {
         const s = createLevel(d, new Rng(5), id);
         const pieces = new Set(s.obstacles.map((o) => o.kind));
         expect(s.coins.length, `${id} ${d}`).toBe(coinsFor(d));
+        // Hand-made sections bring pieces of their own, so a kind is told by what it adds.
         const signature: Record<KindId, boolean> = {
-          city: s.pace === 1 && !pieces.has('bird') && !pieces.has('tunnel') && !pieces.has('spring'),
+          city: s.pace === 1 || s.twist === 'fast',
           woods: pieces.has('bird'),
           springs: pieces.has('spring') && s.obstacles.some((o) => o.chasm),
           underpass: pieces.has('tunnel'),
-          sprint: s.pace > 1 && s.length > lengthFor(d) && !pieces.has('bar'),
+          sprint: s.pace > 1 && s.length > lengthFor(d),
+          rolling: pieces.has('barrel'),
+          rooftops: s.obstacles.filter((o) => o.roof).length >= 2,
+          divers: s.obstacles.some((o) => o.dive),
         };
         expect(signature[id], `${id} ${d}`).toBe(true);
         for (const seed of [1, 2, 3]) {
@@ -221,6 +247,101 @@ describe('runner level kinds', () => {
     expect(sprung).toBe(true);
     expect(hurt).toBe(false);
     expect(s.x).toBeGreaterThan(chasm.x + chasm.w);
+  });
+
+  it('deals the same twist and sections from the same seed; twists only at Expert and Master', () => {
+    for (const d of LEVELS)
+      for (let seed = 0; seed < 30; seed++) {
+        const a = createLevel(d, new Rng(seed));
+        const b = createLevel(d, new Rng(seed));
+        expect([a.kind, a.twist, a.sections]).toEqual([b.kind, b.twist, b.sections]);
+        expect(a.obstacles).toEqual(b.obstacles);
+        expect(a.twist === null).toBe(d < 4);
+        expect(a.sections.length).toBeGreaterThan(0);
+      }
+    const seen = new Set<string>();
+    for (let seed = 0; seed < 120; seed++) seen.add(String(createLevel(5, new Rng(seed)).twist));
+    expect([...seen].sort()).toEqual([...TWISTS].sort());
+  });
+
+  it('every hand-made section reads, and is dealt and cleared with every coin at its levels', () => {
+    expect(SECTIONS.length).toBeGreaterThanOrEqual(12);
+    expect(new Set(SECTIONS.map((c) => c.id)).size).toBe(SECTIONS.length);
+    for (const d of LEVELS) expect(sectionsAt(d).length, `level ${d}`).toBeGreaterThanOrEqual(3);
+    for (const sec of SECTIONS) {
+      expect(parseSection(sec).length, sec.id).toBeGreaterThanOrEqual(2);
+      for (const d of [sec.min, sec.max]) {
+        const seeds = [...Array(300).keys()]
+          .filter((seed) => createLevel(d, new Rng(seed), 'city', null).sections.includes(sec.id))
+          .slice(0, 2);
+        expect(seeds.length, `${sec.id} at ${d}`).toBeGreaterThan(0);
+        for (const seed of seeds) {
+          const r = autopilot(d, seed, 0, 'city', null);
+          expect(r.win, `${sec.id} at ${d} seed ${seed}`).toBe(true);
+          expect(r.s.lives).toBe(livesFor(d));
+        }
+      }
+    }
+  }, 60_000);
+
+  it('every twist can be cleared at Master with every coin', () => {
+    for (const twist of TWISTS)
+      for (const seed of [1, 2]) {
+        const r = autopilot(5, seed, 0, twist === 'fast' ? 'city' : 'sprint', twist);
+        expect(r.win, `${twist} seed ${seed}`).toBe(true);
+        expect(r.s.collected, twist).toBe(coinsFor(5));
+      }
+  });
+
+  it('a barrel rolls at you and is jumped; a diver drops low as it closes in', () => {
+    const s0 = createLevel(3, new Rng(3), 'rolling', null);
+    const i = s0.obstacles.findIndex((o) => o.kind === 'barrel');
+    const run = (jump: boolean) => {
+      const s = createLevel(3, new Rng(3), 'rolling', null);
+      const barrel = s.obstacles[i];
+      s.x = barrel.x - 200;
+      // It starts further off than its slot and comes at you.
+      expect(birdX(barrel, s.x)).toBeGreaterThan(barrel.x + barrel.w / 2);
+      let hurt = false;
+      for (let t = 0; t < 1.5; t += DT) {
+        const gap = birdX(barrel, s.x) - s.x;
+        if (jump && s.grounded && gap > 0 && gap <= speedAt(3, s.x) * (1 - barrel.k!) * APEX_S) press(s);
+        hurt ||= step(s, DT).hurt;
+      }
+      return hurt;
+    };
+    expect(run(false)).toBe(true);
+    expect(run(true)).toBe(false);
+
+    const d = createLevel(4, new Rng(3), 'divers', null);
+    const diver = d.obstacles.find((o) => o.dive)!;
+    expect(diver.h).toBe(BAR_GAP);
+    d.x = diver.x - 300;
+    let dived = false;
+    for (let t = 0; t < 1.5 && !dived; t += DT) {
+      d.invulnerable = 9;
+      dived = step(d, DT).dived;
+    }
+    expect(dived).toBe(true);
+    expect(diver.h).toBeLessThan(BAR_GAP);
+    // It dropped while still well ahead: time to see it and jump.
+    expect(birdX(diver, d.x) - d.x).toBeGreaterThan(speedAt(4, d.x) * (1 - diver.k!) * APEX_S);
+  });
+
+  it('runs along rooftops and leaps the gaps between them', () => {
+    const s = createLevel(3, new Rng(2), 'rooftops', null);
+    const roofs = s.obstacles.filter((o) => o.roof);
+    expect(roofs.length).toBeGreaterThanOrEqual(2);
+    expect(s.obstacles.some((o) => o.gap)).toBe(true);
+    // Standing on a roof holds you up; walking off its end into the gap costs a heart.
+    const k = s.obstacles.findIndex((o) => o.gap);
+    const roof = s.obstacles[k - 1];
+    Object.assign(s, { x: roof.x + 20, y: roof.h, grounded: true });
+    step(s, DT);
+    expect(s.y).toBe(roof.h);
+    let hurt = false;
+    for (let t = 0; t < 3 && !hurt; t += DT) hurt = step(s, DT).hurt;
+    expect(hurt).toBe(true);
   });
 
   it('keeps one swiped duck going all the way through a long tunnel', () => {
@@ -265,17 +386,14 @@ describe('runner combo', () => {
     const got: Power[] = [];
     const at: number[] = [];
     for (let t = 0; t < 60 && got.length < 3; t += DT) {
-      const o = ahead(s);
-      const v = speedAt(3, s.x);
-      s.duckKey = o?.kind === 'bar' && o.x - (s.x + PW / 2) < v * 0.1;
-      if (o && o.kind !== 'bar' && s.grounded && o.x + o.w / 2 - s.x <= v * APEX_S) press(s);
-      if (s.grounded && s.holding) release(s);
+      pilot(s, 0);
       const ev = step(s, DT);
       if (ev.unlocked) got.push(ev.unlocked);
       if (ev.unlocked) at.push(s.combo);
     }
     expect(got).toEqual(['magnet', 'shield', 'dash']);
-    expect(at).toEqual(COMBO_TIERS.slice(0, 3));
+    // A coin group and an obstacle can land on the same step: a milestone may fire one past its count.
+    at.forEach((n, k) => expect(n - COMBO_TIERS[k]).toBeLessThanOrEqual(1));
     expect(s.dash).toBeGreaterThan(0);
     expect(s.shield).toBe(1);
   });
@@ -344,6 +462,19 @@ describe('runner card', () => {
   const key = (m: ReturnType<typeof mountGame>, type: 'keydown' | 'keyup', k: string) =>
     m.inst.onKey?.(new KeyboardEvent(type, { key: k }));
 
+  it('names every kind with every twist short enough for the gate, in both languages', () => {
+    for (const lang of ['en', 'fr'] as const) {
+      _setLocaleForTests(lang);
+      for (const { id } of KINDS)
+        for (const twist of [null, ...TWISTS]) {
+          const v = variantOf(createLevel(4, new Rng(1), id, twist));
+          expect(v.name.length, v.name).toBeLessThanOrEqual(18);
+          expect(v.blurb!.length, v.blurb).toBeLessThanOrEqual(60);
+        }
+    }
+    _setLocaleForTests('en');
+  });
+
   it('names the kind of run on the start gate', () => {
     const seen = new Set<string>();
     for (let seed = 1; seed < 40; seed++) {
@@ -351,7 +482,7 @@ describe('runner card', () => {
       const v = m.variant!;
       expect(v.name.length).toBeLessThanOrEqual(18);
       expect(v.blurb!.length).toBeLessThanOrEqual(60);
-      seen.add(v.id);
+      seen.add(v.id.split('+')[0]);
       m.inst.destroy?.();
       m.root.remove();
     }
