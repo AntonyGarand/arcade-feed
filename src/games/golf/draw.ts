@@ -1,6 +1,6 @@
 import type { Arena } from '../../kits/arena/arena';
 import { alpha } from '../../kits/arena/color';
-import { BALL_R, CUP_R, gateRect, type State } from './rules';
+import { BALL_R, gateRect, spinnerSeg, type State, W, WALL } from './rules';
 
 /** Boost pads, on the grass under everything else. */
 export function drawPads(arena: Arena, g: CanvasRenderingContext2D, s: State) {
@@ -82,9 +82,112 @@ export function drawExtras(arena: Arena, g: CanvasRenderingContext2D, s: State, 
       const f = (arena.time * 0.8 + i / 2) % 1;
       g.globalAlpha = 0.7 * f;
       g.beginPath();
-      g.arc(s.cup.x, s.cup.y, CUP_R + (1 - f) * (CUP_R + BALL_R) * 1.4, 0, Math.PI * 2);
+      g.arc(s.cup.x, s.cup.y, s.cupR + (1 - f) * (s.cupR + BALL_R) * 1.4, 0, Math.PI * 2);
       g.stroke();
     }
     g.globalAlpha = 1;
   }
+}
+
+/** Slopes: shaded patches with drifting chevrons pointing downhill, under everything else. */
+export function drawSlopes(arena: Arena, g: CanvasRenderingContext2D, s: State) {
+  const c = arena.colors;
+  for (const z of s.slopes) {
+    g.fillStyle = alpha(c.coal, arena.dark ? 0.16 : 0.08);
+    g.fillRect(z.x, z.y, z.w, z.h);
+    const a = Math.atan2(z.ay, z.ax);
+    const run = (arena.time * 10) % 20;
+    g.save();
+    g.beginPath();
+    g.rect(z.x, z.y, z.w, z.h);
+    g.clip();
+    g.strokeStyle = alpha(c.paper, 0.45);
+    g.lineWidth = 1.4;
+    g.lineCap = 'round';
+    for (let y = z.y + 10; y < z.y + z.h; y += 20)
+      for (let x = z.x + 10; x < z.x + z.w; x += 20) {
+        g.save();
+        g.translate(x + Math.cos(a) * (run - 10) * 0.4, y + Math.sin(a) * (run - 10) * 0.4);
+        g.rotate(a);
+        g.beginPath();
+        g.moveTo(-3, -4);
+        g.lineTo(2, 0);
+        g.lineTo(-3, 4);
+        g.stroke();
+        g.restore();
+      }
+    g.restore();
+  }
+}
+
+/** Portals: swirling rings, each pair in its own colour. */
+export function drawPortals(arena: Arena, g: CanvasRenderingContext2D, s: State) {
+  const c = arena.colors;
+  for (const [i, p] of s.portals.entries()) {
+    const col = c.p[i % 2 ? 7 : 5];
+    for (const q of [p.a, p.b]) {
+      arena.disc(g, q.x, q.y, 10, alpha(c.coal, 0.55));
+      g.strokeStyle = col;
+      g.lineWidth = 2.2;
+      for (let k = 0; k < 2; k++) {
+        const a0 = arena.time * 3 + k * Math.PI;
+        g.beginPath();
+        g.arc(q.x, q.y, 7.5 - k * 2.5, a0, a0 + Math.PI * 1.2);
+        g.stroke();
+      }
+    }
+  }
+}
+
+/** Windmills: a hub with a turning bar. */
+export function drawSpinners(arena: Arena, g: CanvasRenderingContext2D, s: State) {
+  const c = arena.colors;
+  for (const p of s.spinners) {
+    const w = spinnerSeg(p, s.t);
+    g.strokeStyle = alpha(c.coal, 0.12);
+    g.lineWidth = 1;
+    g.beginPath();
+    g.arc(p.x, p.y, p.arm + w.r, 0, Math.PI * 2);
+    g.stroke();
+    const t = arena.tone(c.p[5]);
+    g.lineCap = 'round';
+    g.strokeStyle = t.edge;
+    g.lineWidth = w.r * 2 + 1;
+    g.beginPath();
+    g.moveTo(w.x1, w.y1);
+    g.lineTo(w.x2, w.y2);
+    g.stroke();
+    g.strokeStyle = c.p[5];
+    g.lineWidth = w.r * 2 - 1;
+    g.stroke();
+    g.lineCap = 'butt';
+    arena.disc(g, p.x, p.y, 5, t.edge);
+  }
+}
+
+/** Wind: a sock on the top rail, pointing and fluttering the way it blows. */
+export function drawWind(arena: Arena, g: CanvasRenderingContext2D, s: State) {
+  if (!s.wind.x && !s.wind.y) return;
+  const c = arena.colors;
+  const a = Math.atan2(s.wind.y, s.wind.x);
+  const x = s.wind.x > 0 ? WALL + 22 : W - WALL - 22;
+  const y = WALL + 22;
+  arena.disc(g, x, y, 13, alpha(c.coal, 0.25));
+  g.save();
+  g.translate(x, y);
+  g.rotate(a + Math.sin(arena.time * 6) * 0.08);
+  g.fillStyle = c.bad;
+  g.strokeStyle = c.coal;
+  g.lineWidth = 0.8;
+  g.beginPath();
+  g.moveTo(-9, -4);
+  g.lineTo(9, -2);
+  g.lineTo(9, 2);
+  g.lineTo(-9, 4);
+  g.closePath();
+  g.fill();
+  g.stroke();
+  g.fillStyle = c.paper;
+  g.fillRect(-3, -3.4, 4, 6.8);
+  g.restore();
 }

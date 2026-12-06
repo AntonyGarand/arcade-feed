@@ -1,13 +1,13 @@
-import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
-import { dealKind, type Kind } from '../../core/variety';
+import type { Kind } from '../../core/variety';
+import type { PackWave } from './pack';
 
 /** Playfield in world units. */
 export const W = 300;
 export const H = 400;
 export const GROUND_Y = 376;
 /** Launchers and cities stand on the ground; a missile within this of one's centre wrecks it. */
-const BASE_XS = [22, 150, 278] as const;
+export const BASE_XS = [22, 150, 278] as const;
 const HIT_R = 13;
 export const CITY_W = 24;
 /** Interceptor speed, and the highest point it can be sent to. */
@@ -25,28 +25,48 @@ export const MISSILE_POINTS = 25;
 export const CITY_POINTS = 100;
 export const AMMO_POINTS = 5;
 
-export const missilesFor = (d: Difficulty) => byLevel(d, [16, 20, 24, 28, 32]);
-export const citiesFor = (d: Difficulty) => byLevel(d, [6, 6, 6, 5, 4]);
-export const ammoFor = (d: Difficulty) => byLevel(d, [8, 9, 10, 11, 12]);
+export const missilesFor = (d: Difficulty) => byLevel(d, [16, 22, 32, 38, 44]);
+export const citiesFor = (d: Difficulty) => byLevel(d, [6, 6, 5, 4, 4]);
+export const ammoFor = (d: Difficulty) => byLevel(d, [8, 9, 11, 12, 12]);
 /** Missile speed at the start of the wave (it rises 40% by the end) and the wave's length. */
-export const speedFor = (d: Difficulty) => byLevel(d, [30, 34, 38, 42, 46]);
-const waveFor = (d: Difficulty) => byLevel(d, [26, 28, 30, 32, 34]);
+export const speedFor = (d: Difficulty) => byLevel(d, [30, 36, 48, 54, 60]);
+export const waveFor = (d: Difficulty) => byLevel(d, [26, 28, 30, 31, 32]);
 /** Missiles that split on the way down, and into how many. */
-export const splitsFor = (d: Difficulty) => byLevel(d, [0, 0, 3, 6, 8]);
-const kidsFor = (d: Difficulty) => (d >= 5 ? 3 : 2);
-const blastFor = (d: Difficulty) => byLevel(d, [36, 35, 34, 33, 32]);
+export const splitsFor = (d: Difficulty) => byLevel(d, [0, 2, 6, 8, 10]);
+export const kidsFor = (d: Difficulty) => (d >= 3 ? 3 : 2);
+const blastFor = (d: Difficulty) => byLevel(d, [36, 34, 32, 31, 30]);
 /** Missiles in the whole wave, counting the pieces of the ones that split (the same for every kind). */
 export const waveSize = (d: Difficulty) => missilesFor(d) + splitsFor(d) * (kidsFor(d) - 1);
 
-/** The kinds of wave a level can deal. */
+/** The kinds of wave a level can deal (`pack` deals one of the hand-made waves). */
 export const KINDS = [
   { id: 'barrage', weight: 2 },
   { id: 'weavers' },
   { id: 'swarm' },
+  { id: 'volley' },
+  { id: 'flank', min: 2 },
   { id: 'heavy', min: 2 },
   { id: 'mirv', min: 3 },
+  { id: 'sprinters', min: 3 },
+  { id: 'bombers', min: 4 },
+  { id: 'pack', weight: 3 },
 ] as const satisfies readonly Kind[];
 export type KindId = (typeof KINDS)[number]['id'];
+
+/** A second modifier stacked on the kind at Expert and Master. */
+export const TWISTS = ['fog', 'wind', 'rationed', 'overdrive'] as const;
+export type TwistId = (typeof TWISTS)[number];
+/** Level from which every wave gets a twist. */
+export const TWIST_MIN = 4;
+/** Height of the cloud deck that hides missiles under the fog twist. */
+export const FOG_Y = 140;
+export const OVERDRIVE_K = 1.15;
+/** Boosters crawl at this share of their speed, then sprint at the other once past their mark. */
+const CRAWL_K = 0.55;
+const SPRINT_K = 1.9;
+/** Bombers: how fast they cross, and how many missiles each drops. */
+export const BOMBER_V = 34;
+export const PAYLOAD = 4;
 
 /** Streak powers: bigger blasts, a resupply, slow motion, a rebuilt city. */
 export type Power = 'big' | 'supply' | 'slow' | 'rebuild';
@@ -65,23 +85,29 @@ const CRATE_V = 22;
 export const CRATE_R = 9;
 
 /** What a missile aims at: a city or a launcher. */
-interface Aim {
+export interface Aim {
   city: boolean;
   i: number;
 }
 
 /** One planned missile of the wave. */
-interface Plan {
+export interface Plan {
   t: number;
   x: number;
+  /** Start height (flankers come in low from the side). */
+  y: number;
   aim: Aim;
   speed: number;
-  /** Height where it splits (0 = never), and the children's aims. */
+  /** Height where it splits (0 = never), and the children's aims (a bomber's payload). */
   splitY: number;
   kids: Aim[];
   /** Armour (2 = a heavy warhead that shrugs off its first blast), and sideways weave (0 = straight). */
   hp: number;
   wob: number;
+  /** Height where a booster sprints (0 = never). */
+  boost: number;
+  /** A bomber flies across the sky and drops its `kids` as it goes. */
+  bomber: boolean;
 }
 
 export interface Missile {
@@ -108,10 +134,15 @@ export interface Missile {
   /** Where it would be without the weave. */
   px: number;
   py: number;
+  /** Height where it sprints (0 = no boost to come). */
+  boost: number;
+  /** Bombers: seconds between drops (0 = not a bomber) and until the next drop. */
+  gap: number;
+  drop: number;
 }
 
 /** A supply crate drifting down on a parachute: blast it for interceptors. */
-interface Crate {
+export interface Crate {
   x: number;
   y: number;
   /** Wave time when it drops in. */
@@ -155,6 +186,12 @@ export interface Base {
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** The modifier stacked on the kind (Expert, Master), and the hand-made wave for a `pack` kind. */
+  twist: TwistId | null;
+  pack: PackWave | null;
+  /** Cloud deck: missiles above it are hidden (0 = clear sky). Wind drifts every blast (units/s). */
+  fog: number;
+  wind: number;
   plan: Plan[];
   next: number;
   /** Supply crates still to come or in the air (each drops in at its `t`). */
@@ -183,119 +220,53 @@ export interface State {
   slow: number;
 }
 
-/** City centres: half in each gap between the launchers. */
-function cityXs(n: number): number[] {
-  const xs: number[] = [];
-  const left = Math.ceil(n / 2);
-  for (const [a, b, k] of [
-    [BASE_XS[0], BASE_XS[1], left],
-    [BASE_XS[1], BASE_XS[2], n - left],
-  ])
-    for (let i = 0; i < k; i++) xs.push(a + ((b - a) * (i + 1)) / (k + 1));
-  return xs;
-}
-
-/** Deal the wave: its kind, then every missile's time, start, aim, speed and twist, all from the seed. */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
-  const kind = kindId ?? dealKind(rng, d, KINDS).id;
-  const cities = cityXs(citiesFor(d)).map((x) => ({ x, alive: true }));
-  const pickAim = (): Aim => (rng.chance(0.75) ? { city: true, i: rng.int(0, cities.length - 1) } : { city: false, i: rng.int(0, 2) });
-  // Every kind deals the same number of pieces in all (`waveSize`): a MIRV wave has more splitters,
-  // so fewer missiles.
-  const kids = kidsFor(d);
-  const splits = kind === 'mirv' ? splitsFor(d) + byLevel(d, [3, 3, 4, 4, 4]) : splitsFor(d);
-  const n = waveSize(d) - splits * (kids - 1);
-  const wave = waveFor(d);
-  // A fixed number of splitters, at seeded places in the wave (never among the first salvo).
-  const splitters = new Set(rng.shuffle(Array.from({ length: n - 3 }, (_, i) => i + 3)).slice(0, splits));
-  const heavies = kind === 'heavy' ? Math.round(n * 0.3) : 0;
-  const plain = Array.from({ length: n }, (_, i) => i).filter((i) => !splitters.has(i));
-  const heavy = new Set(rng.shuffle(plain).slice(0, heavies));
-  // A swarm comes in tight packs of four from one spot; other waves in salvos of about three.
-  const pack = kind === 'swarm' ? 4 : 3;
-  let packX = W / 2;
-  const plan: Plan[] = [];
-  for (let k = 0; k < n; k++) {
-    if (k % pack === 0) packX = 40 + rng.next() * (W - 80);
-    const t = 1 + Math.floor(k / pack) * ((pack * wave) / n) + rng.next() * (kind === 'swarm' ? 0.6 : 1.2);
-    const split = splitters.has(k);
-    const weaves = kind === 'weavers' && rng.chance(0.65);
-    plan.push({
-      t,
-      x: kind === 'swarm' ? packX + (rng.next() - 0.5) * 40 : 10 + rng.next() * (W - 20),
-      aim: pickAim(),
-      speed: speedFor(d) * (0.85 + rng.next() * 0.3) * (1 + (0.4 * k) / n) * (heavy.has(k) ? 0.8 : 1),
-      splitY: split ? 110 + rng.next() * 90 : 0,
-      kids: split ? Array.from({ length: kids }, pickAim) : [],
-      hp: heavy.has(k) ? 2 : 1,
-      wob: weaves ? 14 + rng.next() * byLevel(d, [6, 8, 10, 12, 14]) : 0,
-    });
-  }
-  plan.sort((a, b) => a.t - b.t);
-  // Supply crates: one a wave from Normal up, two against heavy warheads, at seeded times.
-  const nCrates = kind === 'heavy' ? 2 : d >= 2 ? 1 : 0;
-  const crates: Crate[] = Array.from({ length: nCrates }, (_, i) => ({
-    x: 50 + rng.next() * (W - 100),
-    y: -CRATE_R,
-    t: wave * (0.25 + 0.35 * i) + rng.next() * 3,
-    ph: rng.next() * Math.PI * 2,
-  }));
-  // Heavy warheads take two blasts, so their launchers get extra interceptors. A swarm is easy to
-  // chain, so its launchers get one fewer.
-  const ammo = ammoFor(d) + (kind === 'heavy' ? Math.ceil(heavies / 6) : kind === 'swarm' ? -2 : 0);
-  return {
-    d,
-    kind,
-    plan,
-    next: 0,
-    crates,
-    missiles: [],
-    shots: [],
-    blasts: [],
-    cities,
-    bases: BASE_XS.map((x) => ({ x, ammo, alive: true })),
-    cx: W / 2,
-    cy: H / 2,
-    kx: 0,
-    ky: 0,
-    kills: 0,
-    score: 0,
-    time: 0,
-    clock: 0,
-    ids: 0,
-    streak: 0,
-    tier: 0,
-    big: 0,
-    slow: 0,
-  };
-}
+/** A plain missile planned at time t from x (no start height, no role). */
+export const blank = (t: number, x: number, aim: Aim, speed: number): Plan => ({
+  t,
+  x,
+  y: 0,
+  aim,
+  speed,
+  splitY: 0,
+  kids: [],
+  hp: 1,
+  wob: 0,
+  boost: 0,
+  bomber: false,
+});
 
 const aimX = (s: State, a: Aim) => (a.city ? s.cities[a.i].x : s.bases[a.i].x);
 
-function launchMissile(s: State, x: number, y: number, aim: Aim, speed: number, splitY = 0, kids: Aim[] = [], hp = 1, wob = 0) {
-  const tx = aimX(s, aim);
+function launch(s: State, p: Plan) {
+  const tx = aimX(s, p.aim);
   const ty = GROUND_Y;
-  const dist = Math.hypot(tx - x, ty - y) || 1;
+  const dist = Math.hypot(tx - p.x, ty - p.y) || 1;
   const id = s.ids++;
+  // A booster crawls until its mark, then sprints.
+  const v = p.boost ? p.speed * CRAWL_K : p.speed;
+  const gap = p.bomber ? (W + 24) / Math.abs(p.speed) / (p.kids.length + 1) : 0;
   s.missiles.push({
     id,
-    x0: x,
-    y0: y,
-    x,
-    y,
+    x0: p.x,
+    y0: p.y,
+    x: p.x,
+    y: p.y,
     tx,
     ty,
-    vx: ((tx - x) / dist) * speed,
-    vy: ((ty - y) / dist) * speed,
-    splitY,
-    kids,
+    vx: p.bomber ? p.speed : ((tx - p.x) / dist) * v,
+    vy: p.bomber ? 0 : ((ty - p.y) / dist) * v,
+    splitY: p.splitY,
+    kids: [...p.kids],
     age: 0,
-    hp,
+    hp: p.hp,
     skip: -1,
-    wob,
+    wob: p.wob,
     ph: id * 1.7,
-    px: x,
-    py: y,
+    px: p.x,
+    py: p.y,
+    boost: p.boost,
+    gap,
+    drop: gap,
   });
 }
 
@@ -303,17 +274,34 @@ function launchMissile(s: State, x: number, y: number, aim: Aim, speed: number, 
 export const weave = (m: Missile, age: number, y: number) =>
   m.wob ? m.wob * Math.sin(age * 2.2 + m.ph) * Math.max(0, Math.min(1, (m.ty - y) / 90)) : 0;
 
-/** Where a missile will be in `t` seconds, counting its weave and any slow motion left. */
+/** Where a missile's straight course takes it in `k` seconds of wave time (counting a sprint to come). */
+function glide(m: Missile, k: number): { x: number; y: number } {
+  if (m.boost && m.vy > 0 && m.py < m.boost) {
+    const tb = (m.boost - m.py) / m.vy;
+    if (k > tb) {
+      const f = SPRINT_K / CRAWL_K;
+      return { x: m.px + m.vx * tb + m.vx * f * (k - tb), y: m.boost + m.vy * f * (k - tb) };
+    }
+  }
+  return { x: m.px + m.vx * k, y: m.py + m.vy * k };
+}
+
+/** Where a missile will be in `t` seconds, counting its weave, its sprint and any slow motion left. */
 export function predict(s: State, m: Missile, t: number): { x: number; y: number } {
   const k = s.slow > 0 ? Math.min(t, s.slow) * SLOW_K + Math.max(0, t - s.slow) : t;
-  const py = m.py + m.vy * k;
-  return { x: m.px + m.vx * k + weave(m, m.age + k, py), y: py };
+  const p = glide(m, k);
+  return { x: p.x + weave(m, m.age + k, p.y), y: p.y };
 }
+
+/** A bomber that has dropped everything: harmless, flying off. */
+const spent = (m: Missile) => m.gap > 0 && !m.kids.length;
+/** Can the player see this missile (not hidden in the fog, not a spent bomber)? */
+export const seen = (s: State, m: Missile) => !spent(m) && (!s.fog || m.y >= s.fog);
 
 /** Interceptors left, all launchers together. */
 export const ammoLeft = (s: State) => s.bases.reduce((n, b) => n + (b.alive ? b.ammo : 0), 0);
-/** Missiles still to come or in the air (crates don't count). */
-export const incoming = (s: State) => s.plan.length - s.next + s.missiles.length;
+/** Missiles still to come or in the air (crates and spent bombers don't count). */
+export const incoming = (s: State) => s.plan.length - s.next + s.missiles.filter((m) => !spent(m)).length;
 export const citiesLeft = (s: State) => s.cities.filter((c) => c.alive).length;
 
 /** The launcher that would fire at x: the nearest one with ammo (or a forced one), or null. */
@@ -358,6 +346,8 @@ export interface StepEvents {
   cracked: { x: number; y: number }[];
   /** Supply crates blasted open. */
   crates: { x: number; y: number }[];
+  /** Bombers that dropped a missile this step (where). */
+  drops: { x: number; y: number }[];
   /** The streak just ended (a wasted interceptor or a missile through) after this many kills, or 0. */
   broke: number;
   /** A streak milestone reached this step (1-based) and the power it unlocked; 0 / null for none. */
@@ -415,6 +405,7 @@ export function step(s: State, dt: number): StepEvents {
     impacts: [],
     cracked: [],
     crates: [],
+    drops: [],
     broke: 0,
     tier: 0,
     power: null,
@@ -431,10 +422,7 @@ export function step(s: State, dt: number): StepEvents {
   s.cx = Math.max(4, Math.min(W - 4, s.cx + s.kx * AIM_SPEED * dt));
   s.cy = Math.max(8, Math.min(AIM_MIN_Y, s.cy + s.ky * AIM_SPEED * dt));
 
-  while (s.next < s.plan.length && s.plan[s.next].t <= s.clock) {
-    const p = s.plan[s.next++];
-    launchMissile(s, p.x, 0, p.aim, p.speed, p.splitY, p.kids, p.hp, p.wob);
-  }
+  while (s.next < s.plan.length && s.plan[s.next].t <= s.clock) launch(s, s.plan[s.next++]);
 
   // Interceptors fly straight to their mark and blow up there.
   for (let i = s.shots.length - 1; i >= 0; i--) {
@@ -451,7 +439,11 @@ export function step(s: State, dt: number): StepEvents {
     }
   }
 
-  for (const b of s.blasts) b.age += dt;
+  // Blasts age (and drift with the wind).
+  for (const b of s.blasts) {
+    b.age += dt;
+    if (b.kind !== 'impact') b.x += s.wind * dt;
+  }
   // A player blast that fades out without catching anything was a wasted shot: the streak ends.
   if (s.blasts.some((b) => b.age >= BLAST_S && b.kind === 'shot' && !b.hits)) breakStreak(s, ev);
   s.blasts = s.blasts.filter((b) => b.age < BLAST_S);
@@ -479,8 +471,29 @@ export function step(s: State, dt: number): StepEvents {
     m.age += mdt;
     m.px += m.vx * mdt;
     m.py += m.vy * mdt;
+    if (m.boost && m.py >= m.boost) {
+      // The sprint: from here it dives at full speed.
+      m.vx *= SPRINT_K / CRAWL_K;
+      m.vy *= SPRINT_K / CRAWL_K;
+      m.boost = 0;
+    }
     m.y = m.py;
     m.x = m.px + weave(m, m.age, m.py);
+    if (m.gap) {
+      // A bomber: drops its payload along the way, then flies off harmless.
+      if (spent(m)) {
+        if (m.x < -20 || m.x > W + 20) s.missiles.splice(i, 1);
+        continue;
+      }
+      m.drop -= mdt;
+      if (m.drop <= 0) {
+        m.drop += m.gap;
+        const aim = m.kids.shift()!;
+        launch(s, { ...blank(0, m.x, aim, speedFor(s.d) * 1.1 * (s.twist === 'overdrive' ? OVERDRIVE_K : 1)), y: m.y + 6 });
+        ev.drops.push({ x: m.x, y: m.y });
+        if (spent(m)) continue;
+      }
+    }
     // Caught in a blast: it blows up too (a chain). A heavy warhead loses its armour first.
     const b = caught(m.x, m.y, m.skip);
     if (b) {
@@ -493,8 +506,8 @@ export function step(s: State, dt: number): StepEvents {
       }
       s.missiles.splice(i, 1);
       s.blasts.push({ id: s.ids++, x: m.x, y: m.y, max: blastFor(s.d) * CHAIN, age: 0, kind: 'chain', hits: 0 });
-      // A splitter stopped early counts for all its pieces.
-      const n = m.splitY ? m.kids.length : 1;
+      // A splitter stopped early counts for all its pieces; a bomber for the payload it still holds.
+      const n = m.splitY || m.gap ? m.kids.length : 1;
       s.kills += n;
       s.score += n * MISSILE_POINTS;
       killed += n;
@@ -502,7 +515,8 @@ export function step(s: State, dt: number): StepEvents {
     }
     if (m.splitY && m.y >= m.splitY) {
       s.missiles.splice(i, 1);
-      for (const k of m.kids) launchMissile(s, m.x, m.y, k, Math.hypot(m.vx, m.vy));
+      const v = Math.hypot(m.vx, m.vy);
+      for (const k of m.kids) launch(s, { ...blank(0, m.x, k, v), y: m.y });
       continue;
     }
     if (m.y >= m.ty) {

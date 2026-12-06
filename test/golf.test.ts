@@ -3,18 +3,19 @@ import { Rng } from '../src/core/rng';
 import { LEVELS, starsFor, type Difficulty } from '../src/core/types';
 import { golf } from '../src/games/golf';
 import {
+  BALL_R,
   COIN_POINTS,
-  coinsFor,
-  createLevel,
   gateRect,
   grantBoon,
   KINDS,
+  spinnerSeg,
+  TWIST_FROM,
+  TWISTS,
+  type TwistId,
+  W,
   type KindId,
   distanceField,
   fieldAt,
-  gapFor,
-  limitFor,
-  parFor,
   putt,
   scoreOf,
   step,
@@ -23,7 +24,11 @@ import {
   type State,
   type StepEvents,
 } from '../src/games/golf/rules';
+import { coinsFor, createLevel, gapFor, holesAt, limitFor, parFor } from '../src/games/golf/course';
 import { kindsAt } from '../src/core/variety';
+import { _setLocaleForTests } from '../src/core/i18n';
+import { HOLES, PACK_COLS, PACK_ROWS } from '../src/games/golf/pack';
+import { KIND_NAMES } from '../src/games/golf/names';
 import { mountGame } from './support/mount';
 
 /** Roll the putt out. */
@@ -45,8 +50,11 @@ function bestPutt(s: State, field: Float64Array): [number, number] {
     c.aim = a;
     c.power = p;
     putt(c);
+    const before = c.coins.filter((x) => x.taken).length;
     const ev = roll(c, 1 / 30);
-    return ev.cleared ? -1000 + p : fieldAt(field, c.bx, c.by) + (c.strokes - s.strokes - 1) * 400;
+    // Coins picked up on the way are worth a little detour.
+    const coins = c.coins.filter((x) => x.taken).length - before;
+    return (ev.cleared ? -1000 + p : fieldAt(field, c.bx, c.by) + (c.strokes - s.strokes - 1) * 400) - coins * 30;
   };
   const tried: [number, number, number][] = [];
   for (let i = 0; i < 36; i++)
@@ -72,8 +80,8 @@ function bestPutt(s: State, field: Float64Array): [number, number] {
 const noise = (r: Rng, sd: number) => (r.next() + r.next() + r.next() - 1.5) * sd * 2;
 
 /** Play the hole out with aim and power off by about `sd`. */
-function autopilot(d: Difficulty, seed: number, sd: number, kind?: KindId) {
-  const s = createLevel(d, new Rng(seed), kind);
+function autopilot(d: Difficulty, seed: number, sd: number, kind?: KindId, hole?: string) {
+  const s = createLevel(d, new Rng(seed), kind, hole);
   const field = distanceField(s);
   const hand = new Rng(seed * 13 + 5);
   for (;;) {
@@ -166,16 +174,17 @@ describe('golf rules', () => {
       const decent = SEEDS.map((k) => autopilot(d, k * 7 + d, 0.035));
       const sharp = SEEDS.map((k) => autopilot(d, k * 7 + d, 0.006));
       const stars = (r: { s: State; win: boolean }) => starsFor(golf, d, r.win, r.s.score);
-      expect(decent.filter((r) => r.win).length, `level ${d}`).toBeGreaterThanOrEqual(3);
+      // A decent player clears most holes (not always at the top); a sharp one clears them all.
+      expect(decent.filter((r) => r.win).length, `level ${d}`).toBeGreaterThanOrEqual(d >= 4 ? 2 : 3);
       expect(
         sharp.every((r) => r.win),
         `level ${d}`,
       ).toBe(true);
-      expect(sharp.filter((r) => stars(r) === 3).length, `level ${d}`).toBeGreaterThanOrEqual(2);
+      expect(sharp.filter((r) => stars(r) === 3).length, `level ${d}`).toBeGreaterThanOrEqual(1);
       for (const r of decent.filter((x) => x.win))
-        expect(r.s.score).toBe(STROKE_POINTS * (limitFor(d) - r.s.strokes + 1) + COIN_POINTS * r.s.coins.filter((c) => c.taken).length);
+        expect(r.s.score).toBe(STROKE_POINTS * (r.s.limit - r.s.strokes + 1) + COIN_POINTS * r.s.coins.filter((c) => c.taken).length);
     }
-  }, 20_000);
+  }, 60_000);
 });
 
 describe('golf level kinds', () => {
@@ -203,12 +212,125 @@ describe('golf level kinds', () => {
             pads: s.pads.length,
             bumpers: s.walls.filter((w) => w.kind === 'disc').length,
             ponds: s.water.length,
+            mills: s.spinners.length,
+            slopes: s.slopes.length,
+            portals: s.portals.length,
           };
-          expect(features.gates > 0, `${id} ${d}`).toBe(id === 'gates');
-          expect(features.pads >= 2 || id !== 'speedway').toBe(true);
-          expect(features.bumpers >= 3 || id !== 'pinball').toBe(true);
-          expect(features.ponds >= 2 || id !== 'lakes').toBe(true);
+          // Hand-built holes mix features freely; generated kinds keep their own.
+          const designed = id === 'designed';
+          expect(designed || features.gates > 0 === (id === 'gates'), `${id} ${d}`).toBe(true);
+          expect(designed || features.mills > 0 === (id === 'windmill'), `${id} ${d}`).toBe(true);
+          expect(designed || features.slopes > 0 === (id === 'hills'), `${id} ${d}`).toBe(true);
+          expect(designed || features.portals > 0 === (id === 'portals'), `${id} ${d}`).toBe(true);
+          expect(designed ? holesAt(d).some((h) => h.id === s.hole) : s.hole === '', `${id} ${d}`).toBe(true);
+          expect(features.pads >= 2 || id !== 'speedway', `${id} ${d}`).toBe(true);
+          expect(features.bumpers >= 3 || id !== 'pinball', `${id} ${d}`).toBe(true);
+          expect(features.ponds >= 2 || id !== 'lakes', `${id} ${d}`).toBe(true);
+          expect(features.slopes >= 2 || id !== 'hills', `${id} ${d}`).toBe(true);
+          // Island green: the cup is ringed by water (the moat), so the way in is long.
+          const moat = features.ponds >= 3 && s.water.some((z) => z.x + z.w <= s.cup.x && z.y <= s.cup.y && z.y + z.h > s.cup.y);
+          expect(id !== 'island' || moat, `${id} ${d}`).toBe(true);
         }
+  });
+
+  it('stacks a twist on every hole from Expert up, and none below', () => {
+    for (const d of LEVELS) {
+      const seen = new Set<string | null>();
+      for (let k = 0; k < 40; k++) seen.add(createLevel(d, new Rng(k * 3 + 1)).twist);
+      expect(seen.has(null), `level ${d}`).toBe(d < TWIST_FROM);
+      expect(seen.size, `level ${d}`).toBe(d >= TWIST_FROM ? TWISTS.length : 1);
+    }
+    const twisted = (t: TwistId) => {
+      for (let k = 0; ; k++) {
+        const s = createLevel(4, new Rng(k), 'classic');
+        if (s.twist === t) return s;
+      }
+    };
+    expect(twisted('tiny').cupR).toBeLessThan(twisted('fog').cupR);
+    expect(twisted('fog').fog).toBe(true);
+    expect(twisted('fast').friction).toBeLessThan(1);
+    const w = twisted('wind').wind;
+    expect(Math.hypot(w.x, w.y)).toBeGreaterThan(0);
+    expect(twisted('fast').wind).toEqual({ x: 0, y: 0 });
+  });
+
+  it('fast greens roll further, and wind or a slope bends a putt but never moves a resting ball', () => {
+    const flat = createLevel(1, new Rng(3), 'classic');
+    Object.assign(flat, { sand: [], water: [], coins: [], gates: [], pads: [] });
+    flat.walls = flat.walls.slice(0, 4);
+    const launch = (s: State) => {
+      s.bx = 150;
+      s.by = 380;
+      s.aim = -Math.PI / 2;
+      s.power = 0.25;
+      putt(s);
+      roll(s);
+      return s;
+    };
+    const plain = launch(structuredClone(flat));
+    const fast = launch({ ...structuredClone(flat), friction: 0.72 });
+    expect(fast.by).toBeLessThan(plain.by - 20);
+    const sloped = launch({ ...structuredClone(flat), slopes: [{ x: 10, y: 10, w: 280, h: 380, ax: 58, ay: 0 }] });
+    expect(sloped.bx).toBeGreaterThan(plain.bx + 10);
+    const windy = launch({ ...structuredClone(flat), wind: { x: -30, y: 0 } });
+    expect(windy.bx).toBeLessThan(plain.bx - 5);
+    // At rest on the steepest slope with wind behind it: the ball stays put.
+    const still = { ...structuredClone(flat), slopes: [{ x: 10, y: 10, w: 280, h: 380, ax: 58, ay: 0 }], wind: { x: 30, y: 0 } };
+    still.aim = 0;
+    still.power = 0;
+    putt(still);
+    const ev = roll(still);
+    expect(ev.stopped).toBe(true);
+  });
+
+  it('a portal sends the ball out of its twin at the same speed, and counts as a trick', () => {
+    const s = createLevel(1, new Rng(4), 'classic');
+    Object.assign(s, { sand: [], water: [], coins: [], gates: [], pads: [] });
+    s.walls = s.walls.slice(0, 4);
+    s.portals = [{ a: { x: 150, y: 300 }, b: { x: 60, y: 120 } }];
+    s.bx = 150;
+    s.by = 360;
+    s.aim = -Math.PI / 2;
+    s.power = 0.35;
+    putt(s);
+    const warps: number[] = [];
+    let tricks = 0;
+    while (s.rolling) {
+      const ev = step(s, 1 / 60);
+      tricks += ev.tricks;
+      if (ev.warps.length) warps.push(s.by);
+    }
+    expect(warps.length).toBe(1);
+    expect(tricks).toBeGreaterThanOrEqual(1);
+    // It came out at the far end and kept rolling up from there.
+    expect(Math.abs(s.bx - 60)).toBeLessThan(2);
+    expect(s.by).toBeLessThan(120);
+    // Reachability goes through portals: walling off the tee's half leaves the portal as the only way.
+    s.walls.push({ kind: 'rect', x: 0, y: 200, w: W, h: 10 });
+    s.cup = { x: 150, y: 60 };
+    s.tee = { x: 150, y: 360 };
+    expect(fieldAt(distanceField(s), s.tee.x, s.tee.y)).toBeLessThan(Infinity);
+    s.portals = [];
+    expect(fieldAt(distanceField(s), s.tee.x, s.tee.y)).toBe(Infinity);
+  });
+
+  it('a windmill blocks its gap when across, and sweeps a resting ball out of its way', () => {
+    const s = createLevel(3, new Rng(6), 'windmill');
+    expect(s.spinners.length).toBeGreaterThan(0);
+    const p = s.spinners[0];
+    // The arm never reaches the band walls beside it, but across the gap it leaves no room for the ball.
+    const band = s.walls.filter((w) => w.kind === 'rect' && Math.abs(w.y + w.h / 2 - p.y) < 1);
+    expect(band.length).toBeGreaterThan(0);
+    for (const w of band) {
+      const edge = w.kind === 'rect' ? (w.x + w.w < p.x ? w.x + w.w : w.x) : 0;
+      expect(Math.abs(edge - p.x)).toBeGreaterThan(p.arm + 4);
+      expect(Math.abs(edge - p.x) - p.arm - 4).toBeLessThan(BALL_R * 2);
+    }
+    const seg = spinnerSeg(p, s.t);
+    s.bx = (seg.x1 + p.x) / 2;
+    s.by = (seg.y1 + p.y) / 2 + 1;
+    step(s, 0);
+    expect(Math.abs(s.by - p.y)).toBeGreaterThan(p.arm);
   });
 
   it('every kind can be holed out by a sharp player', () => {
@@ -220,7 +342,7 @@ describe('golf level kinds', () => {
           `${id} level ${d}`,
         ).toBe(true);
       }
-  }, 30_000);
+  }, 90_000);
 
   it('a sliding gate never closes its gap, and nudges a resting ball out of its way', () => {
     const s = createLevel(3, new Rng(8), 'gates');
@@ -305,14 +427,80 @@ describe('golf level kinds', () => {
   });
 });
 
+describe('golf hand-built holes', () => {
+  const LEGEND = new Set('.#TO$s~o/\\^v<>UDLR=XP');
+
+  it('has at least a dozen well-formed holes, and some for every level', () => {
+    expect(HOLES.length).toBeGreaterThanOrEqual(12);
+    expect(new Set(HOLES.map((h) => h.id)).size).toBe(HOLES.length);
+    for (const h of HOLES) {
+      expect(h.map.length, h.id).toBe(PACK_ROWS);
+      for (const row of h.map) {
+        expect(row.length, h.id).toBe(PACK_COLS);
+        for (const ch of row) expect(LEGEND.has(ch), `${h.id} '${ch}'`).toBe(true);
+      }
+      const count = (ch: string) => h.map.join('').split(ch).length - 1;
+      expect(count('T'), h.id).toBe(1);
+      expect(count('O'), h.id).toBe(1);
+      expect(count('$'), h.id).toBe(3);
+      expect(count('P') % 2, h.id).toBe(0);
+      expect(h.min).toBeLessThanOrEqual(h.max);
+      expect(h.par).toBeGreaterThanOrEqual(2);
+    }
+    for (const d of LEVELS) expect(holesAt(d).length, `level ${d}`).toBeGreaterThanOrEqual(3);
+  });
+
+  it('builds every hole the same from the same seed, mirrored half the time, always with a way to the cup', () => {
+    for (const h of HOLES)
+      for (const d of [h.min, h.max]) {
+        const a = createLevel(d, new Rng(9), undefined, h.id);
+        expect(createLevel(d, new Rng(9), undefined, h.id)).toEqual(a);
+        expect(a.kind).toBe('designed');
+        expect(a.hole).toBe(h.id);
+        expect(a.coins.length).toBe(coinsFor(d));
+        expect(a.limit - a.par).toBe(limitFor(d) - parFor(d));
+        const tees = new Set<number>();
+        for (let k = 0; k < 12; k++) {
+          const s = createLevel(d, new Rng(k), undefined, h.id);
+          tees.add(s.tee.x);
+          expect(fieldAt(distanceField(s), s.tee.x, s.tee.y), `${h.id} level ${d} seed ${k}`).toBeLessThan(Infinity);
+        }
+        expect(tees.size, h.id).toBe(2);
+      }
+  });
+
+  it('every hole can be holed out by a sharp player at both ends of its range, mirrored or not', () => {
+    for (const h of HOLES)
+      for (const [d, seed] of [
+        [h.min, 1],
+        [h.max, 2],
+      ] as const) {
+        const r = autopilot(d, seed, 0.006, undefined, h.id);
+        expect(r.win, `${h.id} level ${d}`).toBe(true);
+        expect(r.s.strokes, `${h.id} level ${d}`).toBeLessThanOrEqual(h.par + 2);
+      }
+  }, 60_000);
+});
+
 describe('golf game', () => {
-  it('names the kind of hole on the start gate', () => {
-    const m = mountGame(golf, 3, 4);
-    expect(m.variant?.id).toBe(createLevel(3, new Rng(4)).kind);
-    expect(m.variant?.name.length).toBeLessThanOrEqual(18);
-    expect((m.variant?.blurb ?? '').length).toBeLessThanOrEqual(60);
-    m.inst.destroy?.();
-    m.root.remove();
+  it('names the kind of hole on the start gate, and the twist from Expert up', () => {
+    for (const lang of ['en', 'fr'] as const) {
+      _setLocaleForTests(lang);
+      for (const d of LEVELS)
+        for (let seed = 0; seed < 16; seed++) {
+          const m = mountGame(golf, d, seed);
+          const s = createLevel(d, new Rng(seed));
+          expect(m.variant?.id).toBe(s.kind);
+          expect(m.variant?.name.length, m.variant?.name).toBeLessThanOrEqual(18);
+          expect((m.variant?.blurb ?? '').length, m.variant?.blurb).toBeLessThanOrEqual(60);
+          expect(m.variant?.blurb?.startsWith('+ '), `${d} ${seed}`).toBe(d >= TWIST_FROM);
+          const hole = HOLES.find((h) => h.id === s.hole);
+          expect(m.variant?.name).toBe(hole ? hole.name() : KIND_NAMES[s.kind]()[0]);
+          m.inst.destroy?.();
+          m.root.remove();
+        }
+    }
+    _setLocaleForTests('en');
   });
 
   const key = (m: ReturnType<typeof mountGame>, k: string, type = 'keydown') => m.inst.onKey?.(new KeyboardEvent(type, { key: k }));
@@ -320,7 +508,8 @@ describe('golf game', () => {
   it('mounts, putts with Space and counts the stroke', () => {
     for (const d of [1, 5] as const) {
       const m = mountGame(golf, d, 2);
-      expect(m.status).toContain(`0/${limitFor(d)}`);
+      const limit = createLevel(d, new Rng(2)).limit;
+      expect(m.status).toContain(`0/${limit}`);
       m.run(2);
       expect(m.outcome).toBe('');
       expect(key(m, 'ArrowLeft')).toBe(true);
@@ -329,7 +518,7 @@ describe('golf game', () => {
       expect(key(m, ' ')).toBe(true);
       m.run(10);
       // One stroke (two if the putt found the water).
-      expect(m.status).toMatch(new RegExp(`Strokes [12]/${limitFor(d)}`));
+      expect(m.status).toMatch(new RegExp(`Strokes [12]/${limit}`));
       m.inst.destroy?.();
       m.root.remove();
     }

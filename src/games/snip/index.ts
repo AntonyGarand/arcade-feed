@@ -1,26 +1,28 @@
 import './style.css';
 import { L, P } from '../../core/i18n';
 import { byLevel, type GameDef } from '../../core/types';
-import { Arena, type Trace } from '../../kits/arena/arena';
+import { Arena } from '../../kits/arena/arena';
 import { gestures, type Point } from '../../kits/gesture/gesture';
 import { comboPop, comboTier } from '../../kits/combo/combo';
-import { glyphPath } from '../../kits/glyph/glyph';
 import { haptic, sfx } from '../../kits/sound/sound';
+import { drawBlower, drawBubble, drawCritter, drawRopes, drawSweet, drawWind, saw, spiky, star } from './draw';
+import { createLevel, starGoals } from './level';
+import { PACK } from './pack';
 import {
   BUBBLE_R,
   catchR,
   CHAIN_S,
   CHAIN_TIERS,
-  createLevel,
   CRIT_Y,
   DELIVER_PTS,
   H,
   type KindId,
-  LINKS,
   MAGNET_R,
   pop,
   popAt,
-  type Rope,
+  puff,
+  puffAt,
+  puffX,
   SPEED_PTS,
   SPIKE_R,
   SPRINKLE_PTS,
@@ -31,25 +33,62 @@ import {
   swipe,
   cut,
   SWEET_R,
+  type TwistId,
   W,
 } from './rules';
 
-/** What each kind of level is called on the start gate. */
-const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
+/** What each kind of level is called on the start gate: name, blurb, and a short blurb to pair with a twist. */
+const KIND_NAMES: Record<KindId, () => [name: string, blurb: string, short: string]> = {
   classic: () => [
     L('Hanging sweet', 'Bonbon suspendu'),
     L('Ropes, stars and a hungry critter.', 'Des cordes, des étoiles et une bestiole affamée.'),
+    L('Read the ropes', 'Lisez les cordes'),
   ],
   bubble: () => [
     L('Bubble ride', 'Tour de bulle'),
     L('A bubble floats the sweet up: pop it in time.', 'Une bulle fait monter le bonbon : crevez-la à temps.'),
+    L('A bubble lifts it', 'Une bulle le soulève'),
   ],
-  breeze: () => [L('Breezy', 'Venteux'), L('The wind pushes the sweet sideways.', 'Le vent pousse le bonbon de côté.')],
+  breeze: () => [
+    L('Breezy', 'Venteux'),
+    L('The wind pushes the sweet sideways.', 'Le vent pousse le bonbon de côté.'),
+    L('Steady wind', 'Vent constant'),
+  ],
   pacer: () => [
     L('Restless critter', 'Bestiole agitée'),
     L('The critter paces the floor: drop on time.', 'La bestiole fait les cent pas : lâchez au bon moment.'),
+    L('The critter paces', 'La bestiole bouge'),
   ],
-  saws: () => [L('Saw mill', 'Scierie'), L('Saw blades slide back and forth.', 'Des lames de scie glissent de long en large.')],
+  puffer: () => [
+    L('Blower', 'Souffleuse'),
+    L('Tap the blower to push the sweet across.', 'Touchez la souffleuse pour pousser le bonbon.'),
+    L('Tap the blower', 'Touchez la souffleuse'),
+  ],
+  saws: () => [
+    L('Saw mill', 'Scierie'),
+    L('Saw blades slide back and forth.', 'Des lames de scie glissent de long en large.'),
+    L('Sliding saws', 'Scies mobiles'),
+  ],
+  rail: () => [
+    L('Rail rope', 'Corde sur rail'),
+    L('An anchor slides on a rail: cut when it is right.', 'Un ancrage glisse sur un rail : coupez au bon moment.'),
+    L('A sliding anchor', 'Un ancrage mobile'),
+  ],
+  blink: () => [
+    L('Zapper gates', 'Portes zappeuses'),
+    L('Zappers blink on and off: pass while they are off.', 'Des zappeurs clignotent : passez quand ils sont éteints.'),
+    L('Blinking zappers', 'Zappeurs clignotants'),
+  ],
+};
+
+/** The twist stacked on the kind at Expert and Master (paired with the kind's short blurb). */
+const TWIST_NAMES: Record<TwistId, () => string> = {
+  gust: () => L('gusts of wind', 'rafales de vent'),
+  restless: () => L('a pacing critter', 'bestiole agitée'),
+  tiny: () => L('a tiny mouth', 'petite bouche'),
+  spikes: () => L('extra spikes', 'pics en prime'),
+  saw: () => L('a saw blade', 'une scie'),
+  zap: () => L('a zapper', 'un zappeur'),
 };
 
 /** What each chain milestone unlocks (the banner's second line). */
@@ -58,34 +97,6 @@ const TIER_NAMES = [
   () => L('Golden sweet: delivery ×2', 'Bonbon doré : livraison ×2'),
   () => L('Feast: a wider mouth', 'Festin : une bouche plus grande'),
 ];
-
-/** The sweet is drawn a little larger than its hit radius, to read on a phone. */
-const SWEET_DRAW = 1.25;
-const star: Trace = (g, r) => glyphPath(g, 4, 0, 0, r);
-const spiky: Trace = (g, r) => {
-  g.beginPath();
-  for (let i = 0; i < 16; i++) {
-    const a = (i * Math.PI) / 8;
-    const rr = i % 2 ? r * 0.58 : r;
-    if (i) g.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
-    else g.moveTo(rr, 0);
-  }
-  g.closePath();
-};
-const saw: Trace = (g, r) => {
-  g.beginPath();
-  for (let i = 0; i < 24; i++) {
-    const a = (i * Math.PI) / 12;
-    const rr = i % 2 ? r * 0.78 : r;
-    if (i) g.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
-    else g.moveTo(rr, 0);
-  }
-  g.closePath();
-};
-const blob: Trace = (g, r) => {
-  g.beginPath();
-  g.ellipse(0, 0, r * 1.12, r * 0.95, 0, 0, Math.PI * 2);
-};
 
 export const snip: GameDef = {
   id: 'snip',
@@ -111,20 +122,20 @@ export const snip: GameDef = {
         'Coupez dans le bon ordre, au bon moment : les étoiles tracent le chemin.',
       ),
       L(
-        'A bubble carries the sweet up until you pop it; wind pushes it; spikes and sliding saws destroy it; some critters pace.',
-        'Une bulle fait monter le bonbon jusqu’à ce que vous la creviez; le vent le pousse; les pics et les scies le détruisent; certaines bestioles bougent.',
+        'A bubble carries the sweet up until you pop it; wind pushes it; a blower puffs it across; some anchors slide on rails; some critters pace.',
+        'Une bulle fait monter le bonbon jusqu’à ce que vous la creviez; le vent le pousse; une souffleuse le pousse de côté; certains ancrages glissent sur un rail; certaines bestioles bougent.',
+      ),
+      L(
+        'Spikes and sliding saws destroy the sweet; zappers only while they are lit.',
+        'Les pics et les scies détruisent le bonbon; les zappeurs, seulement quand ils sont allumés.',
       ),
       L(
         'Grab stars and sprinkles in a quick chain: 3 for a magnet, 5 for a golden sweet, 8 for a feast.',
         'Attrapez étoiles et paillettes en chaîne rapide : 3 pour un aimant, 5 pour un bonbon doré, 8 pour un festin.',
       ),
       L(
-        'Swipe across ropes to cut them; tap a bubble to pop it.',
-        'Glissez à travers les cordes pour les couper; touchez une bulle pour la crever.',
-      ),
-      L(
-        'Keyboard: 1 to 4 cut the numbered ropes, Space pops the bubble, P to pause.',
-        'Clavier : 1 à 4 coupent les cordes numérotées, Espace crève la bulle, P pour la pause.',
+        'Swipe across ropes to cut them; tap a bubble to pop it, a blower to puff. Keys: 1 to 4 cut, Space pops or puffs, P pauses.',
+        'Glissez à travers les cordes pour les couper; touchez une bulle pour la crever, une souffleuse pour souffler. Touches : 1 à 4 coupent, Espace crève ou souffle, P met en pause.',
       ),
     ],
     tips: [
@@ -146,13 +157,16 @@ export const snip: GameDef = {
       ),
     ],
   }),
-  // Sprinkles and chain rewards add up to ~200 on a clean run, so ★★★ asks for every star plus some of them.
-  stars: () => [2 * STAR_PTS + DELIVER_PTS, 3 * STAR_PTS + DELIVER_PTS + 70],
-  par: (d) => byLevel(d, [8, 10, 12, 12, 15]),
+  // A clean run is worth 430–620: ★★★ asks for every star, most sprinkles, a chain power and speed.
+  stars: starGoals,
+  par: (d) => byLevel(d, [8, 10, 12, 13, 14]),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    const [kindName, kindBlurb, short] = KIND_NAMES[s.kind]();
+    const puzzle = PACK.find((p) => p.id === s.puzzle);
+    if (puzzle) ctx.variant({ id: `pack-${puzzle.id}`, name: puzzle.name(), blurb: `${L('Puzzle', 'Casse-tête')} · ${short}` });
+    else if (s.twist) ctx.variant({ id: `${s.kind}+${s.twist}`, name: kindName, blurb: `${short} + ${TWIST_NAMES[s.twist]()}` });
+    else ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     /** Swipe trail: recent pointer points with their age. */
@@ -171,182 +185,18 @@ export const snip: GameDef = {
           P(left(), ['rope left', 'ropes left'], ['corde restante', 'cordes restantes']),
           s.chain.count > 1 ? L(`chain ${s.chain.count}`, `chaîne ${s.chain.count}`) : '',
           s.bubble?.held && !s.bubble.popped ? L('tap the bubble', 'touchez la bulle') : '',
+          s.puff ? P(s.puffs, ['puff', 'puffs'], ['souffle', 'souffles']) : '',
         ]
           .filter(Boolean)
           .join(' · '),
       );
-
-    function chain(g: CanvasRenderingContext2D, r: Rope, from: number, to: number) {
-      if (to <= from) return;
-      g.beginPath();
-      g.moveTo(r.nx[from], r.ny[from]);
-      for (let i = from + 1; i < to; i++) g.quadraticCurveTo(r.nx[i], r.ny[i], (r.nx[i] + r.nx[i + 1]) / 2, (r.ny[i] + r.ny[i + 1]) / 2);
-      g.lineTo(r.nx[to], r.ny[to]);
-    }
-
-    function drawRopes(g: CanvasRenderingContext2D) {
-      const c = arena.colors;
-      const twist = arena.tone(c.p[0]);
-      g.lineCap = 'round';
-      g.lineJoin = 'round';
-      for (const r of s.ropes) {
-        const parts: [number, number][] = r.cut
-          ? [
-              [0, r.seg],
-              [r.seg + 1, LINKS],
-            ]
-          : [[0, LINKS]];
-        for (const [a, b] of parts) {
-          chain(g, r, a, b);
-          g.strokeStyle = c.ink;
-          g.lineWidth = 4.6;
-          g.stroke();
-          g.strokeStyle = twist.hi;
-          g.lineWidth = 2.4;
-          g.setLineDash([3.5, 3]);
-          g.stroke();
-          g.setLineDash([]);
-        }
-      }
-      g.lineCap = 'butt';
-    }
-
-    function drawSweet(g: CanvasRenderingContext2D, x: number, y: number) {
-      const c = arena.colors;
-      const col = s.power >= 2 ? c.p[3] : c.accent;
-      const t = arena.tone(col);
-      g.save();
-      g.translate(x, y);
-      g.rotate(spin);
-      g.scale(SWEET_DRAW, SWEET_DRAW);
-      // Wrapper twists on both sides.
-      g.fillStyle = t.hi;
-      g.strokeStyle = t.edge;
-      g.lineWidth = arena.lw * 0.6;
-      for (const k of [-1, 1]) {
-        g.beginPath();
-        g.moveTo(k * (SWEET_R - 2), 0);
-        g.lineTo(k * (SWEET_R + 7), -6);
-        g.lineTo(k * (SWEET_R + 5), 0);
-        g.lineTo(k * (SWEET_R + 7), 6);
-        g.closePath();
-        g.fill();
-        g.stroke();
-      }
-      arena.ball(g, 0, 0, SWEET_R, col);
-      g.strokeStyle = t.hi;
-      g.lineWidth = 1.6;
-      g.beginPath();
-      g.arc(1, 1, SWEET_R * 0.5, 0.4, Math.PI * 1.5);
-      g.stroke();
-      g.restore();
-    }
-
-    function drawBubble(g: CanvasRenderingContext2D, x: number, y: number) {
-      const c = arena.colors;
-      const t = arena.tone(c.p[5]);
-      g.fillStyle = t.glow;
-      g.strokeStyle = t.base;
-      g.lineWidth = arena.lw * 0.7;
-      g.beginPath();
-      g.arc(x, y, BUBBLE_R, 0, Math.PI * 2);
-      g.fill();
-      g.stroke();
-      g.strokeStyle = c.paper;
-      g.globalAlpha = 0.75;
-      g.lineWidth = 2;
-      g.beginPath();
-      g.arc(x, y, BUBBLE_R * 0.7, Math.PI * 1.1, Math.PI * 1.45);
-      g.stroke();
-      g.globalAlpha = 1;
-    }
-
-    function drawCritter(g: CanvasRenderingContext2D) {
-      const c = arena.colors;
-      const m = s.critter;
-      if (!m) return;
-      const near = s.phase === 'play' ? Math.hypot(s.x - m.x, s.y - m.y) : 999;
-      const open = s.ropes.every((r) => r.cut) ? Math.max(0, Math.min(1, 1 - (near - 40) / 140)) : 0;
-      const bob = Math.sin(arena.time * 3) * 1.2 - chomp * 4;
-      const cx = m.x;
-      const cy = CRIT_Y + 20 + bob;
-      if (s.pace) {
-        // The pacing critter's beat: a dashed track along the floor.
-        g.strokeStyle = c.muted;
-        g.lineWidth = 2;
-        g.setLineDash([4, 5]);
-        g.beginPath();
-        g.moveTo(s.pace.cx - s.pace.amp - 32, CRIT_Y + 45);
-        g.lineTo(s.pace.cx + s.pace.amp + 32, CRIT_Y + 45);
-        g.stroke();
-        g.setLineDash([]);
-      }
-      arena.box(g, cx - 32, CRIT_Y + 40, 64, 10, c.cellAlt, 3);
-      if (s.power >= 3 && s.phase === 'play') {
-        // Feast: the catch zone glows around the mouth.
-        g.strokeStyle = arena.tone(c.p[3]).glow;
-        g.lineWidth = 3;
-        g.beginPath();
-        g.arc(cx, CRIT_Y, catchR(s), 0, Math.PI * 2);
-        g.stroke();
-      }
-      // Antennae, then the body.
-      g.strokeStyle = c.ink;
-      g.lineWidth = 2;
-      for (const k of [-1, 1]) {
-        const tx = cx + k * 14 + Math.sin(arena.time * 4 + k) * 1.5;
-        g.beginPath();
-        g.moveTo(cx + k * 6, cy - 18);
-        g.quadraticCurveTo(cx + k * 8, cy - 30, tx, cy - 32);
-        g.stroke();
-        arena.disc(g, tx, cy - 32, 3, c.p[2]);
-      }
-      const big = s.power >= 3 ? 1.15 : 1;
-      arena.gem(g, cx, cy, 24, c.p[2], blob, true, big + chomp * 0.08);
-      // Eyes that follow the sweet.
-      const dx = s.x - cx;
-      const dy = s.y - (cy - 8);
-      const dl = Math.hypot(dx, dy) || 1;
-      for (const k of [-1, 1]) {
-        const ex = cx + k * 9;
-        const ey = cy - 9;
-        arena.disc(g, ex, ey, 5.5, c.paper);
-        if (s.phase === 'lost') {
-          g.strokeStyle = c.coal;
-          g.lineWidth = 1.6;
-          g.beginPath();
-          g.moveTo(ex - 3, ey - 2 + k);
-          g.lineTo(ex + 3, ey - 2 - k);
-          g.stroke();
-        }
-        g.fillStyle = c.coal;
-        g.beginPath();
-        g.arc(ex + (dx / dl) * 2, ey + (dy / dl) * 2, 2.4, 0, Math.PI * 2);
-        g.fill();
-      }
-      // Mouth: opens as the sweet comes, chews after a catch, frowns after a loss.
-      g.fillStyle = c.coal;
-      g.strokeStyle = c.coal;
-      g.lineWidth = 2;
-      g.beginPath();
-      if (s.phase === 'lost') {
-        g.arc(cx, cy + 9, 6, Math.PI * 1.15, Math.PI * 1.85);
-        g.stroke();
-      } else if (s.phase === 'won') {
-        g.arc(cx, cy + 2, 7, 0.2, Math.PI - 0.2);
-        g.stroke();
-      } else {
-        g.ellipse(cx, cy + 4, (6 + open * 6) * big, (2 + open * 8) * big, 0, 0, Math.PI * 2);
-        g.fill();
-      }
-    }
 
     function draw() {
       const g = arena.begin();
       if (!g) return;
       const c = arena.colors;
       arena.field(g, 0, 0, W, H, 20, 0, false);
-      if (s.wind) drawWind(g);
+      if (s.wind) drawWind(g, arena, s);
       for (const w of s.saws) {
         // The saw's track: a slot between its two ends.
         g.strokeStyle = c.cellAlt;
@@ -361,7 +211,26 @@ export const snip: GameDef = {
         g.stroke();
         g.lineCap = 'butt';
       }
-      drawRopes(g);
+      for (const r of s.ropes) {
+        if (!r.rail) continue;
+        // The rail an anchor rides: a slot with end stops.
+        const a = r.rail.bx - Math.abs(r.rail.amp);
+        const b = r.rail.bx + Math.abs(r.rail.amp);
+        g.strokeStyle = c.cellAlt;
+        g.lineWidth = 7;
+        g.lineCap = 'round';
+        g.beginPath();
+        g.moveTo(a, r.ay);
+        g.lineTo(b, r.ay);
+        g.stroke();
+        g.strokeStyle = c.muted;
+        g.lineWidth = 1.5;
+        g.stroke();
+        g.lineCap = 'butt';
+        for (const x of [a, b]) arena.disc(g, x, r.ay, 3, c.muted);
+      }
+      if (s.puff) drawBlower(g, arena, s);
+      drawRopes(g, arena, s);
       // Anchors (a pin in a ring), each with a numbered badge for the keyboard.
       g.font = `800 10px ${arena.family}`;
       g.textAlign = 'center';
@@ -396,13 +265,33 @@ export const snip: GameDef = {
         g.restore();
       }
       for (const sp of s.spikes) arena.gem(g, sp.x, sp.y, SPIKE_R + 2, c.bad, spiky, true, 1, arena.time * 0.8);
+      for (const z of s.zaps) {
+        // A zapper: a live, crackling star while on; a dim dashed ring while off.
+        if (z.on) {
+          g.strokeStyle = arena.tone(c.bad).glow;
+          g.lineWidth = 4;
+          g.beginPath();
+          g.arc(z.x, z.y, SPIKE_R + 5 + Math.sin(arena.time * 30) * 1.5, 0, Math.PI * 2);
+          g.stroke();
+          arena.gem(g, z.x, z.y, SPIKE_R + 2, c.bad, spiky, true, 1, arena.time * 4);
+        } else {
+          g.strokeStyle = c.muted;
+          g.lineWidth = 1.5;
+          g.setLineDash([3, 4]);
+          g.beginPath();
+          g.arc(z.x, z.y, SPIKE_R + 1, 0, Math.PI * 2);
+          g.stroke();
+          g.setLineDash([]);
+        }
+        arena.disc(g, z.x, z.y, 3, z.on ? c.ink : c.muted);
+      }
       for (const w of s.saws) {
         arena.gem(g, w.x, w.y, SPIKE_R + 3, c.bad, saw, true, 1, arena.time * 6);
         arena.disc(g, w.x, w.y, 3, c.ink);
       }
       const b = s.bubble;
-      if (b && !b.popped && !b.held) drawBubble(g, b.x, b.y + Math.sin(arena.time * 2) * 2);
-      drawCritter(g);
+      if (b && !b.popped && !b.held) drawBubble(g, arena, b.x, b.y + Math.sin(arena.time * 2) * 2);
+      drawCritter(g, arena, s, chomp);
       if (s.power >= 1 && s.phase === 'play') {
         // Magnet: a pulsing ring around the sweet.
         g.strokeStyle = arena.tone(c.p[4]).glow;
@@ -415,8 +304,8 @@ export const snip: GameDef = {
         g.setLineDash([]);
         g.lineDashOffset = 0;
       }
-      if (s.phase !== 'won' && s.why !== 'spike') drawSweet(g, s.x, s.y);
-      if (b && !b.popped && b.held) drawBubble(g, s.x, s.y);
+      if (s.phase !== 'won' && s.why !== 'spike') drawSweet(g, arena, s, s.x, s.y, spin);
+      if (b && !b.popped && b.held) drawBubble(g, arena, s.x, s.y);
       // Swipe trail: a bright blade with an outline.
       if (trail.length > 1) {
         g.strokeStyle = c.fg;
@@ -450,28 +339,7 @@ export const snip: GameDef = {
       arena.overlay(g);
     }
 
-    /** Wind streaks drifting across the field. */
-    function drawWind(g: CanvasRenderingContext2D) {
-      const c = arena.colors;
-      const dir = Math.sign(s.wind);
-      g.strokeStyle = c.muted;
-      g.lineCap = 'round';
-      g.lineWidth = 1.5;
-      g.globalAlpha = 0.5;
-      for (let i = 0; i < 9; i++) {
-        const y = 40 + i * 37 + Math.sin(i * 2.3) * 12;
-        const len = 18 + (i % 3) * 8;
-        const x = ((((i * 71 + arena.time * Math.abs(s.wind) * 0.5) % (W + 60)) + W + 60) % (W + 60)) - 30;
-        const px = dir > 0 ? x : W - x;
-        g.beginPath();
-        g.moveTo(px, y);
-        g.quadraticCurveTo(px - dir * len * 0.5, y - 3, px - dir * len, y);
-        g.stroke();
-      }
-      g.globalAlpha = 1;
-      g.lineCap = 'butt';
-    }
-
+    /** The blower on its wall: a nozzle pointing across, with a dot per puff left. */
     function snipped(i: number, x: number, y: number) {
       sfx('cut');
       const c = arena.colors;
@@ -485,6 +353,16 @@ export const snip: GameDef = {
       if (ended || !cut(s, i)) return;
       const r = s.ropes[i];
       snipped(i, r.nx[r.seg], r.ny[r.seg]);
+    };
+    const puffed = () => {
+      const p = s.puff;
+      if (!p) return;
+      sfx('shoot', { pitch: -3 });
+      const c = arena.colors;
+      const x = puffX(p) + p.dir * 28;
+      fx.burst(x, p.y, arena.tone(c.p[4]).hi, 10, 160, 2.5, 0.4, 'dot', 0, p.dir > 0 ? 0 : Math.PI, 0.5);
+      fx.ring(s.x, s.y, c.p[4], SWEET_R, SWEET_R * 2.4, 0.25, arena.lw);
+      status();
     };
     const popped = () => {
       sfx('pop');
@@ -511,7 +389,9 @@ export const snip: GameDef = {
       },
       onTap: (p) => {
         last = null;
-        if (!ended && popAt(s, p.x, p.y)) popped();
+        if (ended) return;
+        if (popAt(s, p.x, p.y)) popped();
+        else if (puffAt(s, p.x, p.y)) puffed();
       },
       onRelease: () => {
         last = null;
@@ -597,7 +477,10 @@ export const snip: GameDef = {
           return true;
         }
         if (k === ' ') {
-          if (e.type === 'keydown' && !e.repeat && !ended && pop(s)) popped();
+          if (e.type === 'keydown' && !e.repeat && !ended) {
+            if (pop(s)) popped();
+            else if (puff(s)) puffed();
+          }
           return true;
         }
         return false;
