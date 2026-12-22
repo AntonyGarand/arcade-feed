@@ -4,7 +4,7 @@ import { aimUpDown, btn, power } from '../../core/pad';
 import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { comboPop, comboTier } from '../../kits/combo/combo';
-import { gestures, type Point } from '../../kits/gesture/gesture';
+import { gestures, LeftRight, type Point } from '../../kits/gesture/gesture';
 import { haptic, sfx } from '../../kits/sound/sound';
 import { drawBand, drawBlob, drawBox, drawFork, drawStone } from './draw';
 import { createLevel, type KindId, type TwistId } from './level';
@@ -36,7 +36,7 @@ const PULL_MAX = 110;
 const PULL_SHOW = 30;
 const VH = H - VIEW_TOP;
 /** Stones a clean run needs, per level (the rest earn the bonus): sets the star goals. */
-const NEED = [1, 1, 2, 2, 2] as const;
+const NEED = [1, 2, 3, 4, 4] as const;
 
 /** What each kind of fort is called on the start gate, with a short line (room left for a twist). */
 const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
@@ -134,11 +134,12 @@ export const sling: GameDef = {
     const spare = shotsFor(d) - byLevel(d, NEED);
     return [base + (spare - 1) * SHOT_BONUS, base + spare * SHOT_BONUS];
   },
-  par: (d) => byLevel(d, [10, 12, 22, 30, 36]),
+  par: (d) => byLevel(d, [8, 12, 18, 26, 30]),
   pad: () => ({ left: aimUpDown(), right: [...power('ArrowLeft', 'ArrowRight'), btn(' ', 'fire', L('Fling', 'Lancer'))] }),
   create(ctx) {
     const s: State = createLevel(ctx.difficulty, ctx.rng);
     ctx.variant(variantOf(s));
+    const lr = new LeftRight();
     const arena = new Arena(ctx.root, W, VH, () => {
       if (ended) wash.a = Math.max(0, wash.a - (arena.time - washAt) * 0.7);
       washAt = arena.time;
@@ -465,18 +466,16 @@ export const sling: GameDef = {
         else if (ev.over) ctx.lose();
       },
       onKey(e) {
+        if (lr.key(e)) {
+          s.pull = lr.dir;
+          return true;
+        }
         const k = e.key.toLowerCase();
         const down = e.type === 'keydown';
         const turn = k === 'arrowup' || k === 'w' ? 1 : k === 'arrowdown' || k === 's' ? -1 : 0;
         if (turn) {
           if (down) s.turn = turn;
           else if (s.turn === turn) s.turn = 0;
-          return true;
-        }
-        const pull = k === 'arrowright' || k === 'd' ? 1 : k === 'arrowleft' || k === 'a' ? -1 : 0;
-        if (pull) {
-          if (down) s.pull = pull;
-          else if (s.pull === pull) s.pull = 0;
           return true;
         }
         if (k === ' ' || k === 'enter') {

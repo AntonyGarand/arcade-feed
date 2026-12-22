@@ -102,10 +102,10 @@ const BLAST_V = 420;
 
 export const shotsFor = (d: Difficulty) => byLevel(d, SHOTS);
 export const targetsFor = (d: Difficulty) => byLevel(d, TARGETS);
-const SHOTS = [3, 3, 4, 5, 6] as const;
-const TARGETS = [2, 3, 5, 6, 7] as const;
+const SHOTS = [3, 4, 5, 7, 8] as const;
+const TARGETS = [2, 3, 4, 5, 6] as const;
 /** Seconds of flight the aim guide shows. */
-const previewFor = (d: Difficulty) => byLevel(d, [0.5, 0.4, 0.3, 0.22, 0.16]);
+const previewFor = (d: Difficulty) => byLevel(d, [0.5, 0.45, 0.4, 0.34, 0.28]);
 /** Points for knocking a helmet off. */
 export const HELM_POINTS = 25;
 

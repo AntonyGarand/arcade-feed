@@ -132,7 +132,7 @@ w.oo.w....w....w`,
 .WW...ww.oo.WWWWWW
 .ww...WW.SS.w....w
 .WW...ww.ss.w....w
-.ww...WW.SS.w.oo.w`,
+.ww...WW.SS.w.qq.w`,
   },
   {
     id: 'ice-spire',
@@ -152,7 +152,7 @@ w.oo.w....w....w`,
 ..IIIIIIIIII......
 ..i........i......
 ..i........i......
-..i.oo..oo.i..oo..`,
+..i.oo..oo.i..qq..`,
   },
   {
     id: 'hamlet',
@@ -164,7 +164,7 @@ w.oo.w....w....w`,
 WWWWWW...WWWWWW..oo.
 w....w...w....w..WW.
 w....w...w....w..ww.
-w.oo.wqqqw.oo.w..WW.`,
+w.oo.wqqqw.qq.w..WW.`,
   },
   {
     id: 'rampart',
@@ -180,7 +180,7 @@ ss.....w..aa.w...oo.
 SS.....WWWWWWW...WW.
 ss.....w.....w...ww.
 SS.....w.....w...WW.
-ss.oo..w.ooo.w...ww.`,
+ss.qq..w.ooo.w...ww.`,
   },
   {
     id: 'two-storeys',
@@ -196,7 +196,7 @@ ss.oo..w.ooo.w...ww.`,
 .WWWWWWW..WWWWWWW.
 .w.....w..w.....w.
 .w.....w..w.....w.
-.w.oo..w..w..oo.w.`,
+.w.oo..w..w..qq.w.`,
   },
   {
     id: 'pillars',
@@ -207,7 +207,7 @@ ss.oo..w.ooo.w...ww.`,
 ...........oo......
 .oo........WW......
 .WW...oo...##......
-.##...WW...##....oo
+.##...WW...##....qq
 .##...##...##....WW
 .##...##...##....##
 .##qqq##ooo##ooo.##`,
@@ -222,7 +222,7 @@ ss.oo..w.ooo.w...ww.`,
 ......SSSSSSS.......
 ......w.....w.......
 ......w.....w.......
-...oo.w..aa.w.oo..oo
+...oo.w..aa.w.oo..qq
 ..WWWWWWW.WWWWWWW.WW
 ..w.....w.w.....w.ww
 ..w.....w.w.....w.WW
@@ -243,7 +243,7 @@ ss.oo..w.ooo.w...ww.`,
 ....WWWWWWWWWWW.....
 ....w....w....w..oo.
 ....w....w....w..WW.
-....w.oo.w.oo.w..ww.`,
+....w.oo.w.qq.w..ww.`,
   },
   {
     id: 'grump-row',
@@ -252,7 +252,7 @@ ss.oo..w.ooo.w...ww.`,
     name: () => L('Grump row', 'Rangée de grognons'),
     art: `
 .oo....oo....oo.....
-WWWWW.WWWWW.WWWWW.oo
+WWWWW.WWWWW.WWWWW.qq
 w...w.w...w.w...w.WW
 w...w.w...w.w...w.ww
 wooow.wooow.wooow.WW`,
