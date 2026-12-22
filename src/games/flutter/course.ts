@@ -45,7 +45,7 @@ export const speedFor = (d: Difficulty) => byLevel(d, [105, 122, 142, 150, 160])
 export const swingFor = (d: Difficulty) => byLevel(d, [50, 90, 125, 150, 170]);
 /** Distance from one column to the next. */
 export const spacingFor = (d: Difficulty) => byLevel(d, [210, 194, 180, 174, 168]);
-export const livesFor = (d: Difficulty) => byLevel(d, [3, 3, 2, 1, 1]);
+export const livesFor = (d: Difficulty) => byLevel(d, [3, 3, 2, 2, 1]);
 /** Bonus stars (or coin trails) on offer (one in every third gap or so). */
 export const pickupsFor = (d: Difficulty) => Math.floor(gatesFor(d) / 3);
 /** Hand-made sequences spliced into the course. */

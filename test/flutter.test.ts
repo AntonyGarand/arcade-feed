@@ -121,6 +121,9 @@ describe('flutter rules', () => {
       expect(swingFor(d)).toBeGreaterThan(swingFor(lo));
       expect(livesFor(d)).toBeLessThanOrEqual(livesFor(lo));
     }
+    // Expert keeps a spare heart: one slip in thirty gates isn't the end.
+    expect(livesFor(4)).toBe(2);
+    expect(livesFor(5)).toBe(1);
   });
 
   it('hovers until the first flap', () => {
