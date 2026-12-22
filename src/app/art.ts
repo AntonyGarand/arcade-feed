@@ -436,6 +436,83 @@ const ART: Partial<Record<string, () => Part[]>> = {
     rect(61, 43, 13, 13, PAPER, 2),
     path('M61 49.5H74', 'none', 'stroke-width:2.5'),
   ],
+  // Notes falling down three lanes onto their pads.
+  beat: () => [
+    ...[0, 1, 2].map((i) => rect(15 + i * 18, 3, 14, 54, PAPER, 3)),
+    ...[
+      [0, 10, 4],
+      [1, 24, 5],
+      [2, 14, 1],
+      [2, 34, 1],
+      [0, 32, 4],
+    ].map(([i, y, n]) => rect(17 + i * 18, y, 10, 6, P(n), 3)),
+    ...[4, 5, 1].map((n, i) => circle(22 + i * 18, 49, 5.5, P(n))),
+    path('M36 49H44M40 45V53', 'none', 'stroke-width:2'),
+  ],
+  // Two light cycles, their trails cutting each other off.
+  trails: () => [
+    path('M10 54V34H34V16H52', 'none', 'stroke-width:7'),
+    path('M10 54V34H34V16H52', 'none', `stroke-width:3.5;stroke:${P(4)}`),
+    path('M70 6V42H46V30', 'none', 'stroke-width:7'),
+    path('M70 6V42H46V30', 'none', `stroke-width:3.5;stroke:${P(7)}`),
+    rect(50, 11, 14, 10, P(4), 4),
+    rect(57, 13.5, 4, 5, PAPER, 1.5),
+    rect(41, 20, 10, 14, P(7), 4),
+    rect(43.5, 22.5, 5, 4, PAPER, 1.5),
+  ],
+  // The ship under fire from the boss.
+  raid: () => [
+    rect(14, 9, 52, 9, P(2), 3),
+    rect(29, 4, 22, 18, P(2), 4),
+    circle(40, 13, 4, P(1)),
+    ...[
+      [20, 28],
+      [31, 34],
+      [58, 30],
+      [66, 40],
+      [13, 42],
+    ].map(([x, y]) => circle(x, y, 2.8, P(4))),
+    trail('M40 40V27'),
+    path('M40 40L44 48L54 53L45 55H35L26 53L36 48Z', PAPER),
+    circle(40, 50, 2.4, P(1)),
+  ],
+  // A marble on its way round the walls to the hole.
+  tilt: () => [
+    rect(8, 5, 64, 50, PAPER, 4),
+    rect(8, 22, 38, 7, P(1), 1.5),
+    rect(34, 38, 38, 7, P(1), 1.5),
+    circle(19, 13.5, 5, INK),
+    circle(56, 13.5, 6.5, P(3)),
+    circle(56, 13.5, 1.8, INK),
+    trail('M23 48Q31 36 50 33Q58 31 57 22'),
+    circle(20, 49, 5, P(2)),
+  ],
+  // A falling stick of three gems over a pile that matches it.
+  gemfall: () => [
+    path('M20 3V57H60V3', 'none', 'stroke-width:2.5'),
+    gem(40, 9, 0, 4, 5),
+    gem(40, 21, 1, 7, 5),
+    gem(40, 33, 2, 2, 5.5),
+    trail('M40 40V44'),
+    gem(27, 50, 2, 2, 5.5),
+    gem(40, 50, 1, 7, 5),
+    gem(53, 50, 2, 2, 5.5),
+    gem(27, 38, 0, 4, 5),
+    gem(52.5, 38, 3, 6, 5),
+  ],
+  // A tower shooting at creeps on their path to the keep.
+  bastion: () => [
+    path('M9 48H28V22H55V44H68', 'none', 'stroke-width:13'),
+    path('M9 48H28V22H55V44H68', 'none', `stroke-width:9;stroke:${PAPER}`),
+    circle(11, 48, 3.8, P(7)),
+    circle(24, 48, 4, P(7)),
+    path('M60 34V22H64V26H68V22H72V26H76V22H79V34V54H60Z', P(2)),
+    path('M66 54V47Q69.5 43 73 47V54Z', INK),
+    rect(36, 38, 14, 15, P(4), 2),
+    circle(43, 37, 6, P(1)),
+    path('M43 37L33 42', 'none', 'stroke-width:4'),
+    trail('M30 43.5L28 45'),
+  ],
 };
 
 /** The motif of a category, for games without their own art. */
