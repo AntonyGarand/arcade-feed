@@ -128,6 +128,8 @@ export interface State {
   total: number;
   bestChain: number;
   chain: number;
+  /** How far the blade has travelled since it was pressed (it dulls: see `STROKE_MAX`). */
+  stroke: number;
   chainT: number;
   /** Blade position and whether it is pressed. */
   bx: number;
@@ -377,6 +379,7 @@ export function createLevel(
     total,
     bestChain: 0,
     chain: 0,
+    stroke: 0,
     chainT: 0,
     bx: W / 2,
     by: H / 2,

@@ -85,7 +85,10 @@ export const slice: GameDef = {
         `Fruit with a thick rind needs two cuts. Bonus fruit: gold is worth ${GOLD_POINTS}, frost slows time. Missing them is free. Some runs bring seamed fruit that burst into seeds, giant melons, wind, or a hand-made pattern; Expert and Master add a twist.`,
         `Les fruits à l’écorce épaisse demandent deux coupes. Fruits bonus : l’or vaut ${GOLD_POINTS}, le givre ralentit le temps. Les rater ne coûte rien. Certaines parties amènent des fruits à pépins, des melons géants, du vent ou une série dessinée; Expert et Maître ajoutent une variante.`,
       ),
-      L('Swipe quickly across the fruit: a slow drag doesn’t cut.', 'Glissez vite à travers les fruits : un glissement lent ne coupe pas.'),
+      L(
+        'Swipe quickly across the fruit: a slow drag doesn’t cut, and a stroke that goes on and on goes blunt. Lift, then swipe again.',
+        'Glissez vite à travers les fruits : un glissement lent ne coupe pas, et un trait qui n’en finit pas s’émousse. Levez le doigt, puis recommencez.',
+      ),
       L(
         'Keyboard: arrows or WASD move the blade; hold Space while moving to slice. P to pause.',
         'Clavier : flèches ou WASD pour déplacer la lame; maintenez Espace en bougeant pour trancher. P pour la pause.',

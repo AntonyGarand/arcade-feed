@@ -7,6 +7,7 @@ import { slice } from '../src/games/slice';
 import { variantOf } from '../src/games/slice/names';
 import { PACK } from '../src/games/slice/pack';
 import {
+  blunt,
   createLevel,
   crosses,
   drag,
@@ -27,6 +28,7 @@ import {
   SLOW_S,
   type State,
   STREAK_TIERS,
+  STROKE_MAX,
   step,
   toughFor,
   TWISTS,
@@ -194,6 +196,38 @@ describe('slice rules', () => {
     expect(ev.cuts.length).toBe(1);
     expect(s.sliced).toBe(1);
     expect(s.score).toBeGreaterThan(0);
+  });
+
+  it('a stroke that never lifts goes blunt, so scribbling back and forth clears nothing', () => {
+    let won = 0;
+    for (let seed = 1; seed <= 10; seed++) {
+      const s = createLevel(1, new Rng(seed * 7919));
+      let x = 5;
+      let dir = 1;
+      let row = 0;
+      press(s, x, H * 0.45);
+      let ev = step(s, DT);
+      for (let t = 0; t < 120 && !ev.won && !ev.over; t += DT) {
+        x += dir * 1500 * DT;
+        if (x < 5 || x > W - 5) {
+          x = Math.max(5, Math.min(W - 5, x));
+          dir = -dir;
+          row++;
+        }
+        drag(s, x, H * (0.45 + ((row % 3) - 1) * 0.12));
+        ev = step(s, DT);
+      }
+      if (ev.won) won++;
+    }
+    expect(won).toBe(0);
+    // Lifting sharpens it again.
+    const s = createLevel(1, new Rng(3), 'toss');
+    press(s, 0, 0);
+    for (let d = 0; d < STROKE_MAX + W; d += W) drag(s, (d / W) % 2 ? 0 : W, 0);
+    expect(blunt(s)).toBe(true);
+    release(s);
+    press(s, 0, 0);
+    expect(blunt(s)).toBe(false);
   });
 
   it('pays a combo for several fruit in one stroke', () => {

@@ -50,6 +50,8 @@ const frenzySize = (tier: number) => (tier >= 5 ? 8 : 5);
 /** Blade speed (world units per second) a swipe needs to cut; it stays sharp HOT_S after the last fast move. */
 const MIN_SPEED = 200;
 const HOT_S = 0.15;
+/** A stroke stays sharp this far (world units, about three field widths); then lift and swipe again. */
+export const STROKE_MAX = 900;
 /** The blade cuts a little outside a fruit's outline (fingers are wide). */
 const BLADE_PAD = 4;
 /** Cuts more than this apart start a new combo. */
@@ -75,18 +77,30 @@ export const visible = (s: State, p: Piece) =>
 /** The wind's push at the world time `t`. */
 export const windAt = (s: State, t = s.time) => (s.wind ? s.wind.amp * Math.sin(t * 0.8 + s.wind.phase) : 0);
 
+/** The stroke went on too long: the blade is blunt until it's lifted. */
+export const blunt = (s: State) => s.down && s.stroke > STROKE_MAX;
+
 /** Press the blade at (x, y): a new stroke. */
 export function press(s: State, x: number, y: number) {
   s.bx = x;
   s.by = y;
   s.down = true;
   s.chain = 0;
+  s.stroke = 0;
 }
 
 /** Move the blade to (x, y); while pressed, the motion is a cut (if it is fast enough by the next step). */
 export function drag(s: State, x: number, y: number) {
   if (s.down) {
-    s.travel += Math.hypot(x - s.bx, y - s.by);
+    const moved = Math.hypot(x - s.bx, y - s.by);
+    s.stroke += moved;
+    // A blunt blade cuts nothing: scribbling without lifting doesn't pay.
+    if (blunt(s)) {
+      s.bx = x;
+      s.by = y;
+      return;
+    }
+    s.travel += moved;
     if (s.segs.length < MAX_SEGS * 4) s.segs.push(s.bx, s.by, x, y);
   }
   s.bx = x;
