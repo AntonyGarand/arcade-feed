@@ -1,6 +1,6 @@
 /** Drawing the critters: plain, golden, spiky decoys, hard hats, hoppers, thieves, turncoats, count-offs. */
 import type { Arena } from '../../kits/arena/arena';
-import { mix } from '../../kits/arena/color';
+import { alpha, mix } from '../../kits/arena/color';
 import { outBack } from '../../kits/arena/ease';
 import { glyphPath } from '../../kits/glyph/glyph';
 import { isSpiky, type Pop, type State, waitingFor } from './rules';
@@ -38,6 +38,49 @@ function drawSpiky(arena: Arena, g: CanvasRenderingContext2D, s: State, p: Pop, 
     g.stroke();
   }
 }
+
+/** The garden the holes are dug in: mown stripes of lawn, tufts of grass and a few flowers. */
+export function drawGarden(arena: Arena, g: CanvasRenderingContext2D, w: number, h: number) {
+  const c = arena.colors;
+  const lawn = arena.dark ? mix(mix(c.cell, c.p[2], 0.3), c.coal, 0.12) : mix(c.p[2], c.paper, 0.5);
+  g.fillStyle = lawn;
+  g.fillRect(0, 0, w, h);
+  g.fillStyle = arena.dark ? alpha(c.p[2], 0.07) : alpha(c.paper, 0.22);
+  const stripe = w / 8;
+  for (let x = 0; x < w; x += stripe * 2) g.fillRect(x, 0, stripe, h);
+  const blade = arena.dark ? alpha(c.p[2], 0.5) : mix(c.p[2], c.coal, 0.18);
+  for (let i = 0; i < 46; i++) {
+    // Steady scatter from a simple hash: the garden stays put from frame to frame.
+    const x = (i * 83.7 + 11) % w;
+    const y = (i * 47.3 + (i % 5) * 31 + 7) % h;
+    if (i % 6 === 0) {
+      const petal = [c.paper, c.p[3], c.p[6]][(i / 6) % 3];
+      g.fillStyle = arena.dark ? mix(petal, lawn, 0.3) : petal;
+      for (let k = 0; k < 5; k++) {
+        const a = (k * Math.PI * 2) / 5;
+        g.beginPath();
+        g.arc(x + Math.cos(a) * 2.4, y + Math.sin(a) * 2.4, 1.7, 0, Math.PI * 2);
+        g.fill();
+      }
+      g.fillStyle = c.p[0];
+      g.beginPath();
+      g.arc(x, y, 1.5, 0, Math.PI * 2);
+      g.fill();
+    } else {
+      g.strokeStyle = blade;
+      g.lineWidth = 1.2;
+      g.beginPath();
+      for (const k of [-1, 0, 1]) {
+        g.moveTo(x, y);
+        g.lineTo(x + k * 2.6, y - 5 + Math.abs(k) * 1.4);
+      }
+      g.stroke();
+    }
+  }
+}
+
+/** Dug earth, for the mounds around the holes. */
+export const earthOf = (arena: Arena) => mix(arena.colors.p[0], arena.colors.coal, arena.dark ? 0.52 : 0.4);
 
 function drawEars(arena: Arena, g: CanvasRenderingContext2D, s: State, p: Pop, r: number, body: string) {
   const c = arena.colors;

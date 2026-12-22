@@ -2,11 +2,11 @@ import './style.css';
 import { L } from '../../core/i18n';
 import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
-import { mix } from '../../kits/arena/color';
+import { alpha, mix } from '../../kits/arena/color';
 import { DX, DY, gestures, keyDir } from '../../kits/gesture/gesture';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { sfx } from '../../kits/sound/sound';
-import { BONK_S, drawCritter } from './draw';
+import { BONK_S, drawCritter, drawGarden, earthOf } from './draw';
 import { PACK } from './pack';
 import {
   bop,
@@ -269,16 +269,22 @@ export const whack: GameDef = {
       const g = arena.begin();
       if (!g) return;
       const c = arena.colors;
-      arena.field(g, 0, 0, SIZE, SIZE + BAR, 20, 0, false);
+      drawGarden(arena, g, SIZE, SIZE + BAR);
       /** Inside of a hole: dark in both themes; a mound of earth around it. */
-      const pit = mix(c.coal, c.cellAlt, arena.dark ? 0.15 : 0.3);
-      const mound = arena.tone(c.cellAlt).lo;
+      const earth = earthOf(arena);
+      const pit = mix(earth, '#000000', 0.78);
+      const mound = earth;
+      const crumbs = arena.tone(earth).hi;
       /** Where the mound outline meets the mouth line: the front lip runs below it. */
       const lipA = Math.asin(0.3 / 1.9);
       for (const h of s.holes) {
-        const { x, y } = centre(h);
-        arena.box(g, x - cell / 2 + 3, y - cell / 2 + 3, cell - 6, cell - 6, s.weight[h] > 1 ? c.cellAlt : c.cell, 8, false);
+        const { x } = centre(h);
         const my = mouthY(h);
+        // Trampled ground around the hole (wider around the busy ones).
+        g.fillStyle = alpha(earth, arena.dark ? 0.35 : 0.28);
+        g.beginPath();
+        g.ellipse(x, my + holeH * 0.4, holeW * (s.weight[h] > 1 ? 1.42 : 1.28), holeH * (s.weight[h] > 1 ? 2.9 : 2.3), 0, 0, Math.PI * 2);
+        g.fill();
         g.fillStyle = mound;
         g.strokeStyle = c.ink;
         g.lineWidth = arena.lw * 0.7;
@@ -309,6 +315,17 @@ export const whack: GameDef = {
         g.ellipse(x, my + holeH * 0.3, holeW * 1.18, holeH * 1.9, 0, Math.PI + lipA, -lipA, true);
         g.closePath();
         g.fill();
+        // A few clods on the front lip.
+        g.fillStyle = crumbs;
+        for (const [dx, dy] of [
+          [-0.6, 1.25],
+          [0.1, 1.6],
+          [0.7, 1.2],
+        ]) {
+          g.beginPath();
+          g.arc(x + dx * holeW, my + dy * holeH, cell * 0.018, 0, Math.PI * 2);
+          g.fill();
+        }
         g.beginPath();
         g.ellipse(x, my, holeW, holeH, 0, 0, Math.PI);
         g.stroke();
@@ -316,7 +333,7 @@ export const whack: GameDef = {
         g.ellipse(x, my + holeH * 0.3, holeW * 1.18, holeH * 1.9, 0, Math.PI + lipA, -lipA, true);
         g.stroke();
         if (keyboard) {
-          g.fillStyle = c.fg;
+          g.fillStyle = c.paper;
           g.font = `700 ${Math.round(cell * 0.13)}px ${arena.family}`;
           g.textAlign = 'center';
           g.textBaseline = 'middle';
