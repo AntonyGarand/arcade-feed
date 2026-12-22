@@ -388,9 +388,8 @@ function enemyFire(s: State, dt: number) {
 /** A player shot reached critter `k` at `p`: a raised shield turns it away, armour dents, else it pops. */
 function hitCritter(s: State, k: Critter, p: { x: number; y: number }, ev: StepEvents) {
   if (shieldUp(s, k)) {
-    // The shield holds, and the combo breaks.
+    // The shield holds; the shot is wasted (the combo keeps ticking down, but doesn't break).
     ev.pops.push({ ...p, k: k.k, pts: 0, dent: true, blocked: true });
-    s.combo.break();
     return;
   }
   ev.hit = true;

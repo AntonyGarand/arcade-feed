@@ -286,7 +286,7 @@ describe('formation rules', () => {
     expect(k.pts + minis[0].pts + minis[1].pts).toBe(worth);
   });
 
-  it('a raised shield turns shots away and breaks the combo; a lowered one lets them through', () => {
+  it('a raised shield turns shots away without breaking the combo; a lowered one lets them through', () => {
     const s = createLevel(3, new Rng(2), 'shielded');
     s.bombIn = 1e9;
     s.shields = [];
@@ -301,7 +301,7 @@ describe('formation rules', () => {
     for (let t = 0; t < 0.5 && !blocked; t += DT) blocked = step(s, DT).pops.some((p) => p.blocked);
     expect(blocked).toBe(true);
     expect(k.alive).toBe(true);
-    expect(s.combo.count).toBe(0);
+    expect(s.combo.count).toBe(3);
     for (let t = 0; t < 4 && k.alive; t += DT) step(s, DT);
     expect(k.alive).toBe(false);
   });
@@ -335,17 +335,16 @@ describe('formation rules', () => {
       for (const kind of ['reserves', 'splitter', 'swoop'] as const)
         for (let seed = 1; seed <= 12; seed++) {
           const s = createLevel(d, new Rng(seed * 13), kind);
-          let down = false;
+          let down = 0;
+          let worst = 0;
           for (let t = 0; t < 60; t += DT) {
             const { oy, pose } = s;
             pilot(s, 0, 0);
             const ev = step(s, DT);
-            if (s.pose !== pose) {
-              expect(s.oy > oy && down, `${kind} level ${d} seed ${seed}`).toBe(false);
-              down = s.oy > oy;
-            }
+            if (s.pose !== pose) worst = Math.max(worst, (down = s.oy > oy ? down + 1 : 0));
             if (ev.cleared || ev.over) break;
           }
+          expect(worst, `${kind} level ${d} seed ${seed}`).toBeLessThanOrEqual(1);
         }
   });
 

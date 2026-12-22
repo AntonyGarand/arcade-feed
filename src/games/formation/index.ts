@@ -1,7 +1,7 @@
 import './style.css';
 import { L, P } from '../../core/i18n';
 import { btn, leftRight } from '../../core/pad';
-import type { GameDef } from '../../core/types';
+import { byLevel, type GameDef } from '../../core/types';
 import { Arena, type Trace } from '../../kits/arena/arena';
 import { mix } from '../../kits/arena/color';
 import { gestures } from '../../kits/gesture/gesture';
@@ -97,8 +97,8 @@ export const formation: GameDef = {
         `Touchez ${COMBO_TIERS[0]}, ${COMBO_TIERS[1]}, ${COMBO_TIERS[2]} puis ${COMBO_TIERS[3]} fois coup sur coup, sans être touché, pour le tir rapide, le tir triple, un bouclier, puis une bombe intelligente.`,
       ),
       L(
-        `Each combo milestone also pays ${COMBO_PAY * 100}% more per critter; a shot on a lit shield breaks the combo.`,
-        `Chaque palier de combo paie aussi ${COMBO_PAY * 100} % de plus par bestiole; un tir sur un bouclier allumé brise le combo.`,
+        `Each combo milestone also pays ${COMBO_PAY * 100}% more per critter; a shot on a lit shield is wasted.`,
+        `Chaque palier de combo paie aussi ${COMBO_PAY * 100} % de plus par bestiole; un tir sur un bouclier allumé est perdu.`,
       ),
       L(
         'Only a shot or two of yours can fly at once: make them count. Your shot cancels one of theirs.',
@@ -119,7 +119,10 @@ export const formation: GameDef = {
     // the combo at its top milestones (about half of a perfect bot's runs).
     const base = formationPoints(d);
     const hearts = livesFor(d) * LIFE_BONUS;
-    return [Math.round(base * 1.5) + hearts, Math.round(base * 2) + hearts];
+    return [
+      Math.round(base * byLevel(d, [1.05, 1.2, 1.3, 1.3, 1.35])) + hearts,
+      Math.round(base * byLevel(d, [1.55, 1.7, 1.8, 1.8, 1.85])) + hearts,
+    ];
   },
   par: (d) => parFor(d),
   pad: () => ({ left: leftRight(), right: [btn(' ', 'fire', L('Fire', 'Tirer'))] }),

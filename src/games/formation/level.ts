@@ -39,13 +39,13 @@ export const enemyShotsFor = (d: Difficulty) => byLevel(d, [2, 3, 4, 4, 5]);
 /** Player shots allowed on screen at once. */
 export const shotsFor = (d: Difficulty) => byLevel(d, [2, 2, 2, 1, 1]);
 const shieldsFor = (d: Difficulty) => byLevel(d, [3, 3, 3, 2, 2]);
-export const parFor = (d: Difficulty) => byLevel(d, [40, 48, 56, 64, 70]);
+export const parFor = (d: Difficulty) => byLevel(d, [24, 28, 34, 40, 44]);
 /** Divers: seconds between dives, how many dive at once, their speed down. */
 export const diveGapFor = (d: Difficulty) => byLevel(d, [3.2, 2.6, 2.1, 1.7, 1.4]);
 export const diversAtOnce = (d: Difficulty) => byLevel(d, [1, 1, 2, 2, 3]);
 export const diveVFor = (d: Difficulty) => byLevel(d, [105, 120, 135, 150, 165]);
 /** The mothership's hits and seconds between its volleys. */
-export const bossHpFor = (d: Difficulty) => byLevel(d, [6, 8, 12, 15, 18]);
+export const bossHpFor = (d: Difficulty) => byLevel(d, [6, 8, 10, 12, 14]);
 export const bossGapFor = (d: Difficulty) => byLevel(d, [2.8, 2.4, 2, 1.7, 1.4]);
 /** Reserves: seconds between two critters flying in to fill a hole. */
 export const reserveGapFor = (d: Difficulty) => byLevel(d, [4, 4, 3.6, 3.2, 2.8]);
