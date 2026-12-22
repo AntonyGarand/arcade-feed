@@ -41,3 +41,31 @@ export function fitBoard(stage: HTMLElement) {
   // Out of steps while overflowing: fall back to the largest size known to fit.
   if (Math.max(root.getBoundingClientRect().height - H, root.scrollWidth - W) > 0.5) set(lo);
 }
+
+/** Ways to shorten the gate's card, tried in order until it fits the stage (styles/arcade.css). */
+const GATE_STEPS = ['snug', 'no-art', 'bare'];
+
+/** Trim the start / pause gate until its card fits: the name, the kind of level and Play always show. */
+export function fitGate(gate: HTMLElement) {
+  gate.classList.remove(...GATE_STEPS);
+  const room = gate.clientHeight - 20; // its padding and the card's shadow
+  const card = gate.firstElementChild as HTMLElement | null;
+  if (!card || room <= 0) return;
+  for (const step of GATE_STEPS) {
+    // offsetHeight ignores the card's entrance animation.
+    if (card.offsetHeight <= room) return;
+    gate.classList.add(step);
+  }
+}
+
+/** Keep the header's lives and score off the title: hearts become one heart and a count, then the name shrinks. */
+export function fitHead(head: HTMLElement) {
+  head.classList.remove('count', 'small');
+  const title = head.querySelector<HTMLElement>('.title');
+  const name = title?.querySelector('h2');
+  if (!title?.clientWidth || !name) return;
+  for (const step of ['count', 'small']) {
+    if (name.offsetWidth <= title.clientWidth + 1) return;
+    head.classList.add(step);
+  }
+}

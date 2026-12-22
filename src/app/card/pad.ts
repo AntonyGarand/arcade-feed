@@ -132,7 +132,10 @@ export class PadView {
     const [left, right] = this.el.children as unknown as [HTMLElement, HTMLElement];
     const room = this.el.clientWidth;
     if (!room) return;
-    const fits = () => left.offsetWidth + right.offsetWidth + (right.offsetWidth && left.offsetWidth ? 8 : 0) <= room;
+    const fits = () => {
+      const last = right.offsetWidth ? right : left;
+      return last.offsetLeft + last.offsetWidth - this.el.offsetLeft <= room;
+    };
     this.el.classList.remove('tight', 'icons-side', 'icons-main');
     for (const step of SQUEEZE) {
       if (step) this.el.classList.add(...step.split(' '));

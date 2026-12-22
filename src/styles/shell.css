@@ -283,6 +283,21 @@
 .lives i:not(.on) {
   background: color-mix(in srgb, var(--muted) 45%, transparent);
 }
+/* The first heart and a count: more than five lives, or no room beside the title (fitHead). */
+.lives:not(.many, .count .lives) b,
+:is(.lives.many, .count .lives) i:nth-of-type(n + 2) {
+  display: none;
+}
+.card-head.small {
+  gap: 6px;
+}
+.card-head.small .meta {
+  gap: 4px;
+}
+.card-head.small h2 {
+  font-size: 15px;
+  padding: 6px 7px 7px;
+}
 .lives.bump,
 .score.bump {
   animation: bump 0.3s ease;
