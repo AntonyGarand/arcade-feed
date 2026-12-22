@@ -4,7 +4,7 @@ import { btn, leftRight } from '../../core/pad';
 import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { outCubic } from '../../kits/arena/ease';
-import { gestures, type Point } from '../../kits/gesture/gesture';
+import { gestures, LeftRight, type Point } from '../../kits/gesture/gesture';
 import { glyphPath } from '../../kits/glyph/glyph';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { haptic, sfx } from '../../kits/sound/sound';
@@ -53,17 +53,18 @@ export const chain: GameDef = {
   help,
   stars: (d) =>
     byLevel(d, [
-      [880, 1000],
-      [1040, 1240],
+      [1000, 1170],
+      [1110, 1330],
       [1250, 1480],
       [1500, 1750],
       [1700, 2000],
     ] as const),
-  par: (d) => byLevel(d, [30, 45, 55, 65, 80]),
+  par: (d) => byLevel(d, [16, 24, 34, 50, 58]),
   pad: () => ({ left: leftRight(), right: [btn('x', 'swap', L('Swap', 'Échanger')), btn(' ', 'fire', L('Shoot', 'Tirer'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     ctx.variant(variantOf(s));
+    const lr = new LeftRight();
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     const end = pointAt(s.track, s.track.length);
@@ -488,10 +489,8 @@ export const chain: GameDef = {
       },
       onKey(e) {
         const k = e.key.toLowerCase();
-        const dir = k === 'arrowleft' || k === 'a' ? -1 : k === 'arrowright' || k === 'd' ? 1 : 0;
-        if (dir) {
-          if (e.type === 'keydown') s.turn = dir;
-          else if (s.turn === dir) s.turn = 0;
+        if (lr.key(e)) {
+          s.turn = lr.dir;
           return true;
         }
         const down = e.type === 'keydown';

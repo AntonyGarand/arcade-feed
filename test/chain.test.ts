@@ -578,12 +578,14 @@ describe('chain game', () => {
     key(m, 'x');
     // Sweep the aim round while firing: some shots join the chain.
     key(m, 'ArrowRight');
-    for (let n = 0; n < 12; n++) {
+    const counts = new Set<number>();
+    for (let n = 0; n < 20; n++) {
       key(m, ' ');
       m.run(0.25);
+      counts.add(Number(/\d+/.exec(m.status)![0]));
     }
     key(m, 'ArrowRight', 'keyup');
-    expect(Number(/\d+/.exec(m.status)![0])).not.toBe(countFor(1));
+    expect(counts.size).toBeGreaterThan(1);
     m.inst.destroy?.();
     m.root.remove();
   });

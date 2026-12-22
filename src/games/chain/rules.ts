@@ -93,7 +93,7 @@ export const TWIST_FROM: Difficulty = 4;
 /** Chameleons: seconds between two colour changes. */
 export const CHAMELEON_S = 3;
 
-export const countFor = (d: Difficulty) => byLevel(d, [22, 36, 54, 72, 90]);
+export const countFor = (d: Difficulty) => byLevel(d, [34, 42, 54, 72, 90]);
 export const coloursFor = (d: Difficulty) => byLevel(d, [3, 4, 5, 6, 6]);
 /** Steady push of the chain, world units per second. */
 export const speedFor = (d: Difficulty) => byLevel(d, [8, 12.5, 18, 28, 44]);
@@ -354,7 +354,7 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, deal: Deal
     placed++;
   }
   // Bombs: lots in a powder keg, a couple from level 3 in a classic chain.
-  const bombs = kind === 'powder' ? Math.round(n / 6) : kind === 'classic' && d >= 3 ? 2 : 0;
+  const bombs = kind === 'powder' ? Math.round(n / 8) : kind === 'classic' && d >= 3 ? 2 : 0;
   const plain = rng.shuffle(chain.filter((m) => m.k !== STONE));
   for (let i = 0; i < bombs && plain.length; i++) plain.pop()!.bomb = true;
   // Frozen marbles (never at the head) and chameleons, among the plain ones left.
