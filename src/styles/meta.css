@@ -126,6 +126,7 @@
 /* Short phones: over a finished run the pad has no use, so the result panel takes its room. */
 @media (max-height: 720px) {
   .card:has(.win) .pad,
+  .win-sub,
   .win-hint {
     display: none;
   }
