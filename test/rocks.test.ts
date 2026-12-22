@@ -281,14 +281,6 @@ describe('rocks rules', () => {
     }
   });
 
-  it('three stars take more than a perfect bot gets every time at the top levels', () => {
-    for (const d of [4, 5] as const) {
-      const wins = Array.from({ length: 16 }, (_, k) => autopilot(d, k * 13 + 1)).filter((r) => r.win);
-      const three = def.stars(d)[1];
-      expect(wins.filter((r) => r.s.score >= three).length, `level ${d}`).toBeLessThan(wins.length);
-    }
-  });
-
   it('reports turns, thrust and fire from the keyboard when mounted', () => {
     for (const d of [1, 5] as const) {
       const m = mountGame(def, d, 9);

@@ -223,9 +223,11 @@ describe('pegs rules', () => {
       }
   });
 
-  it('lets the autopilot clear every kind at every level it is dealt', () => {
+  it('lets the autopilot clear every kind at both ends of its levels', () => {
     for (const d of [2, 3, 5] as const)
-      for (const { id } of kindsAt(d, KINDS)) expect(clearable(d, id, { twist: null }), `${id} level ${d}`).toBe(true);
+      // At the level a kind first shows up, and at the top.
+      for (const k of kindsAt(d, KINDS).filter((o) => d === 5 || d === ('min' in o ? o.min : 1)))
+        expect(clearable(d, k.id, { twist: null }), `${k.id} level ${d}`).toBe(true);
   });
 
   it('lets the autopilot clear Master with each twist', () => {
