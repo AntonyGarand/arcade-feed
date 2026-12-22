@@ -12,6 +12,7 @@ import {
   GHOST,
   GOLD_POINTS,
   drop,
+  dropAt,
   goalFor,
   height,
   hidden,
@@ -81,6 +82,31 @@ describe('tower rules', () => {
     const b = createLevel(5, new Rng(9));
     expect(a.blocks).toEqual(b.blocks);
     expect(createLevel(5, new Rng(10)).blocks).not.toEqual(a.blocks);
+  });
+
+  it('judges a drop at the press, not at the last frame drawn: 30 fps loses nothing to 240', () => {
+    /** Press exactly when the block is over the tower, on a device drawing `fps` frames a second. */
+    const run = (fps: number) => {
+      const s = createLevel(5, new Rng(4), 'classic', { twist: null });
+      const off: number[] = [];
+      for (let k = 0; k < 6; k++) {
+        const t = s.blocks.at(-1)!;
+        const goal = t.x + t.w / 2 - s.w / 2;
+        const wait = Math.abs(goal - s.x) / Math.abs(s.v);
+        // Whole frames, then the press somewhere inside the next one.
+        const frames = Math.floor(wait * fps);
+        for (let i = 0; i < frames; i++) step(s, 1 / fps);
+        off.push(Math.abs(s.x - goal));
+        expect(dropAt(s, wait - frames / fps).result?.kind).toBe('perfect');
+      }
+      return Math.max(...off);
+    };
+    // At 30 fps the last frame drawn is well off the mark: that's what used to be judged.
+    expect(run(30)).toBeGreaterThan(tolerance(createLevel(5, new Rng(4), 'classic', { twist: null })) / 2);
+    run(240);
+    // A stale time (back from a pause) moves nothing.
+    const s = createLevel(1, new Rng(1), 'classic');
+    expect(dropAt(s, 3).ahead).toBe(0);
   });
 
   it('gets harder: a taller goal, a narrower base and a faster slider', () => {

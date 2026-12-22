@@ -419,6 +419,20 @@ export function drop(s: State): DropResult | null {
   return res;
 }
 
+/** Longest a drop may run ahead of the last frame drawn. */
+const AHEAD_MAX = 0.05;
+
+/**
+ * Drop at the moment the player pressed, `late` seconds after the last frame: the slider moves that much
+ * further first. Judged at the last frame instead, a 30 fps phone would drop up to 33 ms early, a perfect's
+ * whole margin at the top levels. `ahead` is what the slider already moved: take it off the next frame's time.
+ */
+export function dropAt(s: State, late: number): { result: DropResult | null; ahead: number } {
+  const ahead = late > 0 && late <= AHEAD_MAX * 2 ? Math.min(late, AHEAD_MAX) : 0;
+  if (ahead && !s.done) step(s, ahead);
+  return { result: drop(s), ahead };
+}
+
 /** Advance by `dt` seconds: the slider moves (slides, rides the wind or swings), cut pieces fall away. */
 export function step(s: State, dt: number) {
   if (s.cartAmp && !s.done) {

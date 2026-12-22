@@ -10,7 +10,7 @@ import {
   BH,
   BLOCK_POINTS,
   createLevel,
-  drop,
+  dropAt,
   floorY,
   goalFor,
   GOLD_POINTS,
@@ -38,7 +38,7 @@ const HOVER = 12;
 export const tower: GameDef = {
   id: 'tower',
   get name() {
-    return L('Tower', 'Tour');
+    return L('Block Stack', 'Empilage');
   },
   get rules() {
     return L('Drop each block right on top of the last.', 'Lâchez chaque bloc pile sur le précédent.');
@@ -465,9 +465,14 @@ export const tower: GameDef = {
       }
     }
 
-    const fire = () => {
+    /** When the last frame ran (event time, ms), and seconds the slider already moved past it for a drop. */
+    let frameAt = -1;
+    let ahead = 0;
+    /** Drop, at the time of the press itself (`stamp`, ms) rather than of the last frame drawn. */
+    const fire = (stamp: number) => {
       if (ended) return;
-      const r = drop(s);
+      const { result: r, ahead: ran } = dropAt(s, frameAt < 0 ? 0 : (stamp - frameAt) / 1000 - ahead);
+      ahead += ran;
       if (!r) return;
       const c = arena.colors;
       if (!r.over) land = 1;
@@ -524,7 +529,7 @@ export const tower: GameDef = {
     };
     const onDown = (e: PointerEvent) => {
       if (e.button > 0) return;
-      fire();
+      fire(e.timeStamp);
     };
     arena.canvas.addEventListener('pointerdown', onDown);
 
@@ -533,7 +538,9 @@ export const tower: GameDef = {
     return {
       draw,
       frame(dt) {
-        step(s, dt);
+        step(s, Math.max(0, dt - ahead));
+        ahead = Math.max(0, ahead - dt);
+        frameAt = performance.now();
         arena.update(dt);
         cam += (camTarget() - cam) * Math.min(1, dt * 5);
         glow = Math.max(0, glow - dt * 2.5);
@@ -544,7 +551,7 @@ export const tower: GameDef = {
       onKey(e) {
         const k = e.key.toLowerCase();
         if (k === ' ' || k === 'enter' || k === 'arrowdown' || k === 's') {
-          if (e.type === 'keydown' && !e.repeat) fire();
+          if (e.type === 'keydown' && !e.repeat) fire(e.timeStamp);
           return true;
         }
         return false;
