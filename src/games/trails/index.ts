@@ -18,6 +18,8 @@ import {
   ERASE_R,
   KO_POINTS,
   nextRingDepth,
+  QUICK_POINTS,
+  QUICK_S,
   READY_S,
   ringWarning,
   ROWS,
@@ -75,18 +77,21 @@ export const trails: GameDef = {
         `Keep the big open side for yourself. On tag-team arenas, a clear with your ally alive pays ${ALLY_POINTS} more.`,
         `Gardez le grand espace libre pour vous. En équipe, gagner avec votre allié encore en piste rapporte ${ALLY_POINTS} de plus.`,
       ),
-      L('After a while the arena closes in on everyone.', 'Après un moment, l’arène se resserre sur tout le monde.'),
+      L(
+        `Winning quickly pays: ${QUICK_POINTS} points for every second under ${QUICK_S}. After a while the arena closes in on everyone.`,
+        `Gagner vite rapporte : ${QUICK_POINTS} points par seconde sous ${QUICK_S}. Après un moment, l’arène se resserre sur tout le monde.`,
+      ),
     ],
   }),
   stars: (d) =>
     byLevel(d, [
-      [420, 600],
-      [650, 850],
-      [650, 860],
-      [700, 880],
-      [700, 900],
+      [500, 600],
+      [620, 760],
+      [650, 810],
+      [740, 900],
+      [740, 950],
     ] as const),
-  par: (d) => byLevel(d, [10, 14, 14, 13, 12]),
+  par: (d) => byLevel(d, [7, 10, 10, 10, 9]),
   pad: () => ({ left: 'dpad' }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
@@ -366,7 +371,12 @@ export const trails: GameDef = {
         if (ev.won || ev.lost) {
           over = true;
           if (ev.won) {
-            fx.banner(L('Last one riding!', 'Dernier en piste!'), c.good, '', 1.4);
+            fx.banner(
+              L('Last one riding!', 'Dernier en piste!'),
+              c.good,
+              ev.quick ? L(`Quick win +${ev.quick}`, `Victoire éclair +${ev.quick}`) : '',
+              1.4,
+            );
             fx.flash(c.good, 0.2, 0.5);
             for (const p of me.trail.filter((_, k) => k % 6 === 0))
               fx.burst(cx(p % COLS), cy(Math.floor(p / COLS)), c.accent, 2, 80, 3, 0.7, 'square', 0);

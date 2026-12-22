@@ -29,10 +29,10 @@ const speedFor = (d: Difficulty) => byLevel(d, [6, 7, 8, 8.5, 9.5]);
 /** Rivals in the arena (teams levels: two rivals and an ally). */
 const rivalsFor = (d: Difficulty) => byLevel(d, [1, 2, 2, 3, 3]);
 /**
- * How clever each rival is, 1 (wanders, sometimes crashes) to 5 (claims space and cuts you off): the
+ * How clever each rival is, 1 (wanders, sometimes crashes) to 5 (claims space and hunts you down): the
  * leader first, then the pack.
  */
-const brainsFor = (d: Difficulty): readonly number[] => byLevel(d, [[1], [2, 2], [3, 2], [4, 3, 3], [5, 4, 4]] as const);
+const brainsFor = (d: Difficulty): readonly number[] => byLevel(d, [[1], [2, 1], [2, 2], [3, 2, 1], [4, 3, 2]] as const);
 /** Seconds before sudden death: the arena starts closing in on everyone. */
 const limitFor = (d: Difficulty) => byLevel(d, [45, 40, 36, 32, 30]);
 /** Shrinking arenas close in by one ring this often (seconds). */
@@ -45,6 +45,9 @@ const CELL_POINTS = 1;
 export const KO_POINTS = 100;
 export const CUT_POINTS = 100;
 const WIN_POINTS = 200;
+/** A clear also pays this much per second under `QUICK_S`: a clean, quick win is good play, not a poor score. */
+export const QUICK_POINTS = 15;
+export const QUICK_S = 20;
 /** Teams levels: a clear with your ally still riding. */
 export const ALLY_POINTS = 100;
 const NEAR_POINTS = 5;
@@ -363,7 +366,7 @@ function run(s: State, cell: number, dir: Dir, cap: number): number {
 }
 
 /** Chance of a careless move, by cleverness. */
-const SLIP = [0, 0.25, 0.08, 0.04, 0.015, 0];
+const SLIP = [0, 0.25, 0.12, 0.06, 0.03, 0];
 
 /** The heading an AI (or the test autopilot, as rider 0) picks for its next move. */
 export function think(s: State, r: Rider, brain = r.brain): Dir {
@@ -446,6 +449,8 @@ export interface Events {
   faded: number[];
   /** Points the player scored this step. */
   points: number;
+  /** The part of a clear's points that came from being quick. */
+  quick: number;
   /** Near-miss streak after this step (0: no near miss), the milestone reached and what it unlocked. */
   near: number;
   tier: number;
@@ -467,6 +472,7 @@ const noEvents = (): Events => ({
   crashes: [],
   faded: [],
   points: 0,
+  quick: 0,
   near: 0,
   tier: 0,
   perk: null,
@@ -645,7 +651,9 @@ export function step(s: State, dt: number): Events {
     ev.lost = true;
   } else if (!foesOf(s, 0).length) {
     s.ended = 'won';
-    const bonus = WIN_POINTS + (s.riders.some((r) => r.id !== 0 && r.team === 0 && r.alive) ? ALLY_POINTS : 0);
+    const quick = Math.round(Math.max(0, QUICK_S - s.time) * QUICK_POINTS);
+    ev.quick = quick;
+    const bonus = WIN_POINTS + quick + (s.riders.some((r) => r.id !== 0 && r.team === 0 && r.alive) ? ALLY_POINTS : 0);
     s.score += bonus;
     ev.points += bonus;
     ev.won = true;

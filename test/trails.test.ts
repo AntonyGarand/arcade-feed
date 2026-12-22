@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { _setLocaleForTests } from '../src/core/i18n';
 import { Rng } from '../src/core/rng';
-import { LEVELS, type Difficulty } from '../src/core/types';
+import { nextLevel } from '../src/core/levelling';
+import { LEVELS, starsFor, type Difficulty } from '../src/core/types';
 import { kindsAt } from '../src/core/variety';
 import { trails } from '../src/games/trails';
 import { PACK } from '../src/games/trails/pack';
@@ -225,6 +226,37 @@ describe('trails rules', () => {
   it('a dumb player rarely beats Master rivals', () => {
     const wins = Array.from({ length: 12 }, (_, k) => autopilot(5, k + 1, 'open', 2)).filter((s) => s.ended === 'won').length;
     expect(wins).toBeLessThanOrEqual(1);
+  });
+
+  it('a clean, quick win outscores a slow one', () => {
+    const win = (time: number) => {
+      const s = createLevel(2, new Rng(3), 'open', 'void');
+      go(s);
+      for (const r of s.riders.slice(1)) r.alive = false;
+      s.time = time;
+      step(s, DT);
+      expect(s.ended).toBe('won');
+      return s.score;
+    };
+    expect(win(4)).toBeGreaterThan(win(10) + 50);
+    expect(win(25)).toBe(win(40));
+  });
+
+  it('auto-levelling promotes a clever player up to Expert rather than demoting it', () => {
+    for (const d of [1, 2, 3, 4] as const) {
+      let up = 0;
+      let down = 0;
+      let since: { stars: ReturnType<typeof starsFor> }[] = [];
+      for (let k = 1; k <= 60; k++) {
+        const s = autopilot(d, k * 7919);
+        since.push({ stars: starsFor(trails, d, s.ended === 'won', s.score) });
+        const to = nextLevel(d, since);
+        if (to !== d) since = [];
+        if (to > d) up++;
+        if (to < d) down++;
+      }
+      expect(up, `level ${d}: ${up} up, ${down} down`).toBeGreaterThan(down);
+    }
   });
 
   it('three stars take a better run than a clever player’s average', () => {
