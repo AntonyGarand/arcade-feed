@@ -22,7 +22,7 @@ export async function serve() {
 /** Chrome from the usual place for the system, or the one at `CHROME`. */
 export const launch = () => chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: 'chrome' });
 
-export const VIEWPORTS = {
+const VIEWPORTS = {
   mobile: { width: 390, height: 844 },
   se: { width: 375, height: 667 },
   small: { width: 360, height: 640 },
@@ -50,7 +50,10 @@ export async function context(browser, { viewport = 'mobile', locale = 'en', the
   await ctx.addInitScript((l) => {
     localStorage.setItem('arcade-feed:locale', l);
     localStorage.setItem('arcade-feed:analytics-off', '1');
-    localStorage.setItem('arcade-feed:v1', JSON.stringify({ v: 1, created: Date.now(), autoAdvance: false }));
+    localStorage.setItem(
+      'arcade-feed:v1',
+      JSON.stringify({ v: 1, created: Date.now(), autoAdvance: false, types: {}, stats: {}, days: {} }),
+    );
   }, locale);
   return ctx;
 }
