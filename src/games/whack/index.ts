@@ -182,8 +182,8 @@ export const whack: GameDef = {
       [600, 900],
       [800, 1180],
       [1050, 1550],
-      [1250, 1900],
-      [1400, 2250],
+      [1250, 1800],
+      [1450, 2100],
     ] as const),
   par: (d) => Math.round(durationFor(d) * 0.7),
   create(ctx) {

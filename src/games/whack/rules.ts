@@ -18,6 +18,8 @@ export const TIME_POINTS = 5;
 export const LIFE_BONUS = 30;
 /** First pop-up, after a short breath. */
 const FIRST_S = 0.8;
+/** Seconds between two critters of a burst (waves). */
+const WAVE_GAP = 0.24;
 /** Gap kept between two pop-ups in the same hole. */
 const REST_S = 0.2;
 /** Seconds a critter stays up at least once its helmet is knocked off. */
@@ -115,6 +117,8 @@ interface Mix {
   share: number;
   /** Pop-ups come in bursts, all at once, with lulls between. */
   waves: boolean;
+  /** Points are scaled by this, so every kind of round can reach the same star goals. */
+  pay: number;
   /** Gold critters stay up this much of the usual time. */
   goldUp: number;
   /** Gaps between pop-ups scale by this, up times by `up`, and this many more can be up at once. */
@@ -124,6 +128,20 @@ interface Mix {
   /** The mallet jams this much longer after a whiff. */
   jam: number;
 }
+
+/** Kinds that break streaks (bursts, twins, helmets) pay a bit more per hit, generous ones a bit less. */
+const PAY: Record<KindId, number> = {
+  classic: 1,
+  goldrush: 0.95,
+  spiky: 1.09,
+  helmets: 1.12,
+  hoppers: 1.05,
+  twins: 1.12,
+  waves: 1.14,
+  turncoats: 1.01,
+  thieves: 0.96,
+  countoff: 0.88,
+};
 
 function mixFor(kind: KindId, twist: TwistId | null, d: Difficulty): Mix {
   const base: Mix = {
@@ -137,6 +155,8 @@ function mixFor(kind: KindId, twist: TwistId | null, d: Difficulty): Mix {
     count: 0,
     share: shareFor(d),
     waves: false,
+    // Medium deals fewer other tough critters, so hoppers cost more there.
+    pay: PAY[kind] * (kind === 'hoppers' && d === 2 ? 1.1 : 1),
     goldUp: 0.6,
     pace: 1,
     up: 1,
@@ -148,22 +168,22 @@ function mixFor(kind: KindId, twist: TwistId | null, d: Difficulty): Mix {
       case 'goldrush':
         return { ...base, gold: 0.25, goldUp: 0.7, share: base.share - 0.04 };
       case 'spiky':
-        // More decoys on top of the usual critters: busier holes, same number to hit.
-        return { ...base, decoy: Math.min(0.46, base.decoy * 1.8 + 0.08), pace: 0.8, crowd: 1, share: base.share + 0.02 };
+        // More decoys on top of the usual critters: busier holes, about the same number to hit.
+        return { ...base, decoy: Math.min(0.46, base.decoy * 1.8 + 0.08), pace: 0.8, crowd: 1, share: base.share - 0.04 };
       case 'helmets':
-        return { ...base, helmet: 0.4, share: base.share - 0.08 };
+        return { ...base, helmet: 0.4, share: base.share - 0.1 };
       case 'hoppers':
-        return { ...base, hopper: 0.32, share: base.share - 0.06 };
+        return { ...base, hopper: 0.32, share: base.share - 0.09 };
       case 'twins':
-        return { ...base, twins: 0.45, pace: 1.25, share: base.share - 0.04 };
+        return { ...base, twins: 0.45, pace: 1.25, share: base.share - 0.09 };
       case 'waves':
-        return { ...base, waves: true, up: 1.25, share: base.share - 0.1 };
+        return { ...base, waves: true, up: 1.25, share: base.share };
       case 'turncoats':
-        return { ...base, turn: 0.45, decoy: base.decoy * 0.6, share: base.share - 0.06 };
+        return { ...base, turn: 0.45, decoy: base.decoy * 0.6, share: base.share - 0.1 };
       case 'thieves':
         return { ...base, thief: 0.22, share: base.share - 0.04 };
       case 'countoff':
-        return { ...base, count: 0.5, pace: 1.1, share: base.share - 0.08 };
+        return { ...base, count: 0.5, pace: 1.1, share: base.share - 0.03 };
       default:
         return base;
     }
@@ -228,6 +248,8 @@ export interface State {
   lives: number;
   maxLives: number;
   score: number;
+  /** Score factor of the kind of round. */
+  pay: number;
   /** Hits in a row (a miss, a whiff or a decoy resets it). */
   streak: number;
   /** Streak milestones reached (index into `STREAK_TIERS`). */
@@ -411,7 +433,7 @@ export function createLevel(d: Difficulty, rng: Rng, deal: KindId | Deal = {}): 
       // A burst: a hole-full of critters springing up one after the other, then a lull.
       const k = Math.min(holes.length - 2, maxUp + 2);
       let placed = 0;
-      for (let i = 0; i < k; i++) placed += Math.min(1, place(t + i * 0.12, roll()));
+      for (let i = 0; i < k && t + i * WAVE_GAP < duration - 0.6; i++) placed += Math.min(1, place(t + i * WAVE_GAP, roll()));
       t += ((gMin + gMax) / 2) * Math.max(2, placed) + rng.next() * gMin;
       continue;
     }
@@ -445,6 +467,7 @@ export function createLevel(d: Difficulty, rng: Rng, deal: KindId | Deal = {}): 
     lives,
     maxLives: lives,
     score: 0,
+    pay: mix.pay,
     streak: 0,
     tier: 0,
     whiff: 0,
@@ -549,7 +572,7 @@ export function bop(s: State, hole: number): BopResult {
   const tough = p.kind === 'helmet' || p.kind === 'hopper' || p.kind === 'thief';
   const base = p.kind === 'gold' || s.golden > 0 ? GOLD_POINTS : tough ? TOUGH_POINTS : HIT_POINTS;
   const quick = Math.round(QUICK * Math.max(0, 1 - (s.time - p.t) / p.dur));
-  res.points = base + bonus + quick + Math.min(s.streak - 1, STREAK_MAX) * STREAK;
+  res.points = Math.round((base + bonus + quick + Math.min(s.streak - 1, STREAK_MAX) * STREAK) * s.pay);
   s.score += res.points;
   // Frenzy bonus critters only pay points: the goal counts the dealt ones.
   if (!p.bonus) s.hits++;

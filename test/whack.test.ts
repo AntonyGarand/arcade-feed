@@ -175,7 +175,7 @@ describe('whack rules', () => {
       expect(count3.filter((q) => q.group === p.group).map((q) => q.num)).toEqual([1, 2, 3]);
     // Waves: critters come out in bunches, a few within a split second of each other.
     const w = level('waves');
-    expect(w.filter((p, i) => i > 0 && p.t - w[i - 1].t < 0.2).length).toBeGreaterThan(10);
+    expect(w.filter((p, i) => i > 0 && p.t - w[i - 1].t < 0.25).length).toBeGreaterThan(10);
   });
 
   it('gets harder: more holes, quicker critters, more decoys, fewer hearts, more hits to land', () => {
@@ -250,6 +250,19 @@ describe('whack rules', () => {
         expect(wins, `${id} ${d}`).toBeGreaterThanOrEqual(d === 5 ? 3 : 4);
         expect(run(d, 1, FAST, { kind: id }).out, `${id} fast ${d}`).toBe('win');
       }
+  });
+
+  it('pays every kind of round about the same, so the star goals mean the same thing', () => {
+    const median = (d: Difficulty, kind: KindId) =>
+      Array.from({ length: 11 }, (_, k) => run(d, (k + 1) * 7919, FAST, kind).s.score).sort((a, b) => a - b)[5];
+    for (const d of [3, 4, 5] as const) {
+      const classic = median(d, 'classic');
+      for (const { id } of kindsAt(d, KINDS)) {
+        const k = median(d, id) / classic;
+        expect(k, `${id} level ${d}`).toBeGreaterThan(0.8);
+        expect(k, `${id} level ${d}`).toBeLessThan(1.2);
+      }
+    }
   });
 
   it('can win every kind with every twist at Master', () => {
