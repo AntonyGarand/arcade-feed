@@ -1,15 +1,16 @@
 import './style.css';
 import { L, P } from '../../core/i18n';
 import { btn } from '../../core/pad';
-import type { GameDef, Variant } from '../../core/types';
+import { byLevel, type GameDef, type Variant } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { outBack } from '../../kits/arena/ease';
 import { comboPop, comboTier } from '../../kits/combo/combo';
-import { gestures } from '../../kits/gesture/gesture';
+import { gestures, LeftRight } from '../../kits/gesture/gesture';
 import { haptic, sfx } from '../../kits/sound/sound';
 import {
   crystal,
   crystalMarks,
+  drawHeat,
   drawHud,
   drawIncoming,
   drawMines,
@@ -177,24 +178,24 @@ export const rocks: GameDef = {
     ),
     steps: [
       L(
-        'A big rock splits into two medium ones, a medium one into two small ones; small ones vanish.',
-        'Un gros rocher se brise en deux moyens, un moyen en deux petits; les petits disparaissent.',
-      ),
-      L(
-        'The field wraps around: leave by one edge, come back by the other. The ship drifts until it slows down.',
-        'Le terrain boucle : sortez d’un côté, revenez de l’autre. Le vaisseau glisse avant de ralentir.',
+        'A big rock splits into two medium ones, a medium one into two small ones; small ones vanish. The field wraps around: leave by one edge, come back by the other.',
+        'Un gros rocher se brise en deux moyens, un moyen en deux petits; les petits disparaissent. Le terrain boucle : sortez d’un côté, revenez de l’autre.',
       ),
       L(
         'A rock that hits you costs a ship. The next one appears in the centre, safe for a moment (it blinks).',
         'Un rocher qui vous touche coûte un vaisseau. Le suivant apparaît au centre, protégé un instant (il clignote).',
       ),
       L(
+        'Shots don’t reach far. Each miss heats the gun, each hit cools it: when it overheats it jams for a few seconds and ends your combo.',
+        'Les tirs ne vont pas loin. Chaque tir raté chauffe le canon, chaque coup au but le refroidit : s’il surchauffe, il s’enraye quelques secondes et le combo est perdu.',
+      ),
+      L(
         'Each card deals a field: a charted one, a swarm, mines, a saucer that fires back, iron or crystal rocks, seekers, a meteor storm, a mother rock or a gravity well. Expert and Master add a twist on top.',
         'Chaque carte a son terrain : un terrain dessiné, un essaim, des mines, une soucoupe qui riposte, des rochers de fer ou de cristal, des chasseurs, une pluie de météores, une roche mère ou un puits gravitationnel. Expert et Maître y ajoutent une variante.',
       ),
       L(
-        'Touch and hold anywhere: the ship turns toward your finger and fires; hold far from it to fly that way.',
-        'Touchez et maintenez n’importe où : le vaisseau se tourne vers votre doigt et tire; loin de lui, il avance.',
+        'Touch and hold anywhere: the ship turns toward your finger and fires at what’s ahead; hold far from it to fly that way.',
+        'Touchez et maintenez n’importe où : le vaisseau se tourne vers votre doigt et tire sur ce qui est devant; loin de lui, il avance.',
       ),
       L(
         'Keyboard: ← → to turn, ↑ to thrust, Space to shoot, P to pause.',
@@ -218,14 +219,17 @@ export const rocks: GameDef = {
         `The saucer is worth ${UFO_POINTS}, each mine ${MINE_POINTS}; iron pieces pay half as much again.`,
         `La soucoupe vaut ${UFO_POINTS}, chaque mine ${MINE_POINTS}; les morceaux de fer rapportent moitié plus.`,
       ),
-      L('Keep your finger close to the ship to aim without moving.', 'Gardez le doigt près du vaisseau pour viser sans bouger.'),
+      L(
+        'Get close, aim, then shoot: spinning and spraying only jams the gun. Keep your finger near the ship to aim without moving.',
+        'Approchez, visez, puis tirez : tirer en tournoyant ne fait qu’enrayer le canon. Gardez le doigt près du vaisseau pour viser sans bouger.',
+      ),
     ],
   }),
   stars: (d) => {
-    // Against every rock's plain points: two needs some combo pay, ships kept and time to spare; three a
-    // clean, fast run that keeps the combo at its top milestones most of the way (about half of a perfect bot's runs).
+    // Against every rock's plain points: two needs some combo pay and ships kept; three a clean, fast run
+    // that keeps the combo at its upper milestones most of the way (about one run in five for a decent aim).
     const base = rockPoints(d);
-    return [Math.round(base * 1.5), Math.round(base * 2.1)];
+    return [Math.round(base * byLevel(d, [1.4, 1.4, 1.4, 1.45, 1.5])), Math.round(base * byLevel(d, [1.65, 1.65, 1.65, 1.7, 1.85]))];
   },
   par: (d) => parFor(d),
   pad: () => ({
@@ -240,6 +244,7 @@ export const rocks: GameDef = {
     /** Seconds since the ship (re)appeared, for its warp-in. */
     let spawn = 0;
     let ended = false;
+    const lr = new LeftRight();
     /** Arena time each rock was last shot at (it flashes), keyed by the rock. */
     const struck = new WeakMap<Rock, number>();
 
@@ -381,6 +386,7 @@ export const rocks: GameDef = {
         g.stroke();
         // Cockpit.
         arena.disc(g, x + Math.sin(s.a) * SHIP_R * 0.35 * pop, y - Math.cos(s.a) * SHIP_R * 0.35 * pop, 2.2 * pop, c.coal);
+        drawHeat(g, arena, s, x, y);
         if (s.shield) drawShield(g, arena, x, y, SHIP_R * 2.4);
         if (s.safe > 0) {
           // Shield bubble while safe.
@@ -541,6 +547,11 @@ export const rocks: GameDef = {
           sfx('hit', { pitch: 6, vol: 0.6 });
           fx.burst(d.x, d.y, c.muted, 6, 90, 2, 0.3, 'spark', 0);
         }
+        if (ev.jammed) {
+          sfx('error', { vol: 0.7 });
+          fx.burst(s.x, s.y, c.muted, 10, 60, 3, 0.7, 'dot', -40);
+          fx.text(s.x, s.y - 26, L('Gun jammed!', 'Canon enrayé!'), c.bad, 13, 1);
+        }
         if (ev.arrived) {
           const r = s.rocks[s.rocks.length - 1];
           sfx('hit', { pitch: -6 });
@@ -575,7 +586,7 @@ export const rocks: GameDef = {
           fx.ring(s.x, s.y, c.accent, 2, 30, 0.4, arena.lw);
         }
         if (ev.hit || ev.cleared) ctx.score(s.score);
-        if (ev.hit || ev.cleared || ev.ufoIn || ev.comboEnd || ev.died) status();
+        if (ev.hit || ev.cleared || ev.ufoIn || ev.comboEnd || ev.jammed || ev.died) status();
         if (ev.cleared) {
           ended = true;
           for (let i = 0; i < 5; i++) fx.burst(s.x, s.y, c.p[i], 10, 200, 4, 0.9, 'square', 120);
@@ -591,18 +602,12 @@ export const rocks: GameDef = {
         else if (ev.over) ctx.lose();
       },
       onKey(e) {
+        if (lr.key(e)) {
+          s.turn = lr.dir;
+          return true;
+        }
         const down = e.type === 'keydown';
         switch (e.key.toLowerCase()) {
-          case 'arrowleft':
-          case 'a':
-            if (down) s.turn = -1;
-            else if (s.turn === -1) s.turn = 0;
-            return true;
-          case 'arrowright':
-          case 'd':
-            if (down) s.turn = 1;
-            else if (s.turn === 1) s.turn = 0;
-            return true;
           case 'arrowup':
           case 'w':
             s.thrust = down;

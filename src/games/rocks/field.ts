@@ -190,4 +190,4 @@ export function edgeRock(rng: Rng, sp: number): Rock {
 }
 
 /** Seconds between two storm rocks. */
-export const stormGap = (d: Difficulty) => byLevel(d, [6, 6, 5, 4.5, 4]);
+export const stormGap = (d: Difficulty) => byLevel(d, [5, 5, 4, 3.5, 3]);

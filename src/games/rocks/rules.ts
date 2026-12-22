@@ -48,12 +48,22 @@ const DRAG = 0.7;
 const SLICK_DRAG = 0.15;
 const MAX_V = 190;
 const BULLET_V = 330;
-const BULLET_LIFE = 0.75;
+const BULLET_LIFE = 0.5;
 /** Bullet life under the short-range twist. */
-const SHORT_LIFE = 0.48;
+const SHORT_LIFE = 0.42;
 export const BULLET_R = 2.4;
 const MAX_BULLETS = 4;
 const FIRE_GAP = 0.22;
+/** Touch: the ship fires while something is about this close (rad) to its nose and nearly in range. */
+const SIGHTS = 0.4;
+/**
+ * The gun heats up with every shot that hits nothing, cools with time and with every hit. At 1 it jams:
+ * no shots for a while, and the combo is over. Spraying in circles jams it, aiming doesn't.
+ */
+const MISS_HEAT = 0.2;
+const HIT_COOL = 0.06;
+const COOLING = 0.16;
+export const JAM_S = 3.5;
 /** Safe time after a respawn; a respawn waits for a clear centre, or forces a shield after a while. */
 const safeFor = (d: Difficulty) => byLevel(d, [2.4, 2.2, 2, 1.7, 1.5]);
 const RESPAWN_S = 1.1;
@@ -74,7 +84,7 @@ export const MINE_R = 6;
 export const MINE_BLAST = 58;
 export const MINE_POINTS = 25;
 /** Gravity well: pull at 60 units (units/s²), the deadly core's radius. */
-const PULL = 70;
+const PULL = 45;
 export const CORE_R = 12;
 
 /** Seconds between two hits before the combo ends: shorter at the top levels. */
@@ -87,12 +97,12 @@ const TIER_POWERS: readonly Power[] = ['rapid', 'spread', 'shield', 'bomb', 'fre
 /** Seconds a rapid fire or spread shot lasts. */
 export const POWER_S = 8;
 /** Smart bomb: breaks every rock this close to the ship. */
-export const BOMB_R = 120;
+export const BOMB_R = 90;
 
 /** Big rocks at the start, their speed, and the par time (seconds) for the time bonus. */
 export const bigFor = (d: Difficulty) => byLevel(d, [4, 5, 7, 9, 10]);
-const speedFor = (d: Difficulty) => byLevel(d, [26, 34, 44, 56, 66]);
-export const parFor = (d: Difficulty) => byLevel(d, [45, 52, 58, 64, 68]);
+const speedFor = (d: Difficulty) => byLevel(d, [26, 34, 43, 52, 56]);
+export const parFor = (d: Difficulty) => byLevel(d, [25, 30, 34, 38, 40]);
 
 /** Rocks fly this much faster under the fast twist. */
 const FAST = 1.2;
@@ -135,8 +145,8 @@ export function createLevel(
       ({ rocks, mines, well } = packField(rng, layout ?? PACK[0], sp, rockPoints(d)));
       break;
     case 'swarm':
-      // Twice as many medium rocks, a bit quicker: about the same points and hits as the big ones.
-      rocks = ring(rng, n * 2, 2, sp * 1.15, 100, 175);
+      // Over twice as many medium rocks, a bit quicker: a little more points, since they make shorter combos.
+      rocks = ring(rng, Math.round(n * 2.2), 2, sp * 1.12, 100, 175);
       break;
     case 'hunter':
       // One big rock fewer, and a saucer worth as much that hunts you.
@@ -203,6 +213,7 @@ export function createLevel(
     // The saucer takes the place of one plain big rock.
     const k = rocks.findIndex((r) => r.size === 3 && !r.iron && !r.crystal);
     if (k >= 0) rocks.splice(k, 1);
+    else if (kind === 'swarm') rocks.splice(0, 2);
     else {
       // No plain one: a crystal rock turns plain instead (it loses about a big rock's worth).
       const c = rocks.find((r) => r.crystal);
@@ -239,6 +250,8 @@ export function createLevel(
     safe: 1.2,
     wait: 0,
     cool: 0,
+    heat: 0,
+    jam: 0,
     turn: 0,
     thrust: false,
     fire: false,
@@ -258,6 +271,18 @@ export function createLevel(
   };
 }
 
+/** Something to shoot lies roughly ahead of the ship. */
+function inSights(s: State): boolean {
+  const reach = BULLET_V * s.bulletLife * 1.15;
+  const ahead = (q: { x: number; y: number }, r: number) => {
+    const dx = wrapD(s.x, q.x, W);
+    const dy = wrapD(s.y, q.y, H);
+    const d = Math.hypot(dx, dy);
+    return d - r < reach && Math.abs(angleTo(s.a, Math.atan2(dx, -dy))) < SIGHTS + Math.asin(Math.min(1, r / Math.max(d, 1)));
+  };
+  return s.rocks.some((r) => ahead(r, ROCK_R[r.size])) || s.mines.some((m) => ahead(m, MINE_R)) || (!!s.ufo && ahead(s.ufo, UFO_R));
+}
+
 /** The ship's controls this step, merging keys and the held finger. */
 function controls(s: State, dt: number): { thrust: number; fire: boolean } {
   let thrust = s.thrust ? 1 : 0;
@@ -269,7 +294,7 @@ function controls(s: State, dt: number): { thrust: number; fire: boolean } {
     const diff = angleTo(s.a, Math.atan2(dx, -dy));
     s.a += Math.abs(diff) <= TURN * dt ? diff : Math.sign(diff) * TURN * dt;
     if (Math.hypot(dx, dy) > TOUCH_THRUST && Math.abs(diff) < 1.2) thrust = Math.max(thrust, TOUCH_POWER);
-    fire = true;
+    fire = inSights(s);
   } else s.a += s.turn * TURN * dt;
   return { thrust, fire };
 }
@@ -301,6 +326,19 @@ function comboBreak(s: State, ev: StepEvents) {
   s.comboLeft = 0;
 }
 
+/** A shot hit nothing: the gun heats up, and jams at the top. */
+function missed(s: State, ev: StepEvents) {
+  s.heat += MISS_HEAT;
+  if (s.heat < 1 || s.jam > 0) return;
+  s.heat = 0;
+  s.jam = JAM_S;
+  ev.jammed = true;
+  comboBreak(s, ev);
+}
+
+/** A shot hit something: the gun cools. */
+const cooled = (s: State) => (s.heat = Math.max(0, s.heat - HIT_COOL));
+
 /** Points scored now: the combo's milestones pay extra. */
 const pay = (s: State, pts: number) => Math.round(pts * (1 + COMBO_PAY * s.tier));
 
@@ -321,7 +359,7 @@ function breakRock(s: State, i: number, ev: StepEvents, force = false): boolean 
   if (!kids) return true;
   const dir = Math.atan2(r.vx, -r.vy);
   const base = speedFor(s.d) * s.speedK * (r.size >= 3 ? 1.3 : 1.7);
-  const sp = Math.max(Math.hypot(r.vx, r.vy) * 1.3, base) * (r.crystal ? 1.15 : 1);
+  const sp = Math.max(Math.hypot(r.vx, r.vy) * 1.3, base) * (r.crystal ? 1.05 : 1);
   const fan = kids === 3 ? [-1, 0, 1] : [-1, 1];
   const trait: Trait = { iron: r.iron, crystal: r.crystal, seek: r.seek };
   for (const k of fan) {
@@ -403,7 +441,7 @@ function moveUfo(s: State, dt: number, ev: StepEvents) {
     if (s.ufoDue <= 0) {
       const left = s.rng.chance(0.5);
       const lane = s.rng.pick([0.18, 0.3, 0.7, 0.82]) * H;
-      const hp = byLevel(s.d, [3, 3, 4, 5, 6]);
+      const hp = byLevel(s.d, [2, 2, 3, 3, 4]);
       s.ufo = { x: left ? 0 : W, y: lane, y0: lane, vx: (left ? 1 : -1) * (36 + s.d * 8), hp, max: hp, cool: 1.4, t: 0 };
       s.ufoDue = -1;
       ev.ufoIn = true;
@@ -416,7 +454,7 @@ function moveUfo(s: State, dt: number, ev: StepEvents) {
   u.y = wrap(u.y0 + Math.sin(u.t * 1.7) * 28, H);
   u.cool -= dt;
   if (u.cool <= 0 && s.alive && s.safe <= 0) {
-    u.cool = byLevel(s.d, [2.8, 2.4, 2, 1.6, 1.3]);
+    u.cool = byLevel(s.d, [3.2, 3, 2.7, 2.3, 1.9]);
     const v = ufoShotV(s.d);
     const aim = Math.atan2(wrapD(u.x, s.x, W), -wrapD(u.y, s.y, H)) + (s.rng.next() - 0.5) * 0.35;
     s.shots.push({ x: u.x, y: u.y, vx: Math.sin(aim) * v, vy: -Math.cos(aim) * v, life: UFO_SHOT_LIFE });
@@ -424,11 +462,11 @@ function moveUfo(s: State, dt: number, ev: StepEvents) {
   }
 }
 
-/** Storm: the next rock blows in when its timer runs out (sooner when the field is nearly empty). */
+/** Storm: the next rock blows in when its timer runs out (sooner when the field is thinning out, so a combo can go on). */
 function moveStorm(s: State, dt: number, ev: StepEvents) {
   const next = s.incoming[0];
   if (!next) return;
-  if (s.rocks.length <= 2) next.t = Math.min(next.t, 1);
+  if (s.rocks.length <= 5) next.t = Math.min(next.t, 0.8);
   if ((next.t -= dt) > 0) return;
   s.incoming.shift();
   const r = next.rock;
@@ -478,6 +516,8 @@ export function step(s: State, dt: number): StepEvents {
   const ev = blankEvents();
   s.time += dt;
   s.cool -= dt;
+  s.heat = Math.max(0, s.heat - COOLING * dt);
+  s.jam = Math.max(0, s.jam - dt);
   s.burning = false;
   s.rapid = Math.max(0, s.rapid - dt);
   s.spread = Math.max(0, s.spread - dt);
@@ -508,7 +548,7 @@ export function step(s: State, dt: number): StepEvents {
     s.safe = Math.max(0, s.safe - dt);
     const fan = s.spread > 0 ? [-0.24, 0, 0.24] : [0];
     const max = MAX_BULLETS * (s.rapid > 0 ? 2 : 1) + (fan.length - 1) * 2;
-    if (c.fire && s.cool <= 0 && s.bullets.length + fan.length <= max) {
+    if (c.fire && s.cool <= 0 && s.jam <= 0 && s.bullets.length + fan.length <= max) {
       s.cool = s.rapid > 0 ? FIRE_GAP / 2 : FIRE_GAP;
       for (const f of fan) {
         const bx = Math.sin(s.a + f);
@@ -519,6 +559,7 @@ export function step(s: State, dt: number): StepEvents {
           vx: bx * BULLET_V + s.vx * 0.4,
           vy: by * BULLET_V + s.vy * 0.4,
           life: s.bulletLife,
+          side: f !== 0,
         });
       }
     }
@@ -558,6 +599,7 @@ export function step(s: State, dt: number): StepEvents {
     const b = s.bullets[bi];
     b.life -= dt;
     let gone = b.life <= 0;
+    if (gone && !b.side) missed(s, ev);
     if (s.well) {
       const [gx, gy] = pull(s, b.x, b.y);
       b.vx += gx * dt;
@@ -571,18 +613,21 @@ export function step(s: State, dt: number): StepEvents {
         breakRock(s, i, ev);
         comboHit(s, 1, ev);
         gone = true;
+        cooled(s);
         continue;
       }
       const m = s.mines.findIndex((q) => dist(q.x, q.y, b.x, b.y) < MINE_R + BULLET_R + 1);
       if (m >= 0) {
         comboHit(s, detonate(s, m, ev), ev);
         gone = true;
+        cooled(s);
         continue;
       }
       if (s.ufo && dist(s.ufo.x, s.ufo.y, b.x, b.y) < UFO_R + BULLET_R) {
         hitUfo(s, ev);
         comboHit(s, 1, ev);
         gone = true;
+        cooled(s);
       }
     }
     if (gone) s.bullets.splice(bi, 1);

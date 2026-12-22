@@ -14,6 +14,7 @@ import {
   createLevel,
   grant,
   H,
+  JAM_S,
   KINDS,
   type KindId,
   layoutsAt,
@@ -87,7 +88,7 @@ function pilot(s: State) {
   const lx = best.dx + (best.vx - s.vx * 0.6) * t;
   const ly = best.dy + (best.vy - s.vy * 0.6) * t;
   const n = Math.hypot(lx, ly) || 1;
-  const reach = TOUCH_THRUST * (best.d > 140 ? 1.5 : 0.5);
+  const reach = TOUCH_THRUST * (best.d > s.bulletLife * 330 * 0.75 ? 1.5 : 0.5);
   s.pointer = { x: s.x + (lx / n) * reach, y: s.y + (ly / n) * reach };
 }
 
@@ -122,7 +123,7 @@ function autopilot(d: Difficulty, seed: number, o: Opts = {}) {
 }
 
 /** Clears needed out of six autopilot runs: Master may beat even the bot now and then. */
-const NEED = (d: Difficulty) => (d === 5 ? 3 : 4);
+const NEED = (d: Difficulty) => (d === 5 ? 2 : 4);
 
 /** The ship sits still: nothing may hit it before it can react. */
 function idleSurvives(s: State, seconds = 1.6) {
@@ -210,21 +211,66 @@ describe('rocks rules', () => {
     }
   });
 
+  it('shots that hit nothing heat the gun until it jams and ends the combo; hits cool it', () => {
+    const s = createLevel(3, new Rng(1), 'belt');
+    s.rocks[0].size = 1;
+    s.rocks = [s.rocks[0]];
+    // Parked where no shot goes.
+    Object.assign(s.rocks[0], { x: s.x - 120, y: s.y, vx: 0, vy: 0 });
+    Object.assign(s, { fire: true, combo: 3, comboLeft: 99 });
+    let jammed = 0;
+    for (let t = 0; t < 4 && !jammed; t += DT) if (step(s, DT).jammed) jammed = t;
+    expect(jammed).toBeGreaterThan(1);
+    expect(s.combo).toBe(0);
+    s.bullets = [];
+    for (let t = 0; t < JAM_S - 0.1; t += DT) step(s, DT);
+    expect(s.bullets.length).toBe(0);
+    for (let t = 0; t < 0.3; t += DT) step(s, DT);
+    expect(s.bullets.length).toBeGreaterThan(0);
+    // A hit cools it.
+    Object.assign(s, { heat: 0.5, bullets: [] });
+    Object.assign(s.rocks[0], { x: s.x, y: s.y - 40 });
+    for (let t = 0; t < 0.4 && s.rocks.length; t += DT) step(s, DT);
+    expect(s.heat).toBeLessThan(0.45);
+  });
+
+  it('spinning on the spot with fire held loses from Hard up, never earns three stars easily below, and aiming does far better', () => {
+    const spin = (d: Difficulty, seed: number) => {
+      const s = createLevel(d, new Rng(seed));
+      Object.assign(s, { turn: 1, fire: true });
+      for (let t = 0; t < 150; t += DT) {
+        const ev = step(s, DT);
+        if (ev.cleared) return { win: true, score: s.score };
+        if (ev.over) break;
+      }
+      return { win: false, score: 0 };
+    };
+    const seeds = Array.from({ length: 20 }, (_, k) => (k + 1) * 7919);
+    for (const d of LEVELS) {
+      const spun = seeds.map((k) => spin(d, k));
+      const aimed = seeds.map((k) => autopilot(d, k, { react: 0.25 }));
+      const won = spun.filter((r) => r.win).length;
+      expect(won, `level ${d}`).toBeLessThanOrEqual(d >= 3 ? 9 : 16);
+      expect(spun.filter((r) => r.win && r.score >= def.stars(d)[1]).length, `level ${d} ★★★`).toBeLessThanOrEqual(d <= 2 ? 1 : 4);
+      expect(aimed.filter((r) => r.win).length, `level ${d} aimed`).toBeGreaterThanOrEqual(won + (d === 5 ? 3 : 5));
+    }
+  });
+
   it('is cleared by a touch autopilot at every level, with the star goals in reach but not a given', () => {
     for (const d of LEVELS) {
-      const runs = [1, 2, 3, 4, 5, 6].map((k) => autopilot(d, k * 17 + d));
+      const runs = Array.from({ length: 12 }, (_, k) => autopilot(d, (k + 1) * 17 + d));
       const slow = [1, 2, 3, 4, 5, 6].map((k) => autopilot(d, k * 17 + d, { react: 0.35 }));
-      // A slower, less precise player still clears most runs.
-      expect(slow.filter((r) => r.win).length, `level ${d} slow`).toBeGreaterThanOrEqual(3);
+      // A slower, less precise player still clears most runs below Master.
+      expect(slow.filter((r) => r.win).length, `level ${d} slow`).toBeGreaterThanOrEqual(d === 5 ? 1 : 3);
       const wins = runs.filter((r) => r.win);
-      expect(wins.length, `level ${d}`).toBeGreaterThanOrEqual(NEED(d));
+      expect(wins.length, `level ${d}`).toBeGreaterThanOrEqual(NEED(d) * 2);
       for (const r of wins) expect(r.s.score).toBeGreaterThanOrEqual(r.start + r.s.lives * LIFE_BONUS);
       const [two, three] = def.stars(d);
       const scores = wins.map((r) => r.s.score);
       // The best runs reach three stars, an average one at least two; two never comes for free.
       expect(Math.max(...scores), `level ${d}`).toBeGreaterThanOrEqual(three);
       expect(scores.filter((x) => x >= two).length, `level ${d}`).toBeGreaterThanOrEqual(wins.length / 2);
-      expect(two, `level ${d}`).toBeGreaterThan(rockPoints(d) + livesFor(d) * LIFE_BONUS);
+      expect(two, `level ${d}`).toBeGreaterThan(rockPoints(d) * 1.2);
     }
   });
 
@@ -296,7 +342,7 @@ describe('rocks rules', () => {
       for (const { id } of kindsAt(d, KINDS)) {
         if (id === 'pack') continue;
         const s = createLevel(d, new Rng(5), id, { twist: null });
-        expect(Math.abs(worth(s) - rockPoints(d)) / rockPoints(d), `${id} ${d}`).toBeLessThan(0.05);
+        expect(Math.abs(worth(s) - rockPoints(d)) / rockPoints(d), `${id} ${d}`).toBeLessThan(id === 'swarm' ? 0.1 : 0.05);
         expect(s.mines.length > 0, id).toBe(id === 'minefield');
         expect(s.well != null, id).toBe(id === 'well');
         expect(s.ufoDue >= 0, id).toBe(id === 'hunter');
@@ -333,9 +379,9 @@ describe('rocks rules', () => {
       for (const { id } of kindsAt(d, KINDS))
         for (const t of twistsFor(id, null)) {
           const s = createLevel(d, new Rng(9), id, { twist: t, layout: 'halo' });
-          expect(Math.abs(worth(s) - rockPoints(d)) / rockPoints(d), `${id}+${t} ${d}`).toBeLessThan(0.1);
+          expect(Math.abs(worth(s) - rockPoints(d)) / rockPoints(d), `${id}+${t} ${d}`).toBeLessThan(0.12);
           expect(s.ufoDue > 0, `${id}+${t}`).toBe(t === 'saucer' || id === 'hunter');
-          expect(s.bulletLife < 0.6, `${id}+${t}`).toBe(t === 'short');
+          expect(s.bulletLife < 0.45, `${id}+${t}`).toBe(t === 'short');
           expect(s.drag < 0.3, `${id}+${t}`).toBe(t === 'slick');
           expect(s.speedK > 1, `${id}+${t}`).toBe(t === 'fast');
         }
@@ -404,8 +450,8 @@ describe('rocks rules', () => {
   it('clears every twist at Expert and Master', () => {
     for (const d of [4, 5] as const)
       for (const t of TWISTS) {
-        const runs = [1, 2, 3, 4, 5, 6].map((k) => autopilot(d, k * 37 + d, { kind: 'belt', twist: t }));
-        expect(runs.filter((r) => r.win).length, `${t} level ${d}`).toBeGreaterThanOrEqual(NEED(d));
+        const runs = Array.from({ length: 10 }, (_, k) => autopilot(d, (k + 1) * 37 + d, { kind: 'belt', twist: t }));
+        expect(runs.filter((r) => r.win).length, `${t} level ${d}`).toBeGreaterThanOrEqual(d === 5 ? 2 : 6);
       }
   });
 

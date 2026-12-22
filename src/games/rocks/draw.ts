@@ -2,7 +2,7 @@
 import { L } from '../../core/i18n';
 import type { Arena } from '../../kits/arena/arena';
 import { mix } from '../../kits/arena/color';
-import { CORE_R, H, MINE_R, POWER_S, SHOT_R, type State, UFO_R, W } from './rules';
+import { CORE_R, H, JAM_S, MINE_R, POWER_S, SHIP_R, SHOT_R, type State, UFO_R, W } from './rules';
 import type { Ufo } from './state';
 
 /** Copies of a thing near an edge, so it shows on both sides while it wraps. */
@@ -155,6 +155,22 @@ export function drawShield(g: CanvasRenderingContext2D, arena: Arena, x: number,
   g.globalAlpha = 1;
 }
 
+/** Gun heat: an arc around the ship that fills up with every miss; a dashed ring while the gun is jammed. */
+export function drawHeat(g: CanvasRenderingContext2D, arena: Arena, s: State, x: number, y: number) {
+  if (s.heat < 0.15 && s.jam <= 0) return;
+  g.strokeStyle = arena.colors.bad;
+  g.lineWidth = arena.lw;
+  g.globalAlpha = 0.85;
+  g.beginPath();
+  if (s.jam > 0) {
+    g.setLineDash([4, 4]);
+    g.arc(x, y, SHIP_R * 2.6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (s.jam / JAM_S));
+  } else g.arc(x, y, SHIP_R * 2.6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, s.heat));
+  g.stroke();
+  g.setLineDash([]);
+  g.globalAlpha = 1;
+}
+
 /** Combo meter along the top (drains with the window), and the timers of the powers running. */
 export function drawHud(g: CanvasRenderingContext2D, arena: Arena, s: State) {
   const c = arena.colors;
@@ -174,15 +190,16 @@ export function drawHud(g: CanvasRenderingContext2D, arena: Arena, s: State) {
   ] as const;
   for (const [left, label, col] of timers) {
     if (left <= 0) continue;
-    g.fillStyle = col;
+    g.fillStyle = c.fg;
     g.fillText(label, 6, y);
     g.globalAlpha = 0.85;
+    g.fillStyle = col;
     g.fillRect(48, y - 2, 40 * (left / POWER_S), 4);
     g.globalAlpha = 1;
     y += 11;
   }
   if (s.shield) {
-    g.fillStyle = c.good;
+    g.fillStyle = c.fg;
     g.fillText(L('SHIELD', 'BOUCLIER'), 6, y);
   }
   g.textBaseline = 'alphabetic';

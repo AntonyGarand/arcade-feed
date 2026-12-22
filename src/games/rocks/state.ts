@@ -31,6 +31,8 @@ interface Bullet {
   vx: number;
   vy: number;
   life: number;
+  /** A side shot of the spread: it never heats the gun. */
+  side?: boolean;
 }
 
 /** The saucer: drifts across, wobbling, and fires at the ship. Must be shot down to clear. */
@@ -83,6 +85,9 @@ export interface State {
   /** Seconds since the ship was lost (waiting to respawn). */
   wait: number;
   cool: number;
+  /** Gun heat (0 to 1, from misses), and seconds left of a jam. */
+  heat: number;
+  jam: number;
   /** Keyboard: turn -1/0/1, thrust and fire held. */
   turn: number;
   thrust: boolean;
@@ -129,6 +134,8 @@ export interface StepEvents {
   power: Power | null;
   /** The combo ended this step (it was at least this long). */
   comboEnd: number;
+  /** The gun overheated and jammed. */
+  jammed: boolean;
   /** A storm rock blew in. */
   arrived: boolean;
   /** The saucer showed up, or fired. */
@@ -149,6 +156,7 @@ export const blankEvents = (): StepEvents => ({
   tier: 0,
   power: null,
   comboEnd: 0,
+  jammed: false,
   arrived: false,
   ufoIn: false,
   ufoFired: false,
