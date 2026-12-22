@@ -8,7 +8,7 @@ import { gestures, keyDir } from '../../kits/gesture/gesture';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { haptic, sfx } from '../../kits/sound/sound';
 import { glyphPath } from '../../kits/glyph/glyph';
-import { bomb, dart, laser, saw, stripes } from './draw';
+import { bomb, dart, factory, laser, saw, stripes } from './draw';
 import {
   BLAST_POINTS,
   CHAIN_TIERS,
@@ -78,6 +78,9 @@ const POWER_NAMES: Record<Power, () => string> = {
   magnet: () => L('Star magnet!', 'Aimant à étoiles!'),
   blast: () => L('Blast!', 'Déflagration!'),
 };
+
+/** How much bigger than its hit box a loose hazard is drawn, each side: easier to see, never unfair. */
+const GROW = 2;
 
 export const dodge: GameDef = {
   id: 'dodge',
@@ -175,7 +178,7 @@ export const dodge: GameDef = {
       const g = arena.begin();
       if (!g) return;
       const c = arena.colors;
-      arena.field(g, 0, 0, W, H, 20, 0, false);
+      factory(arena, g);
       // Time bar along the top.
       g.fillStyle = c.cellAlt;
       g.fillRect(0, 0, W, 7);
@@ -284,30 +287,34 @@ export const dodge: GameDef = {
       for (const z of s.live) {
         const zx = z.x + z.w / 2;
         const zy = z.y + z.h / 2;
-        if (z.kind === 'disc' || z.kind === 'shard') saw(arena, g, zx, zy, z.w / 2, arena.time * 7 * Math.sign(z.vx || 1));
+        // Loose hazards are drawn a touch bigger than they hit (walls and bars aren't: their gaps must read true).
+        const zr = z.w / 2 + GROW;
+        if (z.kind === 'disc' || z.kind === 'shard') saw(arena, g, zx, zy, zr, arena.time * 7 * Math.sign(z.vx || 1));
         else if (z.kind === 'laser') laser(arena, g, z.x, z.y, z.w, z.h, armed(s, z), s.clock - z.t - z.life);
-        else if (z.kind === 'pellet') arena.ball(g, zx, zy, z.w / 2, c.bad);
-        else if (z.kind === 'aimed') dart(arena, g, zx, zy, z.w / 2, Math.atan2(z.vy, z.vx), false);
-        else if (z.kind === 'seeker') dart(arena, g, zx, zy, z.w / 2, Math.atan2(z.vy, z.vx), z.life > 0);
-        else if (z.kind === 'bomb') bomb(arena, g, zx, zy, z.w / 2, z.life - zy);
+        else if (z.kind === 'pellet') arena.ball(g, zx, zy, zr, c.bad);
+        else if (z.kind === 'aimed') dart(arena, g, zx, zy, zr, Math.atan2(z.vy, z.vx), false);
+        else if (z.kind === 'seeker') dart(arena, g, zx, zy, zr, Math.atan2(z.vy, z.vx), z.life > 0);
+        else if (z.kind === 'bomb') bomb(arena, g, zx, zy, zr, z.life - zy);
         else if (z.kind === 'bouncer') {
           // A rubber ball with a spinning band, a little faded once it stops bouncing and heads out.
           if (z.life <= 0) g.globalAlpha = 0.75;
-          arena.ball(g, zx, zy, z.w / 2, c.bad);
+          arena.ball(g, zx, zy, zr, c.bad);
           g.strokeStyle = arena.tone(c.bad).hi;
           g.lineWidth = arena.lw * 0.8;
           g.beginPath();
-          g.arc(zx, zy, z.w * 0.3, arena.time * 4, arena.time * 4 + Math.PI);
+          g.arc(zx, zy, zr * 0.6, arena.time * 4, arena.time * 4 + Math.PI);
           g.stroke();
           g.globalAlpha = 1;
         } else {
           const flat = z.kind === 'bar' || z.kind === 'sweep' || z.kind === 'wall';
-          arena.block(g, z.x, z.y, z.w, z.h, c.bad, flat ? 2 : 4);
-          stripes(arena, g, z.x, z.y, z.w, z.h - 2);
+          const m = flat ? 0 : GROW;
+          const [x, y, w, h] = [z.x - m, z.y - m, z.w + 2 * m, z.h + 2 * m];
+          arena.block(g, x, y, w, h, c.bad, flat ? 2 : 4);
+          stripes(arena, g, x, y, w, h - 2);
           g.strokeStyle = arena.tone(c.bad).edge;
           g.lineWidth = arena.lw * 0.8;
           g.beginPath();
-          g.roundRect(z.x, z.y, z.w, z.h, arena.r(flat ? 2 : 4));
+          g.roundRect(x, y, w, h, arena.r(flat ? 2 : 4));
           g.stroke();
         }
       }

@@ -1,6 +1,77 @@
 /** Hazard art for Dodge, drawn on the arena's canvas. */
 import type { Arena } from '../../kits/arena/arena';
+import { alpha } from '../../kits/arena/color';
 import { H, LASER_FIRE_S, W } from './rules';
+
+/** The factory floor: plate height, half the belt's width, the tape's width. */
+const PLATE = 50;
+const BELT = 48;
+const TAPE = 6;
+
+/**
+ * The setting: a factory floor of riveted plates with a belt running down the middle (its chevrons drift
+ * the way things fall) and warning tape along both walls. All faint: the hazards must pop.
+ */
+export function factory(arena: Arena, g: CanvasRenderingContext2D) {
+  const c = arena.colors;
+  const line = alpha(c.fg, arena.dark ? 0.09 : 0.075);
+  g.fillStyle = alpha(c.p[1], arena.dark ? 0.12 : 0.1);
+  g.fillRect(0, 0, W, H);
+  // The belt, a shade darker, with chevrons.
+  g.fillStyle = alpha(c.fg, arena.dark ? 0.05 : 0.045);
+  g.fillRect(W / 2 - BELT, 0, BELT * 2, H);
+  g.strokeStyle = line;
+  g.lineWidth = 7;
+  g.lineJoin = 'miter';
+  const drift = (arena.time * 14) % PLATE;
+  g.beginPath();
+  for (let y = drift - PLATE; y < H + 20; y += PLATE) {
+    g.moveTo(W / 2 - BELT + 14, y);
+    g.lineTo(W / 2, y + 16);
+    g.lineTo(W / 2 + BELT - 14, y);
+  }
+  g.stroke();
+  // Plates: seams, and a rivet in each corner.
+  g.lineWidth = 1.2;
+  g.beginPath();
+  for (const x of [W / 2 - BELT, W / 2 + BELT]) {
+    g.moveTo(x, 0);
+    g.lineTo(x, H);
+  }
+  for (let y = PLATE; y < H; y += PLATE) {
+    g.moveTo(0, y);
+    g.lineTo(W / 2 - BELT, y);
+    g.moveTo(W / 2 + BELT, y);
+    g.lineTo(W, y);
+  }
+  g.stroke();
+  g.fillStyle = alpha(c.fg, arena.dark ? 0.2 : 0.16);
+  for (let y = 0; y < H; y += PLATE)
+    for (const x of [TAPE + 7, W / 2 - BELT - 7, W / 2 + BELT + 7, W - TAPE - 7])
+      for (const dy of [8, PLATE - 8]) {
+        g.beginPath();
+        g.arc(x, y + dy, 1.7, 0, Math.PI * 2);
+        g.fill();
+      }
+  // Warning tape down both sides.
+  for (const x of [0, W - TAPE]) {
+    g.save();
+    g.beginPath();
+    g.rect(x, 0, TAPE, H);
+    g.clip();
+    g.fillStyle = alpha(c.p[3], arena.dark ? 0.4 : 0.55);
+    g.fillRect(x, 0, TAPE, H);
+    g.strokeStyle = alpha(c.coal, arena.dark ? 0.75 : 0.5);
+    g.lineWidth = 5;
+    g.beginPath();
+    for (let y = -10; y < H + 10; y += 14) {
+      g.moveTo(x - 4, y + 10);
+      g.lineTo(x + TAPE + 4, y - 2);
+    }
+    g.stroke();
+    g.restore();
+  }
+}
 
 /** Hazard stripes across a box, in the shaded tone of the hazard. */
 export function stripes(arena: Arena, g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {

@@ -47,6 +47,11 @@ const star = (g: CanvasRenderingContext2D, r: number) => glyphPath(g, 4, 0, 0, r
 /** Ball positions kept for the motion trail. */
 const TRAIL = 6;
 
+/** Court markings: side lines, service lines and the centre circle. */
+const SIDE = 14;
+const SERVICE = 118;
+const CIRCLE = 34;
+
 export const duel: GameDef = {
   id: 'duel',
   get name() {
@@ -146,31 +151,106 @@ export const duel: GameDef = {
           .join(' · '),
       );
 
-    /** A paddle: bevelled and squashed by a hit; the rival's has eyes that follow the ball. */
+    /** The court: side lines, a service line across each half, and a circle round the serve spot. */
+    function court(g: CanvasRenderingContext2D) {
+      const c = arena.colors;
+      g.strokeStyle = alpha(c.fg, arena.dark ? 0.2 : 0.16);
+      g.lineWidth = arena.lw;
+      g.beginPath();
+      for (const x of [SIDE, W - SIDE]) {
+        g.moveTo(x, 0);
+        g.lineTo(x, H);
+      }
+      for (const y of [SERVICE, H - SERVICE]) {
+        g.moveTo(SIDE, y);
+        g.lineTo(W - SIDE, y);
+      }
+      // The middle line of each service box.
+      g.moveTo(W / 2, SERVICE);
+      g.lineTo(W / 2, H / 2 - CIRCLE);
+      g.moveTo(W / 2, H / 2 + CIRCLE);
+      g.lineTo(W / 2, H - SERVICE);
+      g.moveTo(W / 2 + CIRCLE, H / 2);
+      g.arc(W / 2, H / 2, CIRCLE, 0, Math.PI * 2);
+      g.stroke();
+      g.fillStyle = alpha(c.fg, arena.dark ? 0.05 : 0.04);
+      g.beginPath();
+      g.arc(W / 2, H / 2, CIRCLE, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    /** The rival behind its paddle: a horned head that watches the ball, frowns harder with the level, grins when it scores. */
+    function rivalHead(g: CanvasRenderingContext2D, x: number, w: number, fill: string, pop: number) {
+      const c = arena.colors;
+      const t = arena.tone(fill);
+      const r = Math.min(17, w * 0.32);
+      const grin = fade(aiGainAt) > 0;
+      const sulk = fade(youGainAt) > 0 || s.shrink > 0;
+      const look = Math.max(-1, Math.min(1, (s.bx - x) / 80));
+      const down = s.vy > 0 || s.serve > 0 ? 0 : 1;
+      g.save();
+      g.translate(x, AI_Y + 2 - pop * 3 + (sulk ? 3 : 0));
+      g.strokeStyle = t.edge;
+      g.lineWidth = arena.lw * 0.8;
+      g.lineJoin = 'round';
+      // Horns, then the head.
+      g.fillStyle = c.paper;
+      for (const k of [-1, 1]) {
+        g.beginPath();
+        g.moveTo(k * r * 0.45, -r * 0.8);
+        g.quadraticCurveTo(k * r * 0.95, -r * 1.15, k * r * 1.05, -r * 1.35);
+        g.quadraticCurveTo(k * r * 1.2, -r * 0.8, k * r * 0.88, -r * 0.42);
+        g.closePath();
+        g.fill();
+        g.stroke();
+      }
+      g.fillStyle = fill;
+      g.beginPath();
+      g.arc(0, 0, r, Math.PI, 0);
+      g.lineTo(r, r * 0.5);
+      g.lineTo(-r, r * 0.5);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      for (const k of [-1, 1]) {
+        const ex = k * r * 0.42 + look * r * 0.12;
+        const ey = -r * 0.28;
+        g.fillStyle = c.paper;
+        g.beginPath();
+        g.arc(ex, ey, r * 0.27, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = c.coal;
+        g.beginPath();
+        g.arc(ex + look * r * 0.1, ey + r * (0.02 + 0.1 * down), r * 0.14, 0, Math.PI * 2);
+        g.fill();
+        // Brows: flatter on Easy, a hard frown at Master; raised in the middle when it sulks.
+        const slant = sulk ? -0.14 : 0.03 + 0.045 * s.d;
+        g.strokeStyle = c.coal;
+        g.lineWidth = arena.lw * 0.9;
+        g.lineCap = 'round';
+        g.beginPath();
+        g.moveTo(ex - k * r * 0.27, ey - r * (0.32 - slant));
+        g.lineTo(ex + k * r * 0.27, ey - r * (0.32 + slant));
+        g.stroke();
+        g.lineCap = 'butt';
+      }
+      if (grin) {
+        g.fillStyle = c.coal;
+        g.beginPath();
+        g.arc(look * r * 0.1, r * 0.08, r * 0.26, 0, Math.PI);
+        g.fill();
+      }
+      g.restore();
+    }
+
+    /** A paddle: bevelled and squashed by a hit. */
     function paddle(g: CanvasRenderingContext2D, x: number, y: number, w: number, fill: string, pop: number, top: boolean) {
+      if (top) rivalHead(g, x, w, fill, pop);
       const sq = pop * pop;
       const ph = PADDLE_H * (1 - 0.3 * sq);
       const pw = w + 10 * sq;
       const py = top ? y : y + (PADDLE_H - ph);
       arena.block(g, x - pw / 2, py, pw, ph, fill, PADDLE_H / 2);
-      if (!top) return;
-      const c = arena.colors;
-      const look = Math.max(-1, Math.min(1, (s.bx - x) / 80));
-      const down = s.vy > 0 || s.serve > 0 ? 0.3 : 1;
-      for (const dx of [-7, 7]) {
-        const ex = x + dx + look * 2;
-        g.fillStyle = c.paper;
-        g.strokeStyle = arena.tone(fill).edge;
-        g.lineWidth = arena.lw * 0.4;
-        g.beginPath();
-        g.arc(ex, py + ph / 2, 3, 0, Math.PI * 2);
-        g.fill();
-        g.stroke();
-        g.fillStyle = c.coal;
-        g.beginPath();
-        g.arc(ex + look * 1.2, py + ph / 2 + down, 1.5, 0, Math.PI * 2);
-        g.fill();
-      }
     }
 
     function draw() {
@@ -191,6 +271,7 @@ export const duel: GameDef = {
       bottom.addColorStop(1, alpha(c.accent, 0));
       g.fillStyle = bottom;
       g.fillRect(0, H - ZONE, W, ZONE);
+      court(g);
       // Conceded side flashes.
       if (flash > 0) {
         g.fillStyle = flashSide > 0 ? c.bad : c.good;
@@ -214,7 +295,7 @@ export const duel: GameDef = {
         [s.them, H / 4 + 6, rival, fade(aiGainAt)],
         [s.you, (H * 3) / 4 - 6, c.accent, fade(youGainAt)],
       ] as const) {
-        g.globalAlpha = (arena.dark ? 0.32 : 0.25) + 0.5 * p;
+        g.globalAlpha = (arena.dark ? 0.42 : 0.38) + 0.5 * p;
         g.fillStyle = fill;
         g.font = `800 ${(60 * (1 + 0.3 * p)).toFixed(1)}px ${arena.family}`;
         g.fillText(String(n), W / 2, y);
