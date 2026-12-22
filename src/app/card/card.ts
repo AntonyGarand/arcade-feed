@@ -19,7 +19,7 @@ import { helpButton } from '../../ui/help';
 import { levelTag, resultCard, starRow } from '../../ui/result';
 import { pickLevel, trackHelp } from '../choices';
 import { Clock } from './clock';
-import { fitBoard } from './fit';
+import { fitBoard, fitGate, fitHead } from './fit';
 import { glyph, pauseGate, readyGate } from './gate';
 import { FrameLoop } from './loop';
 import { PadView } from './pad';
@@ -68,6 +68,7 @@ export const runOpen = () => openRuns.size > 0;
  */
 export class Card {
   readonly el: HTMLElement;
+  private head!: HTMLElement;
   private stage!: HTMLElement;
   private gate!: HTMLElement;
   private foot!: HTMLElement;
@@ -171,17 +172,13 @@ export class Card {
     });
     const pad = this.def.pad?.();
     this.pad = pad ? new PadView(pad, { key: (e) => this.padKey(e) }) : null;
-    this.el.replaceChildren(
-      h(
-        'header',
-        { class: 'card-head' },
-        h('div', { class: 'title' }, h('h2', null, this.def.name), this.levelEl),
-        h('div', { class: 'meta' }, this.livesEl, this.scoreEl, help, settings),
-      ),
-      this.stage,
-      ...(this.pad ? [this.pad.el] : []),
-      this.foot,
+    this.head = h(
+      'header',
+      { class: 'card-head' },
+      h('div', { class: 'title' }, h('h2', null, this.def.name), this.levelEl),
+      h('div', { class: 'meta' }, this.livesEl, this.scoreEl, help, settings),
     );
+    this.el.replaceChildren(this.head, this.stage, ...(this.pad ? [this.pad.el] : []), this.foot);
     this.resize.observe(this.stage);
   }
 
@@ -267,13 +264,15 @@ export class Card {
   private syncLives(count: number, max: number) {
     const left = Math.max(0, Math.min(max, count));
     const el = this.livesEl;
+    const first = el.hidden;
     const lost = el.dataset['left'] !== '' && left < Number(el.dataset['left']);
     el.dataset['left'] = String(left);
     el.hidden = false;
     el.setAttribute('aria-label', P(left, ['life left', 'lives left'], ['vie restante', 'vies restantes']));
-    // Up to five hearts in a row; more than that would crowd the header, so it becomes one heart and a count.
-    if (max > 5) el.replaceChildren(h('i', { class: left ? 'on' : '' }), h('b', null, `${left}`));
-    else el.replaceChildren(...Array.from({ length: max }, (_, i) => h('i', { class: i < left ? 'on' : '' })));
+    // A row of hearts, or the first one and a count: past five, or when there's no room (fitHead).
+    el.classList.toggle('many', max > 5);
+    el.replaceChildren(...Array.from({ length: max }, (_, i) => h('i', { class: i < left ? 'on' : '' })), h('b', null, `${left}`));
+    if (first) fitHead(this.head);
     if (lost) {
       bump(el);
       sfx('hurt');
@@ -284,13 +283,19 @@ export class Card {
   private syncScore(n: number) {
     const up = n > this.score;
     this.score = n;
+    const wider = String(n).length > (this.scoreVal.textContent?.length ?? 0);
     this.scoreVal.textContent = String(n);
+    if (wider) fitHead(this.head);
     if (up) bump(this.scoreEl);
   }
 
   /** Size the game to the space left between header and footer. */
   fit() {
+    // The header and the pad first: they can change the height left for the board.
+    fitHead(this.head);
+    this.pad?.fit();
     fitBoard(this.stage);
+    fitGate(this.gate);
   }
 
   /** Deal a level: a fresh game behind the start gate. */
@@ -388,6 +393,7 @@ export class Card {
     if (this.root) this.root.inert = !live;
     if (show) {
       this.gate.replaceChildren(this.phase === 'ready' ? this.readyGate() : pauseGate(this.score));
+      fitGate(this.gate);
     }
     if (!live) this.opts.onQuiet?.();
   }

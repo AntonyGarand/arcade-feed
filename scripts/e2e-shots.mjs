@@ -38,8 +38,9 @@ for (const viewport of list('VP', 'mobile'))
           await shot('gate');
           await page.keyboard.press(' ');
           const box = await page.locator('.card canvas').first().boundingBox();
+          if (!box) continue;
           const end = Date.now() + seconds * 1000;
-          while (box && Date.now() < end && !(await page.locator('.card').first().locator('.win').count())) {
+          while (Date.now() < end && !(await page.locator('.card').first().locator('.win').count())) {
             const key = pick(KEYS);
             await page.keyboard.down(key);
             await page.waitForTimeout(120);
