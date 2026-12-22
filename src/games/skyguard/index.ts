@@ -201,7 +201,7 @@ export const skyguard: GameDef = {
       ctx.status(
         [
           P(incoming(s), ['missile left', 'missiles left'], ['missile restant', 'missiles restants']),
-          holdFor(s.d) > 1 ? L(`keep ${holdFor(s.d)} of ${citiesLeft(s)} cities`, `gardez ${holdFor(s.d)} de ${citiesLeft(s)} villes`) : '',
+          holdFor(s.d) > 1 ? L(`${citiesLeft(s)} cities, keep ${holdFor(s.d)}`, `${citiesLeft(s)} villes, gardez-en ${holdFor(s.d)}`) : '',
           P(ammoLeft(s), ['interceptor', 'interceptors'], ['intercepteur', 'intercepteurs']),
           s.streak > 1 ? L(`streak ${s.streak}`, `série ${s.streak}`) : '',
         ]
@@ -560,14 +560,29 @@ export const skyguard: GameDef = {
         }
         if (ev.impacts.length) {
           sfx('boom');
-          if (ev.impacts.some((i) => i.wrecked)) haptic(30);
+          if (ev.impacts.some((i) => i.wrecked)) {
+            haptic(30);
+            if (!ev.over && holdFor(s.d) > 1 && citiesLeft(s) === holdFor(s.d))
+              fx.strip(
+                L('No city to spare!', 'Plus de ville en trop!'),
+                c.bad,
+                L('Lose one more and it’s over', 'Une de moins et c’est fini'),
+              );
+          }
         }
         if (ev.killed || ev.cleared) ctx.score(s.score);
         if (ev.killed || ev.impacts.length || ev.crates.length || ev.tier || ev.broke || incoming(s) !== before) status();
         if (ev.cleared || ev.over) {
           ended = true;
           if (ev.cleared)
-            for (const ct of s.cities) if (ct.alive) fx.burst(ct.x, GROUND_Y - 30, c.p[(ct.x | 0) % 5], 8, 160, 3.5, 0.9, 'square', 200);
+            for (const ct of s.cities)
+              if (ct.alive) fx.burst(ct.x, GROUND_Y - 30, c.p[(ct.x | 0) % 5], 8, 160, 3.5, 0.9, 'square', 200);
+              else if (holdFor(s.d) > 1)
+                fx.banner(
+                  L('Too few cities!', 'Pas assez de villes!'),
+                  c.bad,
+                  L(`${holdFor(s.d)} needed`, `Il en fallait ${holdFor(s.d)}`),
+                );
           fx.flash(ev.cleared ? c.good : c.bad, 0.2, 0.5);
           arena.linger(1.4);
         }

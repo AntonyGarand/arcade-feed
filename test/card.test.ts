@@ -325,3 +325,33 @@ describe('card: results and the profile', () => {
     expect(verdict(15, 15).won).toBe(false);
   });
 });
+
+describe('card: moving on', () => {
+  /** A clear that isn't worth retrying, up to the result panel. */
+  const clear = (card: Card) => {
+    ctx.score(25);
+    ctx.win();
+    return card;
+  };
+
+  it('happens by itself after a clear', () => {
+    clear(playing());
+    vi.advanceTimersByTime(20_000);
+    expect(onNext).toHaveBeenCalledTimes(1);
+  });
+
+  it('never pulls back a player who scrolled away before the result showed', () => {
+    clear(playing()).setActive(false);
+    vi.advanceTimersByTime(20_000);
+    expect(onNext).not.toHaveBeenCalled();
+  });
+
+  it('waits when the player opens a sheet', () => {
+    const card = clear(playing());
+    vi.advanceTimersByTime(1_500);
+    card.el.querySelector<HTMLElement>('[data-action="settings"]')!.click();
+    vi.advanceTimersByTime(20_000);
+    expect(onNext).not.toHaveBeenCalled();
+    document.querySelector('dialog')?.remove();
+  });
+});

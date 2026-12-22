@@ -304,6 +304,8 @@ export class Feed {
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    // Enter on a button or link of the result presses it.
+    if (e.key === 'Enter' && this.active.done && t?.closest('button, a')) return;
     if (this.active.onKey(e)) {
       e.preventDefault();
       return;

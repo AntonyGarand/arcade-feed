@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { estimateLevel, fairResults, LEAVE_MIN_MS, nextLevel, type Evidence, type Outcome, type Result } from '../src/core/levelling';
-import { getProfile, prefs, record, resetProfile, setCategories, setLevel, setWeight, stats, update } from '../src/core/store';
+import { getProfile, prefs, record, resetProfile, retireGames, setCategories, setLevel, setWeight, stats, update } from '../src/core/store';
 import { affinity } from '../src/core/taste';
 import { Rng } from '../src/core/rng';
 import type { Difficulty, Stars } from '../src/core/types';
@@ -176,6 +176,23 @@ describe('levels through the store', () => {
     run('a1', 0, { o: 'left' });
     expect(run('a1', 0, { o: 'left' }).levelChange).toEqual({ from: 3, to: 2 });
     expect(stats('a1').played).toBe(0);
+  });
+
+  it('takes the level back when a run left behind the ease-off is cleared after all', () => {
+    update({ startLevel: 3 });
+    run('a1', 0, { o: 'left', seed: 910 });
+    run('a1', 0, { o: 'left', seed: 911 });
+    expect(prefs('a1').level).toBe(2);
+    expect(run('a1', 1, { d: 3, seed: 912 }).levelChange).toBeUndefined(); // another level's run says nothing
+    expect(run('a1', 3, { d: 3, seed: 911 }).levelChange).toEqual({ from: 2, to: 3 });
+    expect(run('a1', 3, { d: 3, seed: 911 }).levelChange).toBeUndefined();
+    expect(prefs('a1').level).toBe(3);
+  });
+
+  it('brings old Copycat bests down to what the game can still pay', () => {
+    getProfile().stats['echo'] = { ...stats('a1'), best: { 1: 1030, 2: 900 } };
+    retireGames([]);
+    expect(stats('echo').best).toEqual({ 1: 850, 2: 900 });
   });
 
   it('never levels from daily, challenge or other-level runs', () => {

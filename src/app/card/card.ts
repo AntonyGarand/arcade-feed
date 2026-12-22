@@ -227,6 +227,7 @@ export class Card {
 
   /** Pause while a sheet (help, settings) is open. Returns the function that puts things back. */
   private pauseWhile(): () => void {
+    this.stay(); // and don't move on behind it
     const was = this.phase === 'playing';
     if (was) this.pause();
     return () => {
@@ -584,7 +585,7 @@ export class Card {
     const goals = this.def.stars(this.level);
     const here = seedHistory(this.def.id, this.level, this.seed);
     const retry = likelyRetry({ stars, score: this.score, goals, tries: this.attempt });
-    const advance = !lab && cleared && getProfile().autoAdvance && !retry;
+    const advance = this.active && !lab && cleared && getProfile().autoAdvance && !retry;
     const advanceMs = res?.best || res?.firstClear || res?.levelChange ? 3600 : 2800;
     const levelUp = res?.levelChange && { up: res.levelChange.to > res.levelChange.from, to: LEVEL_NAMES[res.levelChange.to] };
     const panel = resultCard({

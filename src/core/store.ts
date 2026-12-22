@@ -1,6 +1,6 @@
 import { countsForLevel, estimateLevel, fairResults, nextLevel, type Evidence, type Result } from './levelling';
 import { streaks } from './streak';
-import type { Difficulty, Stars } from './types';
+import { LEVELS, type Difficulty, type Stars } from './types';
 
 /** 0 = off, 1 = less, 2 = normal, 3 = more */
 export type Weight = 0 | 1 | 2 | 3;
@@ -16,6 +16,8 @@ export interface TypePrefs {
   own?: true;
   /** Level that auto-levelling last eased off from: getting back to it takes more (see `nextLevel`). */
   eased?: Difficulty;
+  /** The runs left unfinished behind the last ease-off: clearing one takes it back. */
+  drop?: { seeds: number[]; from: Difficulty; since: number };
   weight: Weight;
   /** Timestamp of the last level change; only results after it count for auto-levelling. */
   since: number;
@@ -176,8 +178,17 @@ export function retireGames(ids: string[]) {
   if (pruneRetired()) save();
 }
 
+/** The most Copycat pays per level since slips stopped paying. Older bests above it could never be beaten. */
+const COPYCAT_MAX = [850, 1180, 1645, 1995, 2375];
+
 function pruneRetired(): boolean {
   let changed = false;
+  const best = profile.stats['echo']?.best ?? {};
+  for (const d of LEVELS)
+    if ((best[d] ?? 0) > COPYCAT_MAX[d - 1]) {
+      best[d] = COPYCAT_MAX[d - 1];
+      changed = true;
+    }
   for (const id of retired) {
     if (id in profile.types || id in profile.stats) changed = true;
     delete profile.types[id];
@@ -280,6 +291,7 @@ export function setLevel(id: string, level: Difficulty | 'auto') {
     if (before !== level) p.since = Date.now();
     p.level = level;
     delete p.eased;
+    delete p.drop;
   }
   save();
   emit('level', id);
@@ -363,6 +375,16 @@ export function record(id: string, r: Omit<Result, 'at'>): RecordOutcome {
 /** Auto-levelling after the result `r`. Results at another level than the game's say nothing about it. */
 function moveLevel(id: string, r: Result, s: TypeStats, out: RecordOutcome) {
   const now = prefs(id);
+  const { drop } = now;
+  if (drop && !now.manual && r.o === 'cleared' && r.seed != null && r.d === drop.from && drop.seeds.includes(r.seed)) {
+    const p = ownPrefs(id);
+    out.levelChange = { from: p.level, to: drop.from };
+    Object.assign(p, { level: drop.from, since: drop.since });
+    delete p.drop;
+    delete p.eased;
+    noteForm(id, r, fairResults(s.recent));
+    return;
+  }
   const first = !now.own && !now.manual;
   // A feed card may have been dealt before the starting level moved: its level becomes the game's own.
   if (r.d !== now.level && !(first && !r.lb)) return;
@@ -383,8 +405,12 @@ function moveLevel(id: string, r: Result, s: TypeStats, out: RecordOutcome) {
   );
   if (to === p.level) return;
   out.levelChange = { from: p.level, to };
-  if (to < p.level) p.eased = p.level;
-  else if (p.eased && to > p.eased) delete p.eased;
+  delete p.drop;
+  if (to < p.level) {
+    p.eased = p.level;
+    const left = s.recent.filter((x) => x.o === 'left' && x.d === p.level && x.at >= p.since && x.seed != null).slice(-2);
+    if (left.length) p.drop = { seeds: left.map((x) => x.seed!), from: p.level, since: p.since };
+  } else if (p.eased && to > p.eased) delete p.eased;
   p.level = to;
   p.since = Date.now();
 }

@@ -155,7 +155,7 @@ function route() {
   page.hidden = view === 'feed' || view === 'game';
   feed.setShown(view === 'feed');
   play.setShown(view === 'game');
-  if (view === 'daily') renderDaily(page, GAMES);
+  if (view === 'daily') showDaily();
   if (view === 'games') renderGames(page, GAMES);
   if (view === 'stats') renderStats(page, GAMES);
   if (view === 'settings') renderSettings(page, GAMES);
@@ -163,6 +163,17 @@ function route() {
   updateStreak();
   sessionSet('route', location.pathname);
 }
+
+/** The day on the Daily page, while it shows. */
+let dailyShown = '';
+function showDaily() {
+  dailyShown = dayKey();
+  renderDaily(page, GAMES);
+}
+// The app stayed open overnight: show the new day's runs, not yesterday's list over them.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !page.hidden && location.pathname === '/daily' && dailyShown !== dayKey()) showDaily();
+});
 
 onChange((kind) => {
   if (kind === 'profile') applyTheme();
