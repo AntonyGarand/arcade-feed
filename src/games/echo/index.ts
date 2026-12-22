@@ -21,7 +21,6 @@ import {
   lit,
   livesFor,
   maxScore,
-  multOf,
   PERFECT_POINTS,
   playback,
   press,
@@ -79,8 +78,8 @@ export const echo: GameDef = {
         'Les niveaux varient : lectures plus rapides, réponse à rebours, pastilles qui changent de place, leurres gris à ignorer, nouvelle suite à chaque ronde, seule la nouvelle étape jouée, ou la pastille d’en face à toucher.',
       ),
       L(
-        `Right taps in a row unlock rewards: ${COMBO_TIERS[0]} a shield, ${COMBO_TIERS[1]} points ×2, ${COMBO_TIERS[2]} hints, ${COMBO_TIERS[3]} a slow replay, ${COMBO_TIERS[4]} a heart.`,
-        `Les bonnes touches d’affilée débloquent des primes : ${COMBO_TIERS[0]} un bouclier, ${COMBO_TIERS[1]} points ×2, ${COMBO_TIERS[2]} des indices, ${COMBO_TIERS[3]} une lecture lente, ${COMBO_TIERS[4]} un cœur.`,
+        `Right taps in a row unlock rewards: ${COMBO_TIERS[0]} a shield, ${COMBO_TIERS[1]} bonus points, ${COMBO_TIERS[2]} hints, ${COMBO_TIERS[3]} a slow replay, ${COMBO_TIERS[4]} a heart.`,
+        `Les bonnes touches d’affilée débloquent des primes : ${COMBO_TIERS[0]} un bouclier, ${COMBO_TIERS[1]} des points en prime, ${COMBO_TIERS[2]} des indices, ${COMBO_TIERS[3]} une lecture lente, ${COMBO_TIERS[4]} un cœur.`,
       ),
       L(
         'Tap a pad to press it. Keyboard: number keys 1 to 8 press the numbered pads, P to pause.',
@@ -276,8 +275,8 @@ export const echo: GameDef = {
       }
     }
 
-    /** Combo rewards around the hub: a shield bubble, the ×2 badge (rounds left), the combo meter. */
-    function drawRewards(g: CanvasRenderingContext2D, good: boolean) {
+    /** Combo rewards around the hub: a shield bubble and the combo meter. */
+    function drawRewards(g: CanvasRenderingContext2D) {
       const c = arena.colors;
       if (s.shield) {
         g.strokeStyle = c.p[5];
@@ -288,24 +287,13 @@ export const echo: GameDef = {
         g.stroke();
         g.globalAlpha = 1;
       }
-      if (s.dbl > 0 && !good) {
-        const bx = MID + hubR * 0.85;
-        const by = CY - hubR * 0.85;
-        arena.disc(g, bx, by, 11, c.p[3]);
-        g.fillStyle = c.coal;
-        g.font = `900 11px ${arena.family}`;
-        g.textAlign = 'center';
-        g.textBaseline = 'middle';
-        g.fillText('×2', bx, by + 0.5);
-        for (let i = 0; i < s.dbl; i++) arena.disc(g, bx - 4 + i * 8, by + 15, 2.2, c.p[3]);
-      }
       // Combo meter: a thin bar under the prompt, filling towards the next milestone.
       const next = COMBO_TIERS[s.tier] as number | undefined;
       if (s.combo > 0 && next) {
         const prev = s.tier ? COMBO_TIERS[s.tier - 1] : 0;
         g.fillStyle = c.cellAlt;
         g.fillRect(MID - 50, 44, 100, 4);
-        g.fillStyle = multOf(s) > 1 ? c.p[3] : c.accent;
+        g.fillStyle = c.accent;
         g.fillRect(MID - 50, 44, (100 * (s.combo - prev)) / (next - prev), 4);
       }
     }
@@ -353,7 +341,7 @@ export const echo: GameDef = {
         g.stroke();
         g.lineCap = 'butt';
       }
-      drawRewards(g, good);
+      drawRewards(g);
 
       // After a slip, ring the pad you should have tapped and cross the one you did.
       if (s.phase === 'bad' && s.want >= 0) {
@@ -501,7 +489,7 @@ export const echo: GameDef = {
       else {
         const tone = arena.colors.p[TONE[k]];
         taps[has(s, 'reverse') ? lenOf(s) - at - 1 : at] = k;
-        comboPop(fx, pads[k].x, pads[k].y - padR * 0.6, s.combo, multOf(s) > 1 ? arena.colors.p[3] : arena.colors.accent);
+        comboPop(fx, pads[k].x, pads[k].y - padR * 0.6, s.combo, arena.colors.accent);
         sfx('combo', { step: k + 1 });
         fx.ring(pads[k].x, pads[k].y, tone, padR * 0.8, padR * 1.3, 0.3, arena.lw * 1.2);
         fx.burst(pads[k].x, pads[k].y, arena.tone(tone).hi, 6, 90, 2.5, 0.35, 'dot', 0);

@@ -7,9 +7,11 @@ import { stepsOf, TUNES, type Tune } from './pack';
 export const TAP_POINTS = 10;
 export const ROUND_POINTS = 20;
 export const PERFECT_POINTS = 30;
-/** Points for the first right tap on a golden step (never doubled), and a combo heart when you're full. */
+/** Points for the first right tap on a golden step and a combo heart when you're full. */
 export const GOLD_POINTS = 25;
 const HEART_POINTS = 60;
+/** The bonus milestone pays this, once per run (like the heart's points), so breaking a combo to earn it again never pays. */
+export const bonusFor = (d: Difficulty) => byLevel(d, [150, 200, 250, 300, 350]);
 /** Pause before the first playback. */
 const INTRO_S = 0.8;
 /** Pause after the playback before your turn, then the cheer after a round and the buzz after a slip. */
@@ -30,8 +32,8 @@ const TUNE_ODDS = 0.4;
 
 /** Right taps in a row that fire a combo event, and what each one unlocks. */
 export const COMBO_TIERS = [6, 12, 20, 30, 42] as const;
-export type Power = 'shield' | 'double' | 'hint' | 'slow' | 'heart';
-const TIER_POWERS: readonly Power[] = ['shield', 'double', 'hint', 'slow', 'heart'];
+export type Power = 'shield' | 'bonus' | 'hint' | 'slow' | 'heart';
+const TIER_POWERS: readonly Power[] = ['shield', 'bonus', 'hint', 'slow', 'heart'];
 
 /**
  * The kinds of level: a plain ring, quickening playback, a bigger ring, answering backwards, pads
@@ -131,11 +133,12 @@ export interface State {
   /** A combo milestone reached by the last tap (1-based) and what it unlocked; 0 / '' for none. */
   fired: number;
   unlocked: Power | '';
-  /** Combo rewards: a shield that absorbs one wrong tap, rounds of double points and of hints, slow playbacks left. */
+  /** Combo rewards: a shield that absorbs one wrong tap, rounds of hints and slow playbacks left. */
   shield: boolean;
-  dbl: number;
   hint: number;
   slow: number;
+  /** Rewards worth points already paid this run (each pays once). */
+  paid: Power[];
 }
 
 /** Length of the sequence this round. */
@@ -240,9 +243,9 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, twistId?: 
     fired: 0,
     unlocked: '',
     shield: false,
-    dbl: 0,
     hint: 0,
     slow: 0,
+    paid: [],
   };
 }
 
@@ -305,12 +308,14 @@ export function wanted(s: State): number {
   const k = seqOf(s)[wantIndex(s)];
   return s.kind === 'opposite' ? across(s, k) : k;
 }
-/** Points are doubled while a double reward runs. */
-export const multOf = (s: State) => (s.dbl > 0 ? 2 : 1);
 
-/** Best possible score at a level: every round without a slip, with the combo rewards a perfect run earns. */
+/**
+ * Best possible score at a level: every round without a slip, with the combo rewards a perfect run earns.
+ * No run beats it: steps, gold and rewards pay once, a slip loses its round's bonus, and no combo is
+ * longer than the perfect run's.
+ */
 export function maxScore(d: Difficulty): number {
-  // The score of a perfect run doesn't depend on the seed or the kind: golden steps and hearts aren't doubled.
+  // The score of a perfect run doesn't depend on the seed or the kind.
   const s = createLevel(d, new Rng(1), 'classic', null);
   for (let i = 0; i < 2000 && s.phase !== 'done'; i++) {
     if (s.phase === 'input') press(s, wanted(s));
@@ -333,15 +338,15 @@ function breakCombo(s: State) {
 }
 
 function slip(s: State, want: number, got: number): PressResult {
-  breakCombo(s);
   s.want = want;
   s.got = got;
-  // A shield takes the hit: no heart lost, and you carry on from the same step.
+  // A shield takes the hit: no heart lost, the combo holds, and you carry on from the same step.
   if (s.shield && got >= 0) {
     s.shield = false;
     s.t = 0;
     return 'shield';
   }
+  breakCombo(s);
   s.lives--;
   s.slips++;
   s.pos = 0;
@@ -357,11 +362,13 @@ function slip(s: State, want: number, got: number): PressResult {
 /** Turn a combo reward on. */
 function unlock(s: State, p: Power) {
   if (p === 'shield') s.shield = true;
-  else if (p === 'double') s.dbl = 2;
   else if (p === 'hint') s.hint = 2;
   else if (p === 'slow') s.slow = 2;
-  else if (s.lives < s.maxLives) s.lives++;
-  else s.score += HEART_POINTS;
+  else if (p === 'heart' && s.lives < s.maxLives) s.lives++;
+  else if (!s.paid.includes(p)) {
+    s.paid.push(p);
+    s.score += p === 'bonus' ? bonusFor(s.d) : HEART_POINTS;
+  }
 }
 
 /** One more right tap in the combo; fires the milestone it reaches. */
@@ -369,7 +376,9 @@ function hitCombo(s: State) {
   s.combo++;
   if (s.tier < COMBO_TIERS.length && s.combo >= COMBO_TIERS[s.tier]) {
     s.fired = ++s.tier;
-    s.unlocked = TIER_POWERS[s.tier - 1];
+    const p = TIER_POWERS[s.tier - 1];
+    // The bonus is paid once: a second long combo earns a shield there instead.
+    s.unlocked = p === 'bonus' && s.paid.includes(p) ? 'shield' : p;
     unlock(s, s.unlocked);
   }
 }
@@ -387,7 +396,7 @@ export function press(s: State, k: number): PressResult {
   hitCombo(s);
   if (s.pos > s.reached) {
     s.reached = s.pos;
-    s.score += TAP_POINTS * multOf(s);
+    s.score += TAP_POINTS;
   }
   const g = s.gold.indexOf(idx);
   if (g >= 0 && !s.goldGot[g]) {
@@ -395,8 +404,7 @@ export function press(s: State, k: number): PressResult {
     s.score += GOLD_POINTS;
   }
   if (s.pos < lenOf(s)) return 'ok';
-  s.score += (s.round * ROUND_POINTS + (s.slips ? 0 : PERFECT_POINTS)) * multOf(s);
-  s.dbl = Math.max(0, s.dbl - 1);
+  s.score += s.round * ROUND_POINTS + (s.slips ? 0 : PERFECT_POINTS);
   s.hint = Math.max(0, s.hint - 1);
   for (const [a, b] of s.swaps[s.round - 1] ?? []) [s.slot[a], s.slot[b]] = [s.slot[b], s.slot[a]];
   if (s.round >= s.rounds) {

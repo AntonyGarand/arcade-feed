@@ -10,6 +10,7 @@ import {
   across,
   beatFor,
   beatOf,
+  bonusFor,
   COMBO_TIERS,
   createLevel,
   firstShown,
@@ -398,6 +399,39 @@ describe('echo tunes', () => {
   });
 });
 
+/** Play perfectly, but for a wrong tap on tap `at(len)` of each round in `mask` (two in a row beat the shield). */
+function slipping(d: Difficulty, mask: number, at: (len: number) => number, twice: boolean) {
+  const s = createLevel(d, new Rng(5), 'classic', null);
+  const done = new Set<number>();
+  while (s.phase !== 'done') {
+    if (s.phase !== 'input') {
+      step(s, 0.25);
+      continue;
+    }
+    if ((mask >> (s.round - 1)) & 1 && !done.has(s.round) && s.pos === at(lenOf(s))) {
+      done.add(s.round);
+      if (press(s, (wanted(s) + 1) % s.n) === 'shield' && twice) press(s, (wanted(s) + 1) % s.n);
+    } else press(s, wanted(s));
+  }
+  return s.score;
+}
+
+describe('echo scoring', () => {
+  it('no pattern of slips ever beats the perfect run', () => {
+    for (const d of LEVELS) {
+      const max = maxScore(d);
+      expect(echo.stars(d)[1]).toBe(max);
+      for (const at of [() => 0, (n: number) => n >> 1, (n: number) => n - 1])
+        for (const twice of [false, true]) {
+          let best = 0;
+          for (let mask = 1; mask < 1 << roundsFor(d); mask++) best = Math.max(best, slipping(d, mask, at, twice));
+          // A tap the shield takes costs nothing; a heart lost always does.
+          expect(best, `level ${d}`).toBeLessThanOrEqual(twice ? max - 1 : max);
+        }
+    }
+  });
+});
+
 describe('echo combos', () => {
   /** Tap the next step right until the combo reaches `n` (stepping playbacks as needed); returns what unlocked. */
   function tapUntil(s: State, n: number) {
@@ -414,11 +448,11 @@ describe('echo combos', () => {
 
   it('fires each milestone once, in order, on a long clean run', () => {
     const s = createLevel(5, new Rng(1), 'classic', null);
-    expect(tapUntil(s, 99)).toEqual(['shield', 'double', 'hint', 'slow', 'heart']);
+    expect(tapUntil(s, 99)).toEqual(['shield', 'bonus', 'hint', 'slow', 'heart']);
     expect(s.phase).toBe('done');
   });
 
-  it('a shield forgives one wrong tap: no heart lost, same step, combo reset', () => {
+  it('a shield forgives one wrong tap: no heart lost, same step, combo kept', () => {
     const s = createLevel(3, new Rng(2), 'classic');
     tapUntil(s, COMBO_TIERS[0]);
     expect(s.shield).toBe(true);
@@ -427,20 +461,20 @@ describe('echo combos', () => {
     expect(press(s, (wanted(s) + 1) % s.n)).toBe('shield');
     expect(s.lives).toBe(livesFor(3));
     expect(s.pos).toBe(pos);
-    expect(s.combo).toBe(0);
+    expect(s.combo).toBe(COMBO_TIERS[0]);
     expect(s.shield).toBe(false);
     expect(press(s, (wanted(s) + 1) % s.n)).toBe('slip');
     expect(s.lives).toBe(livesFor(3) - 1);
   });
 
-  it('doubles points, shows hints and slows the replay while they last', () => {
+  it('pays its bonus once, shows hints and slows the replay while they last', () => {
     const s = createLevel(4, new Rng(3), 'classic', null);
-    tapUntil(s, COMBO_TIERS[1]);
-    expect(s.dbl).toBeGreaterThan(0);
+    tapUntil(s, COMBO_TIERS[1] - 1);
     while (s.phase !== 'input') step(s, DT);
     const before = s.score;
     press(s, wanted(s));
-    expect(s.score - before).toBeGreaterThanOrEqual(TAP_POINTS * 2);
+    expect(s.unlocked).toBe('bonus');
+    expect(s.score - before).toBeGreaterThanOrEqual(bonusFor(4) + TAP_POINTS);
     tapUntil(s, COMBO_TIERS[2]);
     expect(s.hint).toBeGreaterThan(0);
     const plain = beatOf(s);

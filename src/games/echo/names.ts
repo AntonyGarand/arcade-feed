@@ -32,7 +32,7 @@ export function variantOf(kind: KindId, twist: TwistId | null): Variant {
 /** What each combo milestone unlocks, shown under its banner. */
 export const POWER_NAMES: Record<Power, () => string> = {
   shield: () => L('Shield: one slip forgiven', 'Bouclier : une erreur pardonnée'),
-  double: () => L('Points ×2!', 'Points ×2!'),
+  bonus: () => L('Bonus points!', 'Points en prime!'),
   hint: () => L('Hints on!', 'Indices activés!'),
   slow: () => L('Slow replay!', 'Lecture lente!'),
   heart: () => L('Bonus heart!', 'Cœur en prime!'),
