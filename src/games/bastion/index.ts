@@ -138,7 +138,7 @@ export const bastion: GameDef = {
       [1850, 2350],
       [2700, 3450],
     ] as const),
-  par: (d) => byLevel(d, [80, 95, 100, 125, 150]),
+  par: (d) => byLevel(d, [60, 78, 82, 110, 130]),
   pad: () => ({ right: [btn(' ', 'launch', L('Send wave', 'Envoyer'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);

@@ -278,6 +278,13 @@ describe('bastion rules', () => {
       }
   });
 
+  it('split roads and armour are held about as often as the open road at Master', () => {
+    for (const id of ['twin', 'armour', 'shift'] as const) {
+      const wins = Array.from({ length: 12 }, (_, i) => autopilot(5, i * 13 + 3, id)).filter((s) => s.ended === 'won').length;
+      expect(wins, id).toBeGreaterThanOrEqual(9);
+    }
+  });
+
   it('every hand-made map can be held at the levels it shows up', () => {
     for (const m of PACK) {
       const d = m.max;

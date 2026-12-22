@@ -89,6 +89,9 @@ const gapFor = (d: Difficulty) => byLevel(d, [6, 5, 4.5, 4, 3.5]);
 /** Creep toughness for the level (times a growth per wave). */
 const hpFor = (d: Difficulty) => byLevel(d, [0.7, 0.82, 0.95, 1.2, 1.4]);
 const HP_GROWTH = 0.15;
+/** Creeps are softer at the top levels where the kind already asks more of the defence: split roads, and armour that blunts most towers. */
+const softFor = (d: Difficulty, kind: KindId) =>
+  kind === 'armour' ? byLevel(d, [1, 1, 1, 0.95, 0.86]) : kind === 'twin' || kind === 'shift' ? byLevel(d, [1, 1, 1, 0.97, 0.9]) : 1;
 /** Threat units in wave `w` (0-based). */
 const budgetFor = (d: Difficulty, w: number) => byLevel(d, [5, 5.5, 6, 6.5, 7]) + w * byLevel(d, [2.5, 3.2, 3.8, 4.4, 5]);
 
@@ -419,7 +422,7 @@ function placeAt(s: State, c: Creep, d: number): [number, number] {
 function spawn(s: State, sp: Spawn) {
   const spec = CREEPS[sp.type];
   const w = s.wave - 1;
-  const hp = Math.round(spec.hp * hpFor(s.d) * (1 + HP_GROWTH * w));
+  const hp = Math.round(spec.hp * hpFor(s.d) * softFor(s.d, s.kind) * (1 + HP_GROWTH * w));
   const gate = s.gate;
   const route = s.level.routes[gate][sp.entrance];
   const e = s.level.entrances[sp.entrance];
