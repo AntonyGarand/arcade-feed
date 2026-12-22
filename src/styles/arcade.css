@@ -207,6 +207,83 @@
   }
 }
 
+/* ---------- loading skeleton (index.html) ---------- */
+.boot-tabs i,
+.boot i,
+.boot-field {
+  display: block;
+  background: var(--cell);
+  border: var(--bw) solid var(--ink);
+  border-radius: var(--r);
+}
+.boot-tabs i {
+  width: 58px;
+  height: 26px;
+  border-width: 0;
+}
+.boot i.boot-name {
+  width: 132px;
+  height: 36px;
+  background: var(--hi);
+}
+.boot-level {
+  width: 84px;
+  height: 22px;
+}
+.boot-score {
+  width: 56px;
+  height: 34px;
+}
+.boot-field {
+  width: min(var(--board), 100%);
+  aspect-ratio: 3 / 4;
+  max-height: 100%;
+  box-shadow: var(--sh) var(--sh) 0 var(--drop);
+}
+
+/* ---------- phone held sideways (app/rotate.ts, same query) ---------- */
+.rotate {
+  display: none;
+}
+@media (orientation: landscape) and (max-height: 480px) and (min-width: 480px) and (pointer: coarse) {
+  /* Over the games only: the tabs and the other pages stay usable. */
+  body:has(.feed:not([hidden]), .lab:not([hidden])) .rotate {
+    position: fixed;
+    inset: var(--head) 0 var(--tabs);
+    z-index: 9;
+    display: flex;
+    overflow-y: auto;
+    padding: 12px;
+    background: var(--bg);
+  }
+}
+.rotate-icon {
+  width: 64px;
+  height: 64px;
+  fill: var(--accent);
+  stroke: var(--ink);
+  stroke-width: 3;
+  stroke-linecap: round;
+  animation: rotate-hint 2.4s ease-in-out infinite;
+}
+@keyframes rotate-hint {
+  0%,
+  20% {
+    transform: rotate(-90deg);
+  }
+  60%,
+  100% {
+    transform: none;
+  }
+}
+
+/* A finished card back from its sleep (Card.sleep): its result panel is already in, no entrance. */
+.settled .win,
+.settled .win * {
+  animation-duration: 0s !important;
+  animation-delay: 0s !important;
+}
+
 /* ---------- button icons ---------- */
 .btn-icon {
   width: 18px;
@@ -288,6 +365,7 @@
   .gate,
   .gate-card,
   .gate-go,
+  .rotate-icon,
   .win-stars span.on {
     animation: none;
   }

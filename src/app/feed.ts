@@ -1,6 +1,6 @@
 import { sheetOpen } from '../ui/sheet';
 import { L } from '../core/i18n';
-import { Card } from './card/card';
+import { Card, type CardOptions } from './card/card';
 import { isReload, sessionGet, sessionSet } from '../core/session';
 import { onChange, prefs } from '../core/store';
 import { LEVELS, type Difficulty, type GameDef } from '../core/types';
@@ -8,6 +8,12 @@ import { h } from '../ui/dom';
 
 const WEIGHTS = [0, 1, 2.5, 5];
 const AHEAD = 3;
+/** Cards further than this from the one on screen sleep (`Card.sleep`): their memory is freed. */
+const KEEP = 3;
+/** Levels kept dealt ahead of the one on screen. */
+const READY = 2;
+/** Milliseconds without scrolling before the feed deals more levels. */
+const SETTLE = 120;
 
 /** The card on screen, remembered for the tab so a reload deals the same level again. */
 interface Spot {
@@ -38,6 +44,7 @@ export class Feed {
   private mountObs: IntersectionObserver;
   private empty: HTMLElement;
   private ratios = new Map<Card, number>();
+  private settleTimer = 0;
   /** When set, the feed only deals this game (practice mode). */
   private only: string | null = null;
   /** After a reload: the card to put back first. */
@@ -67,17 +74,15 @@ export class Feed {
       },
       { root: this.el, threshold: [0, 0.25, 0.55, 0.75, 1] },
     );
+    // Levels are normally dealt ahead of time (see `tidy`). This catches a card that comes into view
+    // before that; the inset keeps the cards just touching the edge of the screen out of it.
     this.mountObs = new IntersectionObserver(
       (entries) => {
-        for (const e of entries) {
-          if (!e.isIntersecting) continue;
-          const c = cardOf(e.target);
-          if (!c.mounted) c.mount();
-          this.mountObs.unobserve(e.target);
-        }
+        for (const e of entries) if (e.isIntersecting) cardOf(e.target).wake();
       },
-      { root: this.el, rootMargin: '0px 0px 150% 0px' },
+      { root: this.el, rootMargin: '-2px' },
     );
+    this.el.addEventListener('scroll', () => this.settle(), { passive: true });
 
     onChange((kind, id) => {
       if (kind === 'level') this.regenPending((c) => !id || c.def.id === id, true);
@@ -125,9 +130,35 @@ export class Feed {
     this.restore = undefined;
   }
 
+  /** Deal the next levels once nothing has moved for a moment, when the browser has time for it. */
+  private settle(ms = SETTLE) {
+    clearTimeout(this.settleTimer);
+    this.settleTimer = window.setTimeout(() => whenIdle(() => this.tidy()), ms);
+  }
+
+  /**
+   * Get the cards around the one on screen ready, one level at a time (dealing one can take a tenth of a
+   * second). Never during a run: the card reports when it stops.
+   */
+  private tidy() {
+    const at = this.active ? this.cards.indexOf(this.active) : -1;
+    if (at === -1 || !this.visible() || this.active?.phase === 'playing') return;
+    const near = [...this.cards.slice(at + 1, at + 1 + READY), ...this.cards.slice(Math.max(0, at - KEEP), at).reverse()];
+    const next = near.find((c) => !c.awake);
+    if (!next) return;
+    next.wake();
+    this.settle(0);
+  }
+
+  /** A card of this feed. */
+  private deal(def: GameDef, opts: CardOptions = {}): Card {
+    return new Card(def, (c) => this.next(c), { ...opts, onQuiet: () => this.settle() });
+  }
+
   /** Note the card on screen for this tab; a finished one isn't worth dealing again. */
   private remember() {
     const c = this.active;
+    if (c && !c.mounted) return; // the feed wasn't opened: keep what a reload should restore
     sessionSet('feed', c && c.mounted && !c.done ? { only: this.only, id: c.def.id, seed: c.levelSeed, level: c.level } : null);
   }
 
@@ -138,7 +169,7 @@ export class Feed {
     this.restore = undefined;
     const def = this.defs.find((d) => d.id === spot.id);
     if (!def || !this.enabled(def)) return null;
-    return new Card(def, (c) => this.next(c), { level: spot.level, seed: spot.seed });
+    return this.deal(def, { level: spot.level, seed: spot.seed });
   }
 
   private enabled(d: GameDef) {
@@ -172,7 +203,7 @@ export class Feed {
     if (!def) return false;
     this.recentTypes.push(def.id);
     if (this.recentTypes.length > 6) this.recentTypes.shift();
-    const card = first ?? new Card(def, (c) => this.next(c));
+    const card = first ?? this.deal(def);
     this.cards.push(card);
     this.el.append(card.el);
     this.activeObs.observe(card.el);
@@ -185,10 +216,7 @@ export class Feed {
     while (this.cards.length - 1 - idx < AHEAD) if (!this.append()) break;
     if (!this.cards.length) this.el.replaceChildren(this.empty);
     else this.empty.remove();
-    if (!this.active && this.cards.length) {
-      this.cards[0].mount();
-      this.setActive(this.cards[0]);
-    }
+    if (!this.active && this.cards.length) this.setActive(this.cards[0]);
   }
 
   private setActive(card: Card) {
@@ -197,13 +225,18 @@ export class Feed {
     this.active = card;
     card.setActive(!document.hidden && this.visible());
     this.fill();
+    const at = this.cards.indexOf(card);
+    this.cards.forEach((c, i) => Math.abs(i - at) > KEEP && c.sleep());
+    this.settle();
   }
 
   next(card: Card) {
     const i = this.cards.indexOf(card);
     if (i === -1) return;
     if (i + 1 >= this.cards.length) this.fill();
-    this.cards[i + 1]?.el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const to = this.cards[i + 1];
+    to?.wake(); // before the scroll starts, not in the middle of it
+    to?.el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   /** Cards ahead of the current one that haven't been touched. */
@@ -215,7 +248,11 @@ export class Feed {
   private regenPending(match: (c: Card) => boolean, includeActive = false) {
     const list = this.pending();
     if (includeActive && this.active?.pristine) list.unshift(this.active);
-    for (const c of list) if (c.mounted && match(c) && c.level !== prefs(c.def.id).level) c.mount();
+    for (const c of list) {
+      if (!match(c) || c.level === prefs(c.def.id).level) continue;
+      if (c.mounted) c.mount();
+      else c.forget();
+    }
   }
 
   private detach(c: Card) {
@@ -241,12 +278,12 @@ export class Feed {
       this.active = null;
       const def = this.pick();
       if (def) {
-        const card = new Card(def, (c) => this.next(c));
+        const card = this.deal(def);
         this.detach(old);
         old.el.replaceWith(card.el);
         this.cards[i] = card;
         this.activeObs.observe(card.el);
-        card.mount();
+        this.mountObs.observe(card.el);
         this.setActive(card);
       } else this.active = old;
     }
@@ -270,3 +307,9 @@ export class Feed {
 }
 
 const cardOf = (el: Element) => (el as Element & { card: Card }).card;
+
+/** Run `fn` when the browser is idle, within half a second (at once in Safari, which can't tell). */
+function whenIdle(fn: () => void) {
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout: 500 });
+  else fn();
+}

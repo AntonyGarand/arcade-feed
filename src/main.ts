@@ -11,6 +11,7 @@ import { renderSettings } from './pages/settings';
 import { renderStats } from './pages/stats';
 import { GAMES } from './games';
 import { setupUpdates } from './app/update';
+import { setupRotate } from './app/rotate';
 import { closeSheet } from './ui/sheet';
 import { onNavigate } from './app/nav';
 import { isReload, sessionGet, sessionSet } from './core/session';
@@ -66,7 +67,7 @@ const header = h(
 const feed = new Feed(GAMES);
 const play = new PlayView();
 const page = h('div', { class: 'page-wrap' });
-app.append(header, feed.el, play.el, page);
+app.replaceChildren(header, feed.el, play.el, page); // instead of the skeleton in index.html
 
 function applyTheme() {
   const t = getProfile().theme;
@@ -146,4 +147,5 @@ applyTheme();
 const storedRoute = isReload && location.pathname === '/' ? sessionGet('route') : undefined;
 if (typeof storedRoute === 'string' && storedRoute !== '/') history.replaceState(null, '', storedRoute);
 route();
+setupRotate();
 setupUpdates();

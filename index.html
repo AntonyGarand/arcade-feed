@@ -26,6 +26,18 @@
     <meta name="apple-mobile-web-app-title" content="arcade" />
     <meta name="mobile-web-app-capable" content="yes" />
     <script>
+      // The chosen theme before the first paint, so the page doesn't flash light (same rules as applyTheme in src/main.ts).
+      (function () {
+        try {
+          var p = JSON.parse(localStorage.getItem('arcade-feed:v1')) || {};
+          var d = document.documentElement.dataset;
+          if (p.theme && p.theme !== 'system') d.theme = p.theme === 'oled' ? 'dark' : p.theme;
+          if (p.theme === 'oled') d.oled = '';
+          if (p.style && p.style !== 'neo') d.style = p.style;
+        } catch (e) {}
+      })();
+    </script>
+    <script>
       // Plausible pageviews -> stats.garand.dev (own site + "garand.dev" rollup).
       // Opt out: Settings > Anonymous stats (arcade-feed:analytics-off), or localStorage.plausible_ignore = "true".
       (function () {
@@ -57,7 +69,23 @@
     </script>
   </head>
   <body>
-    <div id="app"></div>
+    <!-- Shown until the app's script has loaded, which replaces it: the header, the tab bar and an empty card. -->
+    <div id="app">
+      <header class="top">
+        <a class="brand" href="/"><img class="logo" src="/favicon.svg" alt="" width="25" height="25" />arcade feed</a>
+        <div class="tabs boot-tabs" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      </header>
+      <main class="feed boot" aria-busy="true">
+        <article class="card" aria-hidden="true">
+          <header class="card-head">
+            <div class="title"><i class="boot-name"></i><i class="boot-level"></i></div>
+            <div class="meta"><i class="boot-score"></i></div>
+          </header>
+          <div class="stage"><div class="boot-field"></div></div>
+          <footer class="card-foot"></footer>
+        </article>
+      </main>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

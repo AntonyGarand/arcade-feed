@@ -22,6 +22,8 @@ import { fitBoard } from './fit';
 import { FrameLoop } from './loop';
 import { PadView } from './pad';
 import { openGameSettings } from './settings-sheet';
+import { sideways } from '../rotate';
+import { releaseArenas } from '../../kits/arena/arena';
 import { haptic, sfx } from '../../kits/sound/sound';
 
 export interface CardOptions {
@@ -31,6 +33,8 @@ export interface CardOptions {
   level?: Difficulty | undefined;
   /** Play this exact seed on the first mount. */
   seed?: number | undefined;
+  /** No run is live on this card any more (paused, over, scrolled away): a good time for heavy work. */
+  onQuiet?: () => void;
 }
 
 /**
@@ -45,6 +49,12 @@ const RESULT_DELAY = 650;
 
 /** Keys the browser would use to scroll the feed. */
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ', 'PageUp', 'PageDown', 'Home', 'End']);
+
+/** Cards whose run was started and is neither finished nor left behind (it may be paused). */
+const openRuns = new Set<Card>();
+
+/** Whether reloading the page now would throw away a run the player means to come back to. */
+export const runOpen = () => openRuns.size > 0;
 
 /**
  * One arcade card: header (level, lives, score, help, settings), the game on its stage with the
@@ -78,6 +88,10 @@ export class Card {
   private score = 0;
   /** The kind of level the game dealt (shown on the gate), if it named one. */
   private variant: Variant | null = null;
+  /** Keys down that the game knows about, by physical key: it gets their keyup when the run stops. */
+  private held = new Map<string, KeyboardEvent>();
+  /** The card's content while it's far off screen (see `sleep`). */
+  private parked: ChildNode[] | null = null;
   /** Bumped for every mount: callbacks from an older game instance are ignored. */
   private gen = 0;
   /** `gen` of the run already reported as left (scrolled past), so it's reported once. */
@@ -153,6 +167,47 @@ export class Card {
     this.resize.observe(this.stage);
   }
 
+  /** Whether the level is dealt and in the page. */
+  get awake() {
+    return this.mounted && !this.parked;
+  }
+
+  /**
+   * The card is far off screen: take its content out of the page and free its canvas memory (about 12 MB
+   * a card on a phone). The empty article keeps its place, so the feed doesn't move. A level nobody
+   * started is dropped, to be dealt again from its seed; a paused or finished run keeps its game, so it
+   * comes back as it was.
+   */
+  sleep() {
+    if (this.parked || this.active) return;
+    if (this.mounted && this.phase === 'ready') {
+      this.gen++;
+      this.first = { level: this.level, seed: this.seed };
+      this.inst.destroy?.();
+      this.inst = {};
+      if (this.root) this.resize.unobserve(this.root);
+      this.root = null;
+      this.stage.replaceChildren();
+      this.mounted = false;
+    } else releaseArenas(this.el);
+    // The result panel has played its entrance: it must not replay it when it comes back.
+    this.el.classList.toggle('settled', this.done);
+    this.parked = [...this.el.childNodes];
+    this.el.replaceChildren();
+  }
+
+  /** Put the card's content back and deal its level if needed, before it comes on screen. */
+  wake() {
+    if (this.parked) this.el.append(...this.parked);
+    this.parked = null;
+    if (!this.mounted) this.mount();
+  }
+
+  /** The game's level changed while this untouched card slept: deal a new one instead of the old seed. */
+  forget() {
+    if (this.parked) this.first = null;
+  }
+
   /** Pause while a sheet (help, settings) is open. Returns the function that puts things back. */
   private pauseWhile(): () => void {
     const was = this.phase === 'playing';
@@ -226,6 +281,8 @@ export class Card {
     clearTimeout(this.advanceTimer);
     clearTimeout(this.resultTimer);
     this.resultTimer = 0;
+    openRuns.delete(this);
+    this.held.clear();
     this.pad?.releaseAll();
     this.loop.stop();
     this.clock.reset();
@@ -238,7 +295,7 @@ export class Card {
     this.score = 0;
     this.variant = null;
     this.scoreVal.textContent = '0';
-    this.el.classList.remove('is-cleared', 'is-lost', 'is-skipped');
+    this.el.classList.remove('is-cleared', 'is-lost', 'is-skipped', 'settled');
     this.livesEl.hidden = true;
     this.livesEl.dataset['left'] = '';
     this.statusEl.textContent = '';
@@ -279,16 +336,20 @@ export class Card {
       telemetry.track('game.start', this.trackAttrs());
       sfx('start');
     }
+    openRuns.add(this);
     this.phase = 'playing';
     this.syncGate();
   }
 
-  /** Pause a live run (scrolled away, a sheet, P / Esc). */
+  /** Pause a live run (scrolled away, a sheet, P / Esc, another window, the phone turned sideways). */
   pause() {
     if (this.phase !== 'playing') return;
     this.phase = 'paused';
+    this.releaseKeys();
     this.syncGate();
   }
+
+  private readonly onAway = () => this.pause();
 
   /** Run the loop and the clock only while the run is live and on screen; show the gate otherwise. */
   private syncGate() {
@@ -305,6 +366,7 @@ export class Card {
     this.pad?.el.classList.toggle('idle', !live);
     if (this.root) this.root.inert = !live;
     if (show) this.gate.replaceChildren(this.phase === 'ready' ? this.readyGate() : this.pauseGate());
+    if (!live) this.opts.onQuiet?.();
   }
 
   private readyGate() {
@@ -360,10 +422,19 @@ export class Card {
   setActive(on: boolean) {
     if (on === this.active) return;
     this.active = on;
-    if (!this.mounted) this.mount();
-    // Scrolling away (or hiding the tab) mid-run pauses: coming back shows the Resume gate.
-    if (!on && this.phase === 'playing') this.phase = 'paused';
-    if (on) this.fit();
+    if (on) {
+      this.wake();
+      // Another window can take the keyboard while this one stays visible: the keyup would be lost.
+      window.addEventListener('blur', this.onAway);
+      sideways.addEventListener('change', this.onAway);
+      this.fit();
+    } else {
+      this.stopWatching();
+      // Someone who left the result on their own isn't waiting to be moved on.
+      clearTimeout(this.advanceTimer);
+      // Scrolling away (or hiding the tab) mid-run pauses: coming back shows the Resume gate.
+      this.pause();
+    }
     this.syncGate();
     if (!on) {
       const f = document.activeElement as HTMLElement | null;
@@ -387,21 +458,32 @@ export class Card {
       this.pause();
       return true;
     }
-    if (this.inst.onKey?.(e)) return true;
+    if (this.send(e)) return true;
     // A live run owns the scroll keys: a stray arrow or Space must not scroll the feed away mid-run.
     return SCROLL_KEYS.has(e.key);
   }
 
-  /**
-   * A key from the on-screen pad. Before the run (or while paused) a press starts it, like Space. A
-   * release always reaches a run that isn't over, so a button let go while paused doesn't stay held.
-   */
+  /** A key from the on-screen pad. Before the run (or while paused) a press starts it, like Space. */
   private padKey(e: KeyboardEvent) {
-    if (e.type === 'keydown') {
-      if (this.phase === 'ready' || this.phase === 'paused') {
-        if (!e.repeat) this.go();
-      } else if (this.phase === 'playing') this.inst.onKey?.(e);
-    } else if (this.phase !== 'over') this.inst.onKey?.(e);
+    if (e.type === 'keydown' && (this.phase === 'ready' || this.phase === 'paused')) {
+      if (!e.repeat) this.go();
+    } else if (this.phase === 'playing') this.send(e);
+  }
+
+  /** Hand a key to the game, noting what's down. A keyup it never saw the press of stops here. */
+  private send(e: KeyboardEvent): boolean {
+    const id = e.code || e.key.toLowerCase();
+    if (e.type === 'keydown') this.held.set(id, e);
+    else if (!this.held.delete(id)) return false;
+    return !!this.inst.onKey?.(e);
+  }
+
+  /** The run stopped: let go of every held key, so nothing keeps moving by itself after a resume. */
+  private releaseKeys() {
+    const down = [...this.held.values()];
+    this.held.clear();
+    this.pad?.releaseAll();
+    for (const e of down) this.inst.onKey?.(new KeyboardEvent('keyup', { key: e.key, code: e.code }));
   }
 
   private trackAttrs() {
@@ -416,6 +498,7 @@ export class Card {
 
   /** The feed scrolled away from a started run that isn't over. Reported once per run. */
   left() {
+    openRuns.delete(this);
     if (!this.mounted || this.phase === 'ready' || this.done || this.leftGen === this.gen) return;
     this.leftGen = this.gen;
     telemetry.track('game.leave', { ...this.trackAttrs(), 'game.duration_ms': Math.round(this.clock.time()), 'game.score': this.score });
@@ -424,8 +507,9 @@ export class Card {
   private finish(o: Outcome) {
     if (this.done) return;
     const prev = this.phase;
-    this.pad?.releaseAll();
+    openRuns.delete(this);
     this.phase = 'over';
+    this.releaseKeys();
     this.syncGate();
     this.gate.hidden = true;
     const ms = Math.round(this.clock.time());
@@ -535,7 +619,14 @@ export class Card {
     }
   }
 
+  private stopWatching() {
+    window.removeEventListener('blur', this.onAway);
+    sideways.removeEventListener('change', this.onAway);
+  }
+
   destroy() {
+    openRuns.delete(this);
+    this.stopWatching();
     clearTimeout(this.advanceTimer);
     clearTimeout(this.resultTimer);
     this.loop.stop();

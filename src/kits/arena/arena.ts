@@ -52,6 +52,9 @@ export type Trace = (g: CanvasRenderingContext2D, r: number) => void;
  * `fx` adds juice (bursts, rings, floating text, shake, flash): advance it with `update(dt)` from the
  * game's frame, draw it last with `overlay(g)`, and call `linger()` when the run ends so the last
  * effects play out after the card stops calling `frame`.
+ *
+ * `releaseArenas(root)` frees the canvas memory of arenas that went off screen; the next `begin` takes
+ * it back.
  */
 export class Arena {
   readonly canvas: HTMLCanvasElement;
@@ -91,9 +94,11 @@ export class Arena {
    * they are fallbacks: read them again on the next frame.
    */
   private stale = true;
-  private obs: MutationObserver;
+  private obs = new MutationObserver(() => this.refresh());
   private mq = matchMedia('(prefers-color-scheme: dark)');
   private onMq = () => this.refresh();
+  /** Following theme changes (not while released). */
+  private watching = false;
 
   constructor(
     root: HTMLElement,
@@ -107,9 +112,21 @@ export class Arena {
     root.append(this.canvas);
     this.g = this.canvas.getContext('2d');
     this.readColors();
-    this.obs = new MutationObserver(() => this.refresh());
-    this.obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-style', 'data-oled'] });
-    this.mq.addEventListener('change', this.onMq);
+    this.watch(true);
+    arenas.set(this.canvas, this);
+  }
+
+  /** Follow theme changes, or stop. */
+  private watch(on: boolean) {
+    if (on === this.watching) return;
+    this.watching = on;
+    if (on) {
+      this.obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-style', 'data-oled'] });
+      this.mq.addEventListener('change', this.onMq);
+    } else {
+      this.obs.disconnect();
+      this.mq.removeEventListener('change', this.onMq);
+    }
   }
 
   private refresh() {
@@ -159,6 +176,11 @@ export class Arena {
     const g = this.g;
     const cssW = this.canvas.clientWidth;
     if (!g || !cssW) return null;
+    if (!this.watching) {
+      // Back from `release`: the theme may have changed meanwhile.
+      this.watch(true);
+      this.stale = true;
+    }
     if (this.stale) this.readColors();
     const dpr = Math.min(3, window.devicePixelRatio || 1);
     const pw = Math.round(cssW * dpr);
@@ -551,10 +573,31 @@ export class Arena {
     }
   }
 
-  destroy() {
+  /**
+   * Give back the canvas memory (a phone-size field is about 6 MB, twice with its background) and stop
+   * following the theme, for a field that's off screen. The next `begin` on a visible canvas undoes it.
+   */
+  release() {
     if (this.raf) cancelAnimationFrame(this.raf);
     this.raf = 0;
-    this.obs.disconnect();
-    this.mq.removeEventListener('change', this.onMq);
+    this.watch(false);
+    this.canvas.width = this.canvas.height = 0;
+    // Emptied rather than only dropped: Safari counts a canvas's pixels until it's garbage collected.
+    if (this.bg) this.bg.width = this.bg.height = 0;
+    this.bg = null;
+    this.bgKey = '';
+    this.hatch = null;
   }
+
+  destroy() {
+    this.release();
+    arenas.delete(this.canvas);
+  }
+}
+
+const arenas = new WeakMap<HTMLCanvasElement, Arena>();
+
+/** `release()` every arena under `root` (the card does it for cards scrolled far away). */
+export function releaseArenas(root: HTMLElement) {
+  for (const c of root.querySelectorAll('canvas')) arenas.get(c)?.release();
 }
