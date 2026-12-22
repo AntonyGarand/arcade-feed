@@ -5,7 +5,7 @@ import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { alpha, mix } from '../../kits/arena/color';
 import { outBack } from '../../kits/arena/ease';
-import { gestures, type Point } from '../../kits/gesture/gesture';
+import { gestures, LeftRight, type Point } from '../../kits/gesture/gesture';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { drawExtras, drawPads, drawPortals, drawSlopes, drawSpinners, drawWind } from './draw';
 import { BOON_NAMES, KIND_NAMES, TWIST_BLURBS } from './names';
@@ -66,20 +66,21 @@ export const golf: GameDef = {
       L('Bank shots off the walls often beat going the long way around.', 'Un rebond sur un mur vaut souvent mieux qu’un long détour.'),
     ],
   }),
-  // Three stars for par (one under on the easy level), plus coins from Hard up (a birdie makes up for
-  // them); two for one stroke over par, or par itself at Expert and Master.
+  // Three stars for par plus coins (one on Easy, two at Hard, all three at Expert) or a birdie, which
+  // Master always asks for. Two for one stroke over par, or par itself at Expert and Master.
   stars: (d) => {
-    const three = parFor(d) - byLevel(d, [1, 0, 0, 0, 0]);
+    const three = parFor(d) - byLevel(d, [0, 0, 0, 0, 1]);
     const two = parFor(d) + byLevel(d, [1, 1, 1, 0, 0]);
-    return [STROKE_POINTS * (limitFor(d) - two + 1), STROKE_POINTS * (limitFor(d) - three + 1) + COIN_POINTS * byLevel(d, [0, 0, 1, 2, 2])];
+    return [STROKE_POINTS * (limitFor(d) - two + 1), STROKE_POINTS * (limitFor(d) - three + 1) + COIN_POINTS * byLevel(d, [1, 0, 2, 3, 0])];
   },
-  par: (d) => byLevel(d, [20, 25, 35, 40, 50]),
+  par: (d) => byLevel(d, [12, 16, 20, 24, 28]),
   pad: () => ({ left: leftRight(), right: [...power('ArrowDown', 'ArrowUp'), btn(' ', 'fire', L('Putt', 'Frapper'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
     const hole = HOLES.find((h) => h.id === s.hole);
     ctx.variant({ id: s.kind, name: hole ? hole.name() : kindName, blurb: s.twist ? TWIST_BLURBS[s.twist]() : kindBlurb });
+    const lr = new LeftRight();
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     let drag: { from: Point; to: Point } | null = null;
@@ -566,10 +567,8 @@ export const golf: GameDef = {
       onKey(e) {
         const k = e.key.toLowerCase();
         const down = e.type === 'keydown';
-        const turn = k === 'arrowright' || k === 'd' ? 1 : k === 'arrowleft' || k === 'a' ? -1 : 0;
-        if (turn) {
-          if (down) s.turn = turn;
-          else if (s.turn === turn) s.turn = 0;
+        if (lr.key(e)) {
+          s.turn = lr.dir;
           return true;
         }
         const pump = k === 'arrowup' || k === 'w' ? 1 : k === 'arrowdown' || k === 's' ? -1 : 0;

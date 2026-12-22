@@ -40,7 +40,7 @@ const WIND_PULL = 30;
 /** Arm length of a hand-built windmill (procedural ones fit their gap). */
 const PACK_ARM = 38;
 
-export const parFor = (d: Difficulty) => byLevel(d, [2, 2, 3, 4, 4]);
+export const parFor = (d: Difficulty) => byLevel(d, [2, 2, 4, 4, 4]);
 /** Strokes allowed: par plus a few (fewer spare strokes at the top levels). */
 const slackFor = (d: Difficulty) => byLevel(d, [3, 3, 2, 2, 2]);
 export const limitFor = (d: Difficulty) => parFor(d) + slackFor(d);
@@ -246,6 +246,7 @@ function layout(d: Difficulty, rng: Rng, kind: KindId, twist: TwistId | null, ha
       inGap(b.x, b.y, b.r + 8) ||
       nearPortal(b.x, b.y, b.r + 12) ||
       s.pads.some((p) => zoneDist(p, b.x, b.y) < b.r + 6) ||
+      s.water.some((z) => hits(z, b, 3)) ||
       walls.some((w) => clearance(w, b.x, b.y) < b.r + 14)
     )
       continue;
@@ -260,10 +261,14 @@ function layout(d: Difficulty, rng: Rng, kind: KindId, twist: TwistId | null, ha
   const onPad = (z: Zone) =>
     s.pads.some((p) => zoneDist(z, p.x + p.w / 2, p.y + p.h / 2) < PAD) ||
     s.portals.some((p) => zoneDist(z, p.a.x, p.a.y) < PORTAL_R + 10 || zoneDist(z, p.b.x, p.b.y) < PORTAL_R + 10);
+  // Bumpers and rails keep clear of sand and water, and sand of water: what the ball will meet stays plain.
+  const crowded = (z: Zone, others: Zone[]) =>
+    walls.slice(4).some((w) => hits(z, w, 3)) ||
+    others.some((o) => z.x < o.x + o.w + 4 && z.x + z.w > o.x - 4 && z.y < o.y + o.h + 4 && z.y + z.h > o.y - 4);
   const sands = kind === 'pinball' || kind === 'island' ? Math.max(0, sandFor(d) - 1) : sandFor(d);
-  for (let n = sands, tries = 0; n > 0 && tries < 40; tries++) {
+  for (let n = sands, tries = 0; n > 0 && tries < 200; tries++) {
     const z = zone(50, 90, 24, 38);
-    if (zoneDist(z, tee.x, tee.y) < 24 || zoneDist(z, cup.x, cup.y) < 18 || onPad(z)) continue;
+    if (zoneDist(z, tee.x, tee.y) < 24 || zoneDist(z, cup.x, cup.y) < 18 || onPad(z) || crowded(z, [...s.sand, ...s.water])) continue;
     s.sand.push(z);
     n--;
   }
@@ -275,7 +280,7 @@ function layout(d: Difficulty, rng: Rng, kind: KindId, twist: TwistId | null, ha
         : kind === 'island'
           ? 0
           : waterFor(d);
-  for (let n = ponds, tries = 0; n > 0 && tries < 60; tries++) {
+  for (let n = ponds, tries = 0; n > 0 && tries < 300; tries++) {
     const z = zone(40, 80, 20, 30);
     if (
       zoneDist(z, tee.x, tee.y) < 34 ||
@@ -283,13 +288,23 @@ function layout(d: Difficulty, rng: Rng, kind: KindId, twist: TwistId | null, ha
       onPad(z) ||
       s.gates.some((g) => zoneDist(z, (g.lo + g.hi) / 2, g.y) < (g.hi - g.lo) / 2 + 12) ||
       s.spinners.some((p) => zoneDist(z, p.x, p.y) < p.arm + 26) ||
-      s.sand.some((o) => zoneDist(o, z.x + z.w / 2, z.y + z.h / 2) < 30)
+      crowded(z, [...s.sand, ...s.water])
     )
       continue;
     s.water.push(z);
     n--;
   }
   return s;
+}
+
+/** Does a wall come within `m` of a zone? */
+export function hits(z: Zone, w: Wall, m: number): boolean {
+  if (w.kind === 'rect') return w.x < z.x + z.w + m && w.x + w.w > z.x - m && w.y < z.y + z.h + m && w.y + w.h > z.y - m;
+  if (w.kind === 'disc') return zoneDist(z, w.x, w.y) < w.r + m;
+  // A rail: test points along it, closer together than it is thick.
+  const n = Math.ceil(Math.hypot(w.x2 - w.x1, w.y2 - w.y1) / 6);
+  for (let i = 0; i <= n; i++) if (zoneDist(z, w.x1 + ((w.x2 - w.x1) * i) / n, w.y1 + ((w.y2 - w.y1) * i) / n) < w.r + m) return true;
+  return false;
 }
 
 /** Island green: a moat around the cup, crossed by one narrow bridge at the front. */

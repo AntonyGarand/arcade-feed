@@ -228,7 +228,7 @@ export function clearance(w: Wall, x: number, y: number): number {
 
 /** Can a resting ball sit here: clear of every wall and out of the water? */
 export const open = (s: Pick<State, 'walls' | 'water'>, x: number, y: number, margin = 0.5) =>
-  s.walls.every((w) => clearance(w, x, y) > BALL_R + margin) && !s.water.some((z) => inZone(z, x, y));
+  s.walls.every((w) => far(w, x, y, BALL_R + margin) || clearance(w, x, y) > BALL_R + margin) && !s.water.some((z) => inZone(z, x, y));
 
 const COLS = Math.ceil(W / GRID);
 const ROWS = Math.ceil(H / GRID);
@@ -376,9 +376,8 @@ export interface StepEvents {
   over: boolean;
 }
 
-/** Quick test: the ball is clearly out of a wall's reach (its bounding box). */
-function far(w: Wall, x: number, y: number): boolean {
-  const m = BALL_R + 1;
+/** Quick test: a point is more than `m` away from a wall (outside its bounding box, grown by `m`). */
+function far(w: Wall, x: number, y: number, m = BALL_R + 1): boolean {
   switch (w.kind) {
     case 'rect':
       return x < w.x - m || x > w.x + w.w + m || y < w.y - m || y > w.y + w.h + m;
