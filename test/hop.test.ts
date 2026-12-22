@@ -119,6 +119,21 @@ describe('hop rules', () => {
     expect(wdelta(W - 2, 2)).toBe(4);
   });
 
+  it('a jump reaches the same height at any frame rate', () => {
+    for (const fps of [20, 30, 60, 144]) {
+      const s = createLevel(1, new Rng(5), 'classic');
+      s.plats = [];
+      s.critters = [];
+      const from = s.alt;
+      let top = 0;
+      for (let t = 0; t < 0.6 && s.vy > 0; t += 1 / fps) {
+        step(s, 1 / fps);
+        top = Math.max(top, s.alt - from);
+      }
+      expect(Math.abs(top - JUMP_H), `${fps} fps`).toBeLessThan(2);
+    }
+  });
+
   it('launches higher off a spring and crumbles a fragile platform after one bounce', () => {
     const s = createLevel(3, new Rng(5), 'classic');
     const spring = s.plats.find((p) => p.spring != null)!;
@@ -304,7 +319,7 @@ describe('hop rules', () => {
   });
 
   it('a chain of climbs grants super jumps, then a shield, then a rocket', () => {
-    const s = createLevel(3, new Rng(6), 'classic');
+    const s = createLevel(3, new Rng(7), 'classic');
     const rewards: string[] = [];
     const boosts: string[] = [];
     for (let t = 0; t < 120 && rewards.length < 3 && !s.won && !s.over; t += DT) {

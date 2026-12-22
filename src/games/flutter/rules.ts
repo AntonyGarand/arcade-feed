@@ -262,8 +262,10 @@ export function step(s: State, dt: number): StepEvents {
   let g = GRAVITY;
   const at = s.dist + FX;
   for (const w of s.drafts) if (at >= w.x0 && at <= w.x1) g += w.force;
+  // The mean of the speeds before and after: a flap climbs the same at any frame rate.
+  const vy = s.vy;
   s.vy = clamp(s.vy + g * dt, -FLAP * 1.2, 420);
-  s.y += s.vy * dt;
+  s.y += ((vy + s.vy) / 2) * dt;
   if (s.y < FLYER_R) {
     s.y = FLYER_R;
     s.vy = Math.max(0, s.vy);

@@ -126,6 +126,23 @@ describe('flutter rules', () => {
     expect(livesFor(5)).toBe(1);
   });
 
+  it('a flap climbs the same at any frame rate', () => {
+    const climb = (fps: number) => {
+      const s = createLevel(1, new Rng(2), 'meadow');
+      flap(s);
+      const y0 = s.y;
+      let top = y0;
+      for (let t = 0; t < 0.5; t += 1 / fps) {
+        step(s, 1 / fps);
+        top = Math.min(top, s.y);
+      }
+      return y0 - top;
+    };
+    const at60 = climb(60);
+    expect(at60).toBeGreaterThan(30);
+    for (const fps of [20, 30, 144]) expect(Math.abs(climb(fps) - at60), `${fps} fps`).toBeLessThan(0.8);
+  });
+
   it('hovers until the first flap', () => {
     const s = createLevel(1, new Rng(1));
     for (let i = 0; i < 300; i++) step(s, DT);

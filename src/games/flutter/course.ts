@@ -17,7 +17,7 @@ export const COIN_R = 5;
 export const BIRD_R = 9;
 export const GRAVITY = 900;
 /** Upward speed a flap sets. */
-export const FLAP = 270;
+export const FLAP = 263;
 /** Slowest sustained climb we count on (a flap every ~0.2 s), for fair gap placement. */
 const CLIMB = 160;
 /** Columns keep this far from the ceiling and the ground. */

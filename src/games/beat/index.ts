@@ -76,6 +76,9 @@ const ARROWS: Record<number, string[]> = {
 const TWO = [0.45, 0.5, 0.55, 0.6, 0.65] as const;
 const THREE = [0.7, 0.75, 0.8, 0.85, 0.9] as const;
 
+/** The longest a frame may lag behind a press (the card caps a frame's step at this too). */
+const FRAME_MAX = 1 / 20;
+
 export const beat: GameDef = {
   id: 'beat',
   get name() {
@@ -147,6 +150,8 @@ export const beat: GameDef = {
     let ended = false;
     let comboAt = -10;
     let lastBar = -1;
+    /** When the song clock last moved (ms), to time a press that comes between two frames. */
+    let frameAt = performance.now();
 
     const xOf = (lane: number) => LX + (lx[lane] + 0.5) * lw;
     const yOf = (t: number) => HIT - (travel(s, t) - travel(s, s.t));
@@ -206,7 +211,7 @@ export const beat: GameDef = {
       if (ended || pos < 0 || pos >= n) return;
       holding[pos]++;
       glow[pos] = 1;
-      const h = press(s, pos);
+      const h = press(s, pos, Math.min(FRAME_MAX, (performance.now() - frameAt) / 1000));
       if (h) report(h);
       else sfx('tick', { vol: 0.35, pitch: -4 });
       ctx.score(scoreOf(s));
@@ -433,6 +438,7 @@ export const beat: GameDef = {
       draw,
       frame(dt) {
         arena.update(dt);
+        frameAt = performance.now();
         if (!ended) {
           const speed = speedAt(s, s.t);
           const ev = step(s, dt);

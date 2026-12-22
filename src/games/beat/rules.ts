@@ -411,9 +411,10 @@ export function nextIn(s: State, lane: number): Note | undefined {
 
 /**
  * A press at lane position `pos`. Hits the waiting note there (perfect or good by timing; under a
- * fever a good counts as perfect), or is a stray tap on an empty lane (null).
+ * fever a good counts as perfect), or is a stray tap on an empty lane (null). `late`: seconds since the
+ * song clock last moved, so a press between two slow frames is judged when it really came.
  */
-export function press(s: State, pos: number): Hit | null {
+export function press(s: State, pos: number, late = 0): Hit | null {
   if (s.over || pos < 0 || pos >= s.lanes) return null;
   const n = nextIn(s, laneAt(s, pos));
   if (!n) {
@@ -425,7 +426,7 @@ export function press(s: State, pos: number): Hit | null {
     }
     return null;
   }
-  const off = s.t - n.t;
+  const off = s.t + late - n.t;
   const j: Judge = Math.abs(off) <= perfectFor(s.d) || s.fever > 0 ? 'perfect' : 'good';
   n.st = n.end ? 1 : 2;
   judge(s, n, j);

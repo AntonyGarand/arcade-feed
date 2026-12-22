@@ -202,6 +202,18 @@ describe('beat rules', () => {
     expect(s.life).toBeLessThan(life);
   });
 
+  it('judges a press by when it came, not by the last frame', () => {
+    // At 20 frames a second a press can come up to 50 ms after the clock last moved.
+    for (const late of [0, 0.049]) {
+      const s = createLevel(5, new Rng(4), 'groove');
+      const n = s.notes[0];
+      while (s.t < n.t - 0.06) step(s, DT);
+      const hit = press(s, posOf(s, n.lane), late)!;
+      expect(hit.off).toBeCloseTo(s.t + late - n.t, 6);
+      expect(hit.judge).toBe(late ? 'perfect' : 'good');
+    }
+  });
+
   it('letting go of a long note early misses its tail', () => {
     const s = createLevel(1, new Rng(5), 'holds');
     const h = s.notes.find((n) => n.end)!;

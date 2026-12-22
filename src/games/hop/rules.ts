@@ -551,8 +551,9 @@ export function step(s: State, dt: number): StepEvents {
   s.x = wrap(s.x + (s.vx + windAt(s, s.time)) * dt);
 
   const before = s.alt;
+  // The mean of the speeds before and after: a jump reaches the same height at any frame rate.
   s.vy -= G * dt;
-  s.alt += s.vy * dt;
+  s.alt += (s.vy + (G * dt) / 2) * dt;
 
   // Platforms only catch you from above, while falling.
   if (s.vy < 0) {
