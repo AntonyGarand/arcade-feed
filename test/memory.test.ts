@@ -16,6 +16,7 @@ import {
   press,
   roundsFor,
   runSeconds,
+  SHOW_MORE,
   showFor,
   sideFor,
   step,
@@ -86,6 +87,20 @@ function autopilot(d: Difficulty, seed: number, tap: number, slips = 0, kind?: K
   return { s, out, powers };
 }
 
+/** Sees at most `recall` tiles of a round at a glance, taps those back at an easy pace, then lets the clock run out. */
+function human(d: Difficulty, seed: number, recall: number): boolean {
+  const s = createLevel(d, new Rng(seed));
+  while (s.phase !== 'done') {
+    watch(s);
+    for (const k of s.order.slice(0, recall)) {
+      wait(s, 0.5);
+      if (s.phase === 'input') press(s, k);
+    }
+    while (s.phase === 'input') step(s, DT);
+  }
+  return s.lives > 0;
+}
+
 describe('memory rules', () => {
   it('deals the same patterns from the same seed, and others from another', () => {
     expect(createLevel(3, new Rng(7)).patterns).toEqual(createLevel(3, new Rng(7)).patterns);
@@ -103,6 +118,15 @@ describe('memory rules', () => {
           expect(p.every((i) => i >= 0 && i < s.side * s.side && !s.hole[i])).toBe(true);
         });
       }
+  });
+
+  it('stays within reach of a strong human memory: the recall each level asks for grows one tile at a time', () => {
+    const needs = LEVELS.map((d) => {
+      let recall = 3;
+      while (![1, 2, 3, 4].every((seed) => human(d, seed * 7919, recall))) recall++;
+      return recall;
+    });
+    expect(needs).toEqual([4, 6, 7, 8, 9]);
   });
 
   it('gets harder: bigger grid, more rounds and tiles, a shorter look', () => {
@@ -299,7 +323,7 @@ describe('memory kinds', () => {
     for (const k of watch(s)) press(s, k);
     watch(s);
     expect(s.round).toBe(2);
-    expect(s.show).toBeCloseTo(showFor(2) * LOOK);
+    expect(s.show).toBeCloseTo((showFor(2) + SHOW_MORE * (s.round - 1)) * LOOK);
     s.lives = 1;
     grant(s, 'heart');
     expect(s.lives).toBe(2);

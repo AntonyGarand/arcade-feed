@@ -64,13 +64,17 @@ const QUICK = 0.7;
 /** Tiles per side of the square grid. */
 export const sideFor = (d: Difficulty) => byLevel(d, [4, 5, 5, 6, 6]);
 /** Rounds to clear; each one lights one tile more than the last. */
-export const roundsFor = (d: Difficulty) => byLevel(d, [4, 5, 6, 6, 7]);
-/** Lit tiles in the first round. */
-const startFor = (d: Difficulty) => byLevel(d, [3, 4, 5, 6, 7]);
+export const roundsFor = (d: Difficulty) => byLevel(d, [4, 5, 6, 6, 6]);
+/**
+ * Lit tiles in the first round. The last round tops out at 11 tiles: past about 9, almost nobody holds
+ * them all after one look, so a Master clear leans on the hearts, not on superhuman recall.
+ */
+const startFor = (d: Difficulty) => byLevel(d, [3, 4, 4, 5, 6]);
 /** Lit tiles in round `r` (1-based). */
 export const tilesIn = (d: Difficulty, r: number) => startFor(d) + r - 1;
-/** Seconds the tiles stay lit. */
-export const showFor = (d: Difficulty) => byLevel(d, [1.6, 1.4, 1.25, 1.1, 1.0]);
+/** Seconds the tiles stay lit in the first round, and how much longer in each one after (it lights one more tile). */
+export const showFor = (d: Difficulty) => byLevel(d, [1.6, 1.4, 1.25, 1.15, 1.05]);
+export const SHOW_MORE = 0.08;
 /** Seconds on the clock to tap `k` tiles back once they go dark. */
 const limitFor = (d: Difficulty, k: number) => byLevel(d, [2, 2, 1.8, 1.6, 1.4]) + byLevel(d, [0.8, 0.75, 0.7, 0.65, 0.6]) * k;
 /** Golden tiles in round `r`: one from the second round on. */
@@ -170,9 +174,10 @@ export const flickAt = (s: Pick<State, 'gap'>, order: number) => order * s.gap;
 
 /** How long round `r`'s tiles show: longer for sequenced rounds, and after a longer-look reward. */
 function showLen(s: State, r: number) {
+  const show = showFor(s.d) + (r - 1) * SHOW_MORE;
   const base = sequenced(s.kind)
-    ? Math.max(showFor(s.d), flickAt(s, s.patterns[r - 1].length - 1) + s.on)
-    : showFor(s.d) * (s.kind === 'quick' || s.twist === 'quick' ? QUICK : 1);
+    ? Math.max(show, flickAt(s, s.patterns[r - 1].length - 1) + s.on)
+    : show * (s.kind === 'quick' || s.twist === 'quick' ? QUICK : 1);
   return base * s.look;
 }
 
@@ -419,7 +424,7 @@ export const goals = (d: Difficulty): [number, number] => [scoreAt(d, twoTap(d),
 /** Roughly how long a run takes, tapping a tile every `tap` seconds. */
 export function runSeconds(d: Difficulty, tap = 0.7): number {
   let total = 0;
-  for (let r = 1; r <= roundsFor(d); r++) total += INTRO_S + showFor(d) + tilesIn(d, r) * tap + GOOD_S;
+  for (let r = 1; r <= roundsFor(d); r++) total += INTRO_S + showFor(d) + (r - 1) * SHOW_MORE + tilesIn(d, r) * tap + GOOD_S;
   return total;
 }
 
