@@ -50,11 +50,12 @@
         function pageview() {
           if (location.href === last) return;
           last = location.href;
+          var url = last.replace(/(\/c)\/.*/, '$1'); // challenge links: one page, not one per level
           fetch('https://stats.garand.dev/api/event', {
             method: 'POST',
             keepalive: true,
             headers: { 'Content-Type': 'text/plain' },
-            body: JSON.stringify({ n: 'pageview', u: last, d: location.hostname + ',garand.dev', r: document.referrer || null, h: 1 }),
+            body: JSON.stringify({ n: 'pageview', u: url, d: location.hostname + ',garand.dev', r: document.referrer || null, h: 1 }),
           }).catch(function () {});
         }
         pageview();
@@ -73,7 +74,7 @@
     <div id="app">
       <header class="top">
         <a class="brand" href="/"><img class="logo" src="/favicon.svg" alt="" width="25" height="25" />arcade feed</a>
-        <div class="tabs boot-tabs" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <div class="tabs boot-tabs" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
       </header>
       <main class="feed boot" aria-busy="true">
         <article class="card" aria-hidden="true">

@@ -1,5 +1,5 @@
 import { dailyStats } from './daily';
-import { L, P } from './i18n';
+import { L } from './i18n';
 import { getProfile, setGoals, type Profile } from './store';
 import { LEVELS } from './types';
 
@@ -105,10 +105,10 @@ const GOALS: Goal[] = [
       L('Fixture', 'Incontournable'),
       L('Every day counts', 'Chaque jour compte'),
     ],
-    (n) => {
-      const days = P(n, ['day', 'days'], ['jour', 'jours']);
-      return L(`Play all three daily runs on ${days}.`, `Jouez les trois parties du jour pendant ${days}.`);
-    },
+    (n) =>
+      n === 1
+        ? L('Play all three runs of a day.', 'Jouez les trois parties d’une même journée.')
+        : L(`Play all three daily runs on ${n} days.`, `Jouez les trois parties du jour pendant ${n} jours.`),
     () => dailyStats().days,
   ),
   ...tiers(

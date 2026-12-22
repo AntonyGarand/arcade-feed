@@ -8,17 +8,8 @@ export interface Category {
   readonly blurb: string;
 }
 
-/** Display order of categories on the Games tab and in Settings. */
+/** Display order of categories on the Games tab: a category with a single game goes last. */
 export const CATEGORIES: Category[] = [
-  {
-    id: 'match',
-    get name() {
-      return L('Match', 'Associer');
-    },
-    get blurb() {
-      return L('Aim, chain and pop colours.', 'Visez, enchaînez et éclatez les couleurs.');
-    },
-  },
   {
     id: 'aim',
     get name() {
@@ -62,6 +53,15 @@ export const CATEGORIES: Category[] = [
     },
     get blurb() {
       return L('Sweep, dig, pipe, repeat and remember.', 'Déminez, creusez, raccordez, répétez et retenez.');
+    },
+  },
+  {
+    id: 'match',
+    get name() {
+      return L('Match', 'Associer');
+    },
+    get blurb() {
+      return L('Aim, chain and pop colours.', 'Visez, enchaînez et éclatez les couleurs.');
     },
   },
 ];

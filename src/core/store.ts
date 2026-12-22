@@ -2,8 +2,6 @@ import { countsForLevel, estimateLevel, fairResults, nextLevel, type Evidence, t
 import { streaks } from './streak';
 import type { Difficulty, Stars } from './types';
 
-export type { Outcome } from './levelling';
-
 /** 0 = off, 1 = less, 2 = normal, 3 = more */
 export type Weight = 0 | 1 | 2 | 3;
 export type Theme = 'system' | 'light' | 'dark' | 'oled';

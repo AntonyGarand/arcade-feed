@@ -11,7 +11,7 @@ export function onNavigate(fn: Listener) {
 }
 
 /** Go to an in-app path like `/game/bricks`. `replace` swaps the current history entry instead. */
-function navigate(path: string, replace = false) {
+export function navigate(path: string, replace = false) {
   if (path === location.pathname + location.search) return replace ? undefined : listener();
   if (replace) history.replaceState(null, '', path);
   else history.pushState(null, '', path);

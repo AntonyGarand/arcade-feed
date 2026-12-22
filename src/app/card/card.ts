@@ -1,7 +1,8 @@
 import { telemetry } from '../../core/analytics';
 import { L, P } from '../../core/i18n';
 import { Rng } from '../../core/rng';
-import { getProfile, prefs, record, setLevel, stats, type Outcome } from '../../core/store';
+import type { Outcome } from '../../core/levelling';
+import { getProfile, prefs, record, seedHistory, stats } from '../../core/store';
 import {
   LEVEL_IDS,
   LEVEL_NAMES,
@@ -13,14 +14,16 @@ import {
   type Variant,
 } from '../../core/types';
 import { confetti } from '../../ui/confetti';
-import { cogIcon, h, s } from '../../ui/dom';
+import { cogIcon, h } from '../../ui/dom';
 import { helpButton } from '../../ui/help';
 import { levelTag, resultCard, starRow } from '../../ui/result';
-import { gameArt } from '../art';
+import { pickLevel, trackHelp } from '../choices';
 import { Clock } from './clock';
 import { fitBoard } from './fit';
+import { glyph, pauseGate, readyGate } from './gate';
 import { FrameLoop } from './loop';
 import { PadView } from './pad';
+import { challengeButton, likelyRetry, verdict, type FixedRun } from './run-extras';
 import { openGameSettings } from './settings-sheet';
 import { sideways } from '../rotate';
 import { releaseArenas } from '../../kits/arena/arena';
@@ -29,6 +32,8 @@ import { haptic, sfx } from '../../kits/sound/sound';
 export interface CardOptions {
   /** Games tab: fixed level (doesn't touch feed prefs), no auto-advance, "New level" instead of "Next". */
   lab?: boolean;
+  /** A daily run or a challenge (with `lab`, `level` and `seed`): this one level only, never another. */
+  fixed?: FixedRun;
   /** Start at this level instead of the game's current level. */
   level?: Difficulty | undefined;
   /** Play this exact seed on the first mount. */
@@ -97,6 +102,12 @@ export class Card {
   /** `gen` of the run already reported as left (scrolled past), so it's reported once. */
   private leftGen = -1;
   private seed = 0;
+  /** Finished runs of this very level before this one, plus one. */
+  private attempt = 1;
+  /** Run time at the player's first input (ms), for telemetry. */
+  private firstInput: number | null = null;
+  /** Time on screen since it was last reported. */
+  private shown = new Clock();
   private advanceTimer = 0;
   /** Pending result panel (shown a moment after the run ends); 0 once shown. */
   private resultTimer = 0;
@@ -135,6 +146,7 @@ export class Card {
     this.stage = h('div', { class: 'stage' });
     this.gate = h('div', { class: 'gate' });
     this.gate.addEventListener('click', () => this.go());
+    this.stage.addEventListener('pointerdown', () => this.noteInput(), true);
     this.statusEl = h('span', { class: 'status' });
     this.foot = h('footer', { class: 'card-foot' });
     const settings = h(
@@ -150,7 +162,13 @@ export class Card {
     );
     settings.addEventListener('click', () => this.openSettings());
     let resume = () => {};
-    const help = helpButton(this.def, { onOpen: () => (resume = this.pauseWhile()), onClose: () => resume() });
+    const help = helpButton(this.def, {
+      onOpen: () => {
+        trackHelp(this.def.id, 'card', this.phase);
+        resume = this.pauseWhile();
+      },
+      onClose: () => resume(),
+    });
     const pad = this.def.pad?.();
     this.pad = pad ? new PadView(pad, { key: (e) => this.padKey(e) }) : null;
     this.el.replaceChildren(
@@ -223,11 +241,12 @@ export class Card {
       def: this.def,
       level: this.level,
       lab,
+      fixed: !!this.opts.fixed,
       done: this.done,
       pause: () => this.pauseWhile(),
       pickLevel: (v) => {
         if (lab) return this.mount({ level: v });
-        setLevel(this.def.id, v); // picking a level turns Auto off
+        pickLevel(this.def.id, v, 'card'); // picking a level turns Auto off
         this.mount(); // the feed also regenerates untouched upcoming cards
       },
       skip: () => this.finish('skipped'),
@@ -289,7 +308,9 @@ export class Card {
     this.inst.destroy?.();
     this.inst = {};
     this.level = launch?.level ?? (this.opts.lab && this.mounted ? this.level : prefs(this.def.id).level);
-    this.seed = launch?.seed ?? (Math.random() * 2 ** 32) >>> 0;
+    this.seed = launch?.seed ?? (this.opts.fixed ? this.seed : (Math.random() * 2 ** 32) >>> 0);
+    this.attempt = seedHistory(this.def.id, this.level, this.seed).tries + 1;
+    this.firstInput = null;
     this.mounted = true;
     this.phase = 'ready';
     this.score = 0;
@@ -365,58 +386,18 @@ export class Card {
     this.gate.hidden = !show;
     this.pad?.el.classList.toggle('idle', !live);
     if (this.root) this.root.inert = !live;
-    if (show) this.gate.replaceChildren(this.phase === 'ready' ? this.readyGate() : this.pauseGate());
+    if (show) {
+      this.gate.replaceChildren(this.phase === 'ready' ? this.readyGate() : pauseGate(this.score));
+    }
     if (!live) this.opts.onQuiet?.();
   }
 
   private readyGate() {
-    const best = stats(this.def.id).best[this.level];
-    const [two, three] = this.def.stars(this.level);
-    const goal = (label: string, value: number | string, cls = '') =>
-      h('span', { class: `gate-goal ${cls}`.trim() }, h('small', null, label), h('strong', null, value));
-    return h(
-      'div',
-      { class: 'gate-card ready' },
-      h('div', { class: 'gate-art' }, gameArt(this.def)),
-      h('p', { class: 'gate-name' }, this.def.name),
-      h('p', { class: 'gate-rules' }, this.def.rules),
-      this.variant
-        ? h(
-            'p',
-            { class: 'gate-variant' },
-            h('strong', null, this.variant.name),
-            this.variant.blurb ? h('span', null, this.variant.blurb) : null,
-          )
-        : null,
-      h(
-        'p',
-        { class: 'gate-goals' },
-        goal('★★', two, 'stars'),
-        goal('★★★', three, 'stars'),
-        best != null ? goal(L('Best', 'Record'), best, 'best') : null,
-      ),
-      h(
-        'p',
-        { class: 'gate-meta' },
-        LEVEL_NAMES[this.level],
-        ' · ',
-        L(`about ${fmtPar(this.def.par(this.level))}`, `environ ${fmtPar(this.def.par(this.level))}`),
-      ),
-      h('button', { type: 'button', class: 'btn primary gate-go' }, playGlyph(), L('Play', 'Jouer')),
-      h('p', { class: 'gate-hint' }, L('or press Space', 'ou appuyez sur Espace')),
-    );
-  }
-
-  private pauseGate() {
-    return h(
-      'div',
-      { class: 'gate-card paused' },
-      h('div', { class: 'gate-pause', 'aria-hidden': 'true' }, h('i'), h('i')),
-      h('p', { class: 'gate-title' }, L('Paused', 'Pause')),
-      h('p', { class: 'gate-meta' }, `${L('Score', 'Score')} ${this.score}`),
-      h('button', { type: 'button', class: 'btn primary gate-go' }, playGlyph(), L('Resume', 'Reprendre')),
-      h('p', { class: 'gate-hint' }, L('Space or Enter to resume', 'Espace ou Entrée pour reprendre')),
-    );
+    const { def, level, variant } = this;
+    const { fixed } = this.opts;
+    // On a fixed level, the score that matters is the one on that very level.
+    const best = fixed ? seedHistory(def.id, level, this.seed).best : stats(def.id).best[level];
+    return readyGate({ def, level, variant, best, fixed });
   }
 
   setActive(on: boolean) {
@@ -424,11 +405,13 @@ export class Card {
     this.active = on;
     if (on) {
       this.wake();
+      this.shown.start();
       // Another window can take the keyboard while this one stays visible: the keyup would be lost.
       window.addEventListener('blur', this.onAway);
       sideways.addEventListener('change', this.onAway);
       this.fit();
     } else {
+      this.shown.stop();
       this.stopWatching();
       // Someone who left the result on their own isn't waiting to be moved on.
       clearTimeout(this.advanceTimer);
@@ -473,6 +456,7 @@ export class Card {
   /** Hand a key to the game, noting what's down. A keyup it never saw the press of stops here. */
   private send(e: KeyboardEvent): boolean {
     const id = e.code || e.key.toLowerCase();
+    this.noteInput();
     if (e.type === 'keydown') this.held.set(id, e);
     else if (!this.held.delete(id)) return false;
     return !!this.inst.onKey?.(e);
@@ -491,17 +475,45 @@ export class Card {
       'game.id': this.def.id,
       'game.difficulty': this.level,
       'game.difficulty_name': LEVEL_IDS[this.level],
-      'game.mode': this.opts.lab ? 'lab' : 'feed',
+      'game.mode': this.opts.fixed?.kind ?? (this.opts.lab ? 'lab' : 'feed'),
+      'game.seed': this.seed,
+      'game.attempt': this.attempt,
       'game.variant': this.variant?.id ?? '',
     };
   }
 
-  /** The feed scrolled away from a started run that isn't over. Reported once per run. */
+  private noteInput() {
+    if (this.phase === 'playing') this.firstInput ??= Math.round(this.clock.time());
+  }
+
+  /** Report how long the card was on screen, since the last report. */
+  reportShown() {
+    const ms = this.shown.time();
+    const on = this.shown.running;
+    this.shown.reset();
+    if (on) this.shown.start();
+    if (ms >= 1) telemetry.track('card.shown', { ...this.trackAttrs(), 'card.shown_ms': Math.round(ms), 'card.phase': this.phase });
+  }
+
+  /** The feed scrolled away. A started run that isn't over counts as given up, once (see core/levelling.ts). */
   left() {
+    this.reportShown();
     openRuns.delete(this);
     if (!this.mounted || this.phase === 'ready' || this.done || this.leftGen === this.gen) return;
     this.leftGen = this.gen;
-    telemetry.track('game.leave', { ...this.trackAttrs(), 'game.duration_ms': Math.round(this.clock.time()), 'game.score': this.score });
+    const ms = Math.round(this.clock.time());
+    telemetry.track('game.leave', { ...this.trackAttrs(), 'game.duration_ms': ms, 'game.score': this.score });
+    record(this.def.id, { d: this.level, o: 'left', score: this.score, stars: 0, ms, seed: this.seed });
+  }
+
+  /** Where the run was played, for the profile: only feed and Games-tab runs move a level. */
+  private origin() {
+    const kind = this.opts.fixed?.kind;
+    return {
+      ...(this.opts.lab && { lb: true as const }),
+      ...(kind === 'daily' && { dy: true as const }),
+      ...(kind === 'challenge' && { ch: true as const }),
+    };
   }
 
   private finish(o: Outcome) {
@@ -519,7 +531,7 @@ export class Card {
     const res =
       prev === 'ready' && o === 'skipped'
         ? null
-        : record(this.def.id, { d: this.level, o, score: this.score, stars, ms, ...(this.opts.lab ? { lb: true as const } : {}) });
+        : record(this.def.id, { d: this.level, o, score: this.score, stars, ms, seed: this.seed, ...this.origin() });
     if (res)
       telemetry.track('game.result', {
         ...this.trackAttrs(),
@@ -527,9 +539,12 @@ export class Card {
         'game.score': this.score,
         'game.stars': stars,
         'game.duration_ms': ms,
+        'game.first_input_ms': this.firstInput,
+        'game.par_ms': this.def.par(this.level) * 1000,
         'game.personal_best': !!res.best,
         'game.level_change': res.levelChange ? res.levelChange.to - res.levelChange.from : 0,
       });
+    if (o !== 'skipped') this.opts.fixed?.onResult?.({ score: this.score, stars });
     this.el.classList.add(`is-${o}`);
     if (cleared) sfx('win');
     else if (o === 'lost') {
@@ -555,7 +570,11 @@ export class Card {
   private showResult(o: Outcome, res: ReturnType<typeof record> | null, stars: Stars, ms: number) {
     const cleared = o === 'cleared';
     const st = stats(this.def.id);
-    const advance = !this.opts.lab && cleared && getProfile().autoAdvance;
+    const { fixed, lab } = this.opts;
+    const goals = this.def.stars(this.level);
+    const here = seedHistory(this.def.id, this.level, this.seed);
+    const retry = likelyRetry({ stars, score: this.score, goals, tries: this.attempt });
+    const advance = !lab && cleared && getProfile().autoAdvance && !retry;
     const advanceMs = res?.best || res?.firstClear || res?.levelChange ? 3600 : 2800;
     const levelUp = res?.levelChange && { up: res.levelChange.to > res.levelChange.from, to: LEVEL_NAMES[res.levelChange.to] };
     const panel = resultCard({
@@ -568,8 +587,14 @@ export class Card {
       best: st.best[this.level],
       newBest: !!res?.best,
       firstClear: cleared && !!res?.firstClear,
-      goals: this.def.stars(this.level),
+      goals,
       clears: st.cleared,
+      here: here.tries > 1 ? here.best : undefined,
+      verdict: fixed?.target == null ? undefined : verdict(this.score, fixed.target),
+      extra:
+        fixed?.kind === 'daily' || !this.score
+          ? undefined
+          : challengeButton(this.def, this.level, this.seed, Math.max(this.score, here.best ?? 0), () => this.stay()),
       levelUp,
       advanceMs: advance ? advanceMs : undefined,
     });
@@ -581,7 +606,7 @@ export class Card {
       if (!pressed) return;
       pressed = false;
       panel.classList.toggle('peek');
-      clearTimeout(this.advanceTimer);
+      this.stay();
     });
     this.stage.append(panel);
     if (cleared && (stars === 3 || res?.best || res?.firstClear)) {
@@ -607,9 +632,9 @@ export class Card {
         ),
         h(
           'button',
-          { type: 'button', class: 'btn primary next', onclick: () => this.onNext(this) },
-          this.opts.lab ? L('New level', 'Nouveau niveau') : L('Next', 'Suivant'),
-          this.opts.lab ? glyph('M5 12h14', 'M13 6l6 6-6 6') : glyph('M12 5v14', 'M6 13l6 6 6-6'),
+          { type: 'button', class: 'btn primary next', onclick: () => (fixed ? fixed.next.go() : this.onNext(this)) },
+          fixed ? fixed.next.label() : lab ? L('New level', 'Nouveau niveau') : L('Next', 'Suivant'),
+          lab ? glyph('M5 12h14', 'M13 6l6 6-6 6') : glyph('M12 5v14', 'M6 13l6 6 6-6'),
         ),
       ),
     );
@@ -617,6 +642,12 @@ export class Card {
       const gen = this.gen;
       this.advanceTimer = window.setTimeout(() => gen === this.gen && this.onNext(this), advanceMs);
     }
+  }
+
+  /** Don't move on by itself. The panel's draining bar goes with it. */
+  private stay() {
+    clearTimeout(this.advanceTimer);
+    this.stage.querySelector('.win-advance')?.remove();
   }
 
   private stopWatching() {
@@ -635,15 +666,6 @@ export class Card {
     this.gen++;
   }
 }
-
-/** A typical run length, rounded for the start gate: "45 s", "2 min". */
-const fmtPar = (sec: number) => (sec < 90 ? `${Math.round(sec / 5) * 5 || sec} s` : `${Math.round(sec / 60)} min`);
-
-/** Small stroked icon for buttons (24×24 paths, currentColor). */
-const glyph = (...paths: string[]) =>
-  s('svg', { viewBox: '0 0 24 24', class: 'btn-icon', 'aria-hidden': 'true' }, ...paths.map((d) => s('path', { d })));
-const playGlyph = () =>
-  s('svg', { viewBox: '0 0 24 24', class: 'btn-icon fill', 'aria-hidden': 'true' }, s('path', { d: 'M8 5.5v13l10.5-6.5z' }));
 
 /** Replay the little "bump" animation on a counter that just changed. */
 function bump(el: HTMLElement) {

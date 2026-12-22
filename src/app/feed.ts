@@ -2,7 +2,9 @@ import { sheetOpen } from '../ui/sheet';
 import { L } from '../core/i18n';
 import { Card, type CardOptions } from './card/card';
 import { isReload, sessionGet, sessionSet } from '../core/session';
-import { onChange, prefs } from '../core/store';
+import { getProfile, onChange, prefs, stats } from '../core/store';
+import { affinity } from '../core/taste';
+import { telemetry } from '../core/analytics';
 import { LEVELS, type Difficulty, type GameDef } from '../core/types';
 import { h } from '../ui/dom';
 
@@ -96,7 +98,11 @@ export class Feed {
     });
     document.addEventListener('keydown', (e) => this.onKey(e));
     document.addEventListener('keyup', (e) => this.onKey(e));
-    window.addEventListener('pagehide', () => this.remember());
+    window.addEventListener('pagehide', () => {
+      this.remember();
+      this.active?.reportShown();
+      telemetry.flush();
+    });
 
     this.fill();
   }
@@ -177,7 +183,10 @@ export class Feed {
   }
 
   private pick(): GameDef | null {
-    const pool = this.defs.filter((d) => this.enabled(d)).map((d) => ({ d, w: this.only ? 1 : WEIGHTS[prefs(d.id).weight] }));
+    const taste = !this.only && getProfile().taste !== false;
+    const pool = this.defs
+      .filter((d) => this.enabled(d))
+      .map((d) => ({ d, w: (this.only ? 1 : WEIGHTS[prefs(d.id).weight]) * (taste ? affinity(stats(d.id).recent) : 1) }));
     if (!pool.length) return null;
     // Mixed feed: lean away from the previous card's category.
     const prev = this.defs.find((d) => d.id === this.recentTypes.at(-1));

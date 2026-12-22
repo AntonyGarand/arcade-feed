@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Card, runOpen, type CardOptions } from '../src/app/card/card';
-import { update } from '../src/core/store';
+import { telemetry } from '../src/core/analytics';
+import { prefs, resetProfile, stats, update } from '../src/core/store';
+import { likelyRetry, verdict, type FixedRun } from '../src/app/card/run-extras';
 import type { GameCtx, GameDef } from '../src/core/types';
 
 /** What the game under the card saw. */
@@ -210,5 +212,116 @@ describe('card: around the run', () => {
     second.setActive(false);
     vi.advanceTimersByTime(6000);
     expect(onNext).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('card: telemetry', () => {
+  it('reports what was shown, played and pressed, once', () => {
+    resetProfile();
+    const track = vi.spyOn(telemetry, 'track').mockImplementation(() => {});
+    const events = (name: string) => track.mock.calls.filter(([e]) => e === name).map(([, a]) => a);
+    const flicked = new Card(game, onNext, { level: 2, seed: 5 });
+    cards.push(flicked);
+    document.body.append(flicked.el);
+    flicked.setActive(true);
+    vi.advanceTimersByTime(700);
+    flicked.setActive(false);
+    flicked.left();
+    flicked.left();
+    expect(events('card.shown')).toEqual([expect.objectContaining({ 'game.seed': 5, 'card.shown_ms': 700, 'card.phase': 'ready' })]);
+
+    const card = playing({ level: 2, seed: 6 });
+    vi.advanceTimersByTime(1500);
+    card.onKey(down('ArrowUp'));
+    ctx.lose();
+    vi.advanceTimersByTime(1000);
+    (card.el.querySelector('.again') as HTMLElement).click();
+    card.go();
+    ctx.win();
+    expect(events('game.result')).toEqual([
+      expect.objectContaining({ 'game.seed': 6, 'game.attempt': 1, 'game.first_input_ms': 1500, 'game.mode': 'feed' }),
+      expect.objectContaining({ 'game.seed': 6, 'game.attempt': 2, 'game.first_input_ms': null }),
+    ]);
+    track.mockRestore();
+  });
+});
+
+describe('card: results and the profile', () => {
+  beforeEach(() => resetProfile());
+  const panel = (c: Card) => c.el.querySelector('.win-card')?.textContent ?? '';
+  const end = (score: number, won = true) => {
+    ctx.score(score);
+    if (won) ctx.win();
+    else ctx.lose();
+    vi.advanceTimersByTime(1000);
+  };
+  const again = (c: Card) => {
+    (c.el.querySelector('.again') as HTMLElement).click();
+    c.go();
+  };
+
+  it('counts a run left halfway as a loss for the level, and a quick look as nothing', () => {
+    update({ startLevel: 3 });
+    for (const seconds of [2, 2, 2, 20, 20]) {
+      const card = playing();
+      vi.advanceTimersByTime(seconds * 1000);
+      card.setActive(false);
+      card.left();
+      card.left();
+    }
+    expect(prefs('fake').level).toBe(2);
+    expect(stats('fake').played).toBe(0);
+    expect(stats('fake').recent).toHaveLength(5);
+  });
+
+  it('shows the best on this very level next to the best overall, from the second try on', () => {
+    playing({ level: 1 });
+    end(30);
+    const card = playing({ level: 1 });
+    end(12);
+    expect(panel(card)).not.toContain('This level');
+    again(card);
+    end(11);
+    expect(panel(card)).toContain('This level12Best30');
+  });
+
+  it('does not move on by itself when the player probably wants another try', () => {
+    const goals = [100, 200] as const;
+    const wants = (stars: 0 | 1 | 2 | 3, score: number, tries = 1) => likelyRetry({ stars, score, goals, tries });
+    expect(wants(0, 0)).toBe(true);
+    expect([wants(1, 80), wants(1, 90), wants(2, 150), wants(2, 175)]).toEqual([false, true, false, true]);
+    expect([wants(1, 20, 2), wants(3, 200, 2)]).toEqual([true, false]);
+    update({ autoAdvance: true });
+    playing();
+    end(9); // one point short of two stars
+    vi.advanceTimersByTime(6000);
+    expect(onNext).not.toHaveBeenCalled();
+  });
+
+  it('keeps a fixed run on its level, whatever deals it again', () => {
+    const results: number[] = [];
+    const fixed: FixedRun = {
+      kind: 'challenge',
+      tag: 'Challenge',
+      target: 15,
+      onResult: (r) => results.push(r.score),
+      next: { label: () => 'More', go: () => {} },
+    };
+    const card = new Card(game, onNext, { lab: true, level: 4, seed: 77, fixed });
+    cards.push(card);
+    document.body.append(card.el);
+    card.setActive(true);
+    expect(card.el.querySelector('.gate-goal.target')?.textContent).toBe('To beat15');
+    card.go();
+    end(18);
+    expect(panel(card)).toContain('You beat 15 by 3!');
+    again(card);
+    end(9, false);
+    expect(panel(card)).toContain('6 short of 15');
+    card.mount();
+    expect([card.level, card.levelSeed]).toEqual([4, 77]);
+    expect(results).toEqual([18, 9]);
+    expect(prefs('fake').level).toBe(1);
+    expect(verdict(15, 15).won).toBe(false);
   });
 });
