@@ -3,6 +3,7 @@ import { L } from '../../core/i18n';
 import { btn } from '../../core/pad';
 import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
+import { alpha } from '../../kits/arena/color';
 import { outBack } from '../../kits/arena/ease';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { haptic, sfx } from '../../kits/sound/sound';
@@ -14,6 +15,7 @@ import {
   FOOT_Y,
   groundAt,
   H,
+  HUD,
   MAX_TILT,
   SAFE_TILT,
   SAFE_VX,
@@ -29,6 +31,9 @@ import {
   RING_R,
 } from './rules';
 import { help, REWARD_NAMES, variantOf } from './text';
+
+/** Where the touch hints sit during the first seconds. */
+const HINT_Y = 214;
 
 export const lander: GameDef = {
   id: 'lander',
@@ -61,6 +66,8 @@ export const lander: GameDef = {
     const max = s.lives;
     const arena = new Arena(ctx.root, W, H, () => draw());
     const keys = new Set<string>();
+    /** Shape of the far ridges, different at each site (from its ground, not the rng: scenery deals nothing). */
+    const scenery = (s.ground[0] + s.ground[7] * 3) % 6.28;
     let thrustOn = false;
     let pointer = -1;
     let pressX = 0;
@@ -92,21 +99,21 @@ export const lander: GameDef = {
       g.font = font(9);
       g.textAlign = 'left';
       g.fillStyle = c.muted;
-      g.fillText(label, x, 13);
-      arena.box(g, x, 17, 80, 9, c.cellAlt, 4, false);
+      g.fillText(label, x, 11);
+      arena.box(g, x, 15, 80, 9, c.cellAlt, 4, false);
       g.fillStyle = fill;
       g.beginPath();
-      g.roundRect(x, 17, Math.max(4, 80 * Math.min(1, share)), 9, 4);
+      g.roundRect(x, 15, Math.max(4, 80 * Math.min(1, share)), 9, 4);
       g.fill();
       g.strokeStyle = c.ink;
       g.lineWidth = arena.lw * 0.7;
       g.beginPath();
-      g.roundRect(x, 17, 80, 9, 4);
+      g.roundRect(x, 15, 80, 9, 4);
       g.stroke();
       if (tick != null) {
         g.beginPath();
-        g.moveTo(x + 80 * tick, 14);
-        g.lineTo(x + 80 * tick, 29);
+        g.moveTo(x + 80 * tick, 12.5);
+        g.lineTo(x + 80 * tick, 26.5);
         g.stroke();
       }
     }
@@ -248,12 +255,32 @@ export const lander: GameDef = {
       const g = arena.begin();
       if (!g) return;
       const c = arena.colors;
+      // The sky: deep blue overhead, warm at the horizon, with far ridges fading into it.
+      const sky = g.createLinearGradient(0, HUD, 0, H);
+      sky.addColorStop(0, alpha(c.p[1], arena.dark ? 0.32 : 0.3));
+      sky.addColorStop(0.55, alpha(c.p[4], arena.dark ? 0.16 : 0.2));
+      sky.addColorStop(1, alpha(c.p[0], arena.dark ? 0.2 : 0.28));
+      g.fillStyle = sky;
+      g.fillRect(0, HUD, W, H - HUD);
+      for (const [k, base, amp] of [
+        [0, 232, 26],
+        [1, 276, 20],
+      ] as const) {
+        g.fillStyle = alpha(c.p[4], arena.dark ? 0.13 : 0.16);
+        g.beginPath();
+        g.moveTo(0, H);
+        for (let x = 0; x <= W; x += 10)
+          g.lineTo(x, base + amp * (Math.sin(x * 0.021 + scenery + k * 2) + 0.45 * Math.sin(x * 0.067 + scenery * 3 + k)));
+        g.lineTo(W, H);
+        g.closePath();
+        g.fill();
+      }
       // A few fixed stars, twinkling.
       g.fillStyle = c.muted;
       for (let i = 0; i < 28; i++) {
         g.globalAlpha = 0.5 + 0.4 * Math.sin(arena.time * (0.8 + (i % 5) * 0.35) + i * 1.7);
         g.beginPath();
-        g.arc((i * 97 + i * i * 31) % W, 40 + ((i * 61 + i * i * 17) % 190), i % 4 ? 0.8 : 1.3, 0, Math.PI * 2);
+        g.arc((i * 97 + i * i * 31) % W, HUD + 8 + ((i * 61 + i * i * 17) % 190), i % 4 ? 0.8 : 1.3, 0, Math.PI * 2);
         g.fill();
       }
       g.globalAlpha = 1;
@@ -384,15 +411,22 @@ export const lander: GameDef = {
       if (s.phase === 'fly' || s.phase === 'landed') drawShip(g);
       // The touch zones, for the first seconds of the run.
       if (s.time < 5) {
-        g.globalAlpha = Math.min(1, 5 - s.time) * 0.8;
+        // Labels sit low in each third, on their own plates: clear of the ship, readable over rock.
+        g.globalAlpha = Math.min(1, 5 - s.time) * 0.95;
         g.font = font(9);
-        g.fillStyle = c.muted;
-        g.textAlign = 'left';
-        g.fillText(L('◀ tilt', '◀ pencher'), 10, 48);
-        g.textAlign = 'right';
-        g.fillText(L('tilt ▶', 'pencher ▶'), W - 10, 48);
         g.textAlign = 'center';
-        g.fillText(L('hold: engine', 'maintenir : moteur'), W / 2, 48);
+        g.textBaseline = 'middle';
+        for (const [x, label] of [
+          [W / 6, L('◀ tilt', '◀ pencher')],
+          [W / 2, L('hold: engine', 'maintenir : moteur')],
+          [(5 * W) / 6, L('tilt ▶', 'pencher ▶')],
+        ] as const) {
+          const w = g.measureText(label).width + 10;
+          arena.box(g, x - w / 2, HINT_Y - 8, w, 16, c.cell, 8, false);
+          g.fillStyle = c.fg;
+          g.fillText(label, x, HINT_Y + 0.5);
+        }
+        g.textBaseline = 'alphabetic';
         g.globalAlpha = 1;
         g.strokeStyle = c.muted;
         g.lineWidth = arena.lw * 0.5;
@@ -400,33 +434,38 @@ export const lander: GameDef = {
         g.globalAlpha = Math.min(1, 5 - s.time) * 0.4;
         g.beginPath();
         for (const x of [W / 3, (2 * W) / 3]) {
-          g.moveTo(x, 38);
-          g.lineTo(x, H * 0.55);
+          g.moveTo(x, HUD + 4);
+          g.lineTo(x, HINT_Y);
         }
         g.stroke();
         g.setLineDash([]);
         g.globalAlpha = 1;
       }
+      // The gauges' own strip, so nothing in the sky ever runs behind them.
+      g.fillStyle = c.cell;
+      g.fillRect(0, 0, W, HUD);
+      g.fillStyle = c.ink;
+      g.fillRect(0, HUD - arena.lw * 0.7, W, arena.lw * 0.7);
       // Gauges: fuel, and speed against the safe limit (the tick), green when slow enough.
       const speed = Math.max(Math.abs(s.vx) / SAFE_VX, Math.max(0, s.vy) / SAFE_VY);
       const safe = slowEnough(s) && Math.abs(s.angle) <= SAFE_TILT;
       gauge(g, 10, L('FUEL', 'CARBURANT'), s.fuel / s.fuelMax, s.fuel / s.fuelMax > 0.25 ? c.accent : c.bad);
       gauge(g, 104, L('SPEED', 'VITESSE'), speed / 2, slowEnough(s) ? c.good : c.bad, 0.5);
       // Touchdown light: speed and tilt both fine (a tick or a cross, not just its colour).
-      arena.disc(g, 200, 21, 7, safe ? c.good : c.bad);
+      arena.disc(g, 200, 16, 7, safe ? c.good : c.bad);
       g.strokeStyle = c.coal;
       g.lineWidth = 1.8;
       g.lineCap = 'round';
       g.beginPath();
       if (safe) {
-        g.moveTo(196.8, 21.2);
-        g.lineTo(199, 23.6);
-        g.lineTo(203.4, 18.4);
+        g.moveTo(196.8, 16.2);
+        g.lineTo(199, 18.6);
+        g.lineTo(203.4, 13.4);
       } else {
-        g.moveTo(197.4, 18.4);
-        g.lineTo(202.6, 23.6);
-        g.moveTo(202.6, 18.4);
-        g.lineTo(197.4, 23.6);
+        g.moveTo(197.4, 13.4);
+        g.lineTo(202.6, 18.6);
+        g.moveTo(202.6, 13.4);
+        g.lineTo(197.4, 18.6);
       }
       g.stroke();
       g.lineCap = 'butt';
@@ -439,29 +478,29 @@ export const lander: GameDef = {
         g.font = font(9);
         g.textAlign = 'center';
         g.fillStyle = c.muted;
-        g.fillText(L('WIND', 'VENT'), x, 13);
+        g.fillText(L('WIND', 'VENT'), x, 11);
         g.strokeStyle = c.fg;
         g.lineWidth = arena.lw;
         g.beginPath();
-        g.moveTo(x - (k * len) / 2, 22);
-        g.lineTo(x + (k * len) / 2, 22);
-        g.lineTo(x + (k * len) / 2 - k * 5, 18);
-        g.moveTo(x + (k * len) / 2, 22);
-        g.lineTo(x + (k * len) / 2 - k * 5, 26);
+        g.moveTo(x - (k * len) / 2, 20);
+        g.lineTo(x + (k * len) / 2, 20);
+        g.lineTo(x + (k * len) / 2 - k * 5, 16);
+        g.moveTo(x + (k * len) / 2, 20);
+        g.lineTo(x + (k * len) / 2 - k * 5, 24);
         g.stroke();
       }
       // Chain meter: drains until the chain of pickups runs out.
       if (s.chain > 0 && s.phase === 'fly') {
         g.fillStyle = c.p[4];
         g.globalAlpha = 0.85;
-        g.fillRect(0, 33, W * Math.max(0, s.chainLeft / CHAIN_WINDOW), 3);
+        g.fillRect(0, HUD, W * Math.max(0, s.chainLeft / CHAIN_WINDOW), 3);
         g.globalAlpha = 1;
       }
       // Slow motion: a tinted sky and a draining bar along the bottom.
       if (s.slow > 0) {
         g.fillStyle = c.p[4];
         g.globalAlpha = 0.08;
-        g.fillRect(0, 0, W, H);
+        g.fillRect(0, HUD, W, H - HUD);
         g.globalAlpha = 0.85;
         g.fillRect(0, H - 4, W * (s.slow / SLOW_S), 4);
         g.globalAlpha = 1;

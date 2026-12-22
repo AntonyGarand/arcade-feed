@@ -6,6 +6,8 @@ import { PACK, type Layout } from './pack';
 /** Playfield in world units (the canvas scales it to the card). */
 export const W = 300;
 export const H = 400;
+/** The gauges' strip along the top: the ship never flies up under it. */
+export const HUD = 31;
 /** Terrain is a polyline with a point every `STEP` units. */
 const STEP = 10;
 const POINTS = W / STEP + 1;
@@ -711,8 +713,8 @@ export function step(s: State, frame: number): StepEvents {
     s.x = clamp(s.x, SHIP_R, W - SHIP_R);
     s.vx = 0;
   }
-  if (s.y < SHIP_R + 24) {
-    s.y = SHIP_R + 24;
+  if (s.y < HUD + SHIP_R) {
+    s.y = HUD + SHIP_R;
     s.vy = Math.max(0, s.vy);
   }
 
