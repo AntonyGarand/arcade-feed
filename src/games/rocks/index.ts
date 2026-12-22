@@ -550,7 +550,7 @@ export const rocks: GameDef = {
         if (ev.jammed) {
           sfx('error', { vol: 0.7 });
           fx.burst(s.x, s.y, c.muted, 10, 60, 3, 0.7, 'dot', -40);
-          fx.text(s.x, s.y - 26, L('Gun jammed!', 'Canon enrayé!'), c.bad, 13, 1);
+          fx.text(Math.max(48, Math.min(W - 48, s.x)), Math.max(30, s.y - 26), L('Gun jammed!', 'Canon enrayé!'), c.bad, 13, 1);
         }
         if (ev.arrived) {
           const r = s.rocks[s.rocks.length - 1];

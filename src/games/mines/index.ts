@@ -434,8 +434,13 @@ export const mines: GameDef = {
       g.fillStyle = flagMode ? c.coal : c.fg;
       g.textAlign = 'left';
       g.textBaseline = 'middle';
+      // Shrunk to fit the button (the French one is long, and fonts vary with the theme).
+      const text = flagMode ? L('Flag: on', 'Drapeau : oui') : L('Flag: off', 'Drapeau : non');
+      const room = b.w - 36 - 7;
       g.font = `700 13px ${arena.family}`;
-      g.fillText(flagMode ? L('Flag: on', 'Drapeau : oui') : L('Flag: off', 'Drapeau : non'), b.x + 36, b.y + b.h / 2 + 1);
+      const wide = g.measureText(text).width;
+      if (wide > room) g.font = `700 ${((13 * room) / wide).toFixed(1)}px ${arena.family}`;
+      g.fillText(text, b.x + 36, b.y + b.h / 2 + 1);
       // Mines left.
       const mx = b.x + b.w + 26;
       const my = b.y + b.h / 2;
