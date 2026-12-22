@@ -11,6 +11,7 @@ import {
   bossHpFor,
   CANNON_HW,
   CANNON_Y,
+  CELL_W,
   colsFor,
   COMBO_TIERS,
   comboWindow,
@@ -327,6 +328,38 @@ describe('formation rules', () => {
     const k = s.critters.at(-1)!;
     expect([k.c, k.r]).toEqual([gone.c, gone.r]);
     expect(k.dive?.back).toBe(true);
+  });
+
+  it('never steps down two ticks in a row, reserves or not', () => {
+    for (const d of [4, 5] as const)
+      for (const kind of ['reserves', 'splitter', 'swoop'] as const)
+        for (let seed = 1; seed <= 12; seed++) {
+          const s = createLevel(d, new Rng(seed * 13), kind);
+          let down = false;
+          for (let t = 0; t < 60; t += DT) {
+            const { oy, pose } = s;
+            pilot(s, 0, 0);
+            const ev = step(s, DT);
+            if (s.pose !== pose) {
+              expect(s.oy > oy && down, `${kind} level ${d} seed ${seed}`).toBe(false);
+              down = s.oy > oy;
+            }
+            if (ev.cleared || ev.over) break;
+          }
+        }
+  });
+
+  it('reserves stay out of a cleared side column that marched past the wall', () => {
+    const s = createLevel(4, new Rng(2), 'reserves', { twist: null });
+    s.bombIn = 1e9;
+    s.diveIn = 1e9;
+    s.tick = 99;
+    s.ox = -CELL_W;
+    for (const k of s.critters) if (k.c === 0 || k.c === 3) k.alive = false;
+    let came = false;
+    for (let t = 0; t < 6 && !came; t += DT) came = step(s, DT).reserve;
+    expect(came).toBe(true);
+    expect(s.critters.at(-1)!.c).toBe(3);
   });
 
   it('sends divers swooping at the cannon, and back to their slot when they miss', () => {

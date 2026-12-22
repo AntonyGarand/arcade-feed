@@ -32,6 +32,7 @@ import {
 export {
   BLOCK,
   bossHpFor,
+  CELL_W,
   colsFor,
   COMBO_TIERS,
   comboWindow,
@@ -184,9 +185,9 @@ function march(s: State) {
   if (!live.some((k) => !k.dive)) return;
   const lo = Math.min(...live.map((k) => k.c));
   const hi = Math.max(...live.map((k) => k.c));
-  const left = s.ox + lo * CELL_W + s.dir * STEP_X;
-  const right = s.ox + (hi + 1) * CELL_W + s.dir * STEP_X;
-  if (left < MARGIN || right > W - MARGIN) {
+  // Only the wall ahead turns the formation: it can never step down two ticks in a row.
+  const ahead = s.dir < 0 ? s.ox + lo * CELL_W : s.ox + (hi + 1) * CELL_W;
+  if (s.dir < 0 ? ahead - STEP_X < MARGIN : ahead + STEP_X > W - MARGIN) {
     s.oy += STEP_DOWN;
     s.dir = -s.dir;
   } else s.ox += s.dir * STEP_X;
@@ -332,15 +333,18 @@ function moveReserves(s: State, dt: number, ev: StepEvents) {
   s.reserveIn -= dt;
   if (aliveCount(s) <= 3) s.reserveIn = Math.min(s.reserveIn, 1);
   if (s.reserveIn > 0) return;
+  const taken = (c: number, r: number) => s.critters.some((q) => q.alive && q.type !== 'mini' && q.c === c && q.r === r);
+  // A cleared side column may have marched past the wall: nothing flies in there.
+  const inside = (c: number) => s.ox + c * CELL_W >= MARGIN && s.ox + (c + 1) * CELL_W <= W - MARGIN;
+  const holes = s.critters.filter((q) => !q.alive && q.type !== 'mini' && inside(q.c) && !taken(q.c, q.r));
+  if (!holes.length) return;
   s.reserveIn = reserveGapFor(s.d);
   const k = s.reserves.shift()!;
-  const taken = (c: number, r: number) => s.critters.some((q) => q.alive && q.type !== 'mini' && q.c === c && q.r === r);
   // The lowest hole, as long as it leaves room to react; near the ground, the highest one.
-  const holes = s.critters.filter((q) => !q.alive && q.type !== 'mini' && !taken(q.c, q.r));
   const safe = holes.filter((q) => slotAt(s, q).y + CRITTER_R < LAND_Y - 100);
-  const r = safe.length ? Math.max(...safe.map((q) => q.r)) : Math.min(99, ...holes.map((q) => q.r));
-  const hole = holes.find((q) => q.r === r);
-  if (hole) Object.assign(k, { c: hole.c, r: hole.r });
+  const r = safe.length ? Math.max(...safe.map((q) => q.r)) : Math.min(...holes.map((q) => q.r));
+  const hole = holes.find((q) => q.r === r)!;
+  Object.assign(k, { c: hole.c, r: hole.r });
   k.dive = { x: slotAt(s, k).x, y: -CRITTER_R * 2, t: 0, back: true };
   s.critters.push(k);
   ev.reserve = true;
