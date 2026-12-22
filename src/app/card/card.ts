@@ -1,7 +1,8 @@
 import { telemetry } from '../../core/analytics';
 import { L, P } from '../../core/i18n';
 import { Rng } from '../../core/rng';
-import { getProfile, prefs, record, setLevel, stats, type Outcome } from '../../core/store';
+import type { Outcome } from '../../core/levelling';
+import { getProfile, prefs, record, seedHistory, stats } from '../../core/store';
 import {
   LEVEL_IDS,
   LEVEL_NAMES,
@@ -13,24 +14,32 @@ import {
   type Variant,
 } from '../../core/types';
 import { confetti } from '../../ui/confetti';
-import { cogIcon, h, s } from '../../ui/dom';
+import { cogIcon, h } from '../../ui/dom';
 import { helpButton } from '../../ui/help';
 import { levelTag, resultCard, starRow } from '../../ui/result';
-import { gameArt } from '../art';
+import { pickLevel, trackHelp } from '../choices';
 import { Clock } from './clock';
-import { fitBoard } from './fit';
+import { fitBoard, fitGate, fitHead } from './fit';
+import { glyph, pauseGate, readyGate } from './gate';
 import { FrameLoop } from './loop';
 import { PadView } from './pad';
+import { challengeButton, likelyRetry, verdict, type FixedRun } from './run-extras';
 import { openGameSettings } from './settings-sheet';
+import { sideways } from '../rotate';
+import { releaseArenas } from '../../kits/arena/arena';
 import { haptic, sfx } from '../../kits/sound/sound';
 
 export interface CardOptions {
   /** Games tab: fixed level (doesn't touch feed prefs), no auto-advance, "New level" instead of "Next". */
   lab?: boolean;
+  /** A daily run or a challenge (with `lab`, `level` and `seed`): this one level only, never another. */
+  fixed?: FixedRun;
   /** Start at this level instead of the game's current level. */
   level?: Difficulty | undefined;
   /** Play this exact seed on the first mount. */
   seed?: number | undefined;
+  /** No run is live on this card any more (paused, over, scrolled away): a good time for heavy work. */
+  onQuiet?: () => void;
 }
 
 /**
@@ -46,6 +55,12 @@ const RESULT_DELAY = 650;
 /** Keys the browser would use to scroll the feed. */
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ', 'PageUp', 'PageDown', 'Home', 'End']);
 
+/** Cards whose run was started and is neither finished nor left behind (it may be paused). */
+const openRuns = new Set<Card>();
+
+/** Whether reloading the page now would throw away a run the player means to come back to. */
+export const runOpen = () => openRuns.size > 0;
+
 /**
  * One arcade card: header (level, lives, score, help, settings), the game on its stage with the
  * start / pause gate over it, and the footer (status, result actions). Owns the run around the game:
@@ -53,8 +68,11 @@ const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 
  */
 export class Card {
   readonly el: HTMLElement;
+  private head!: HTMLElement;
   private stage!: HTMLElement;
   private gate!: HTMLElement;
+  /** What the gate shows, so it isn't rebuilt for nothing. */
+  private showing = '';
   private foot!: HTMLElement;
   private statusEl!: HTMLElement;
   private levelEl!: HTMLElement;
@@ -78,11 +96,21 @@ export class Card {
   private score = 0;
   /** The kind of level the game dealt (shown on the gate), if it named one. */
   private variant: Variant | null = null;
+  /** Keys down that the game knows about, by physical key: it gets their keyup when the run stops. */
+  private held = new Map<string, KeyboardEvent>();
+  /** The card's content while it's far off screen (see `sleep`). */
+  private parked: ChildNode[] | null = null;
   /** Bumped for every mount: callbacks from an older game instance are ignored. */
   private gen = 0;
   /** `gen` of the run already reported as left (scrolled past), so it's reported once. */
   private leftGen = -1;
   private seed = 0;
+  /** Finished runs of this very level before this one, plus one. */
+  private attempt = 1;
+  /** Run time at the player's first input (ms), for telemetry. */
+  private firstInput: number | null = null;
+  /** Time on screen since it was last reported. */
+  private shown = new Clock();
   private advanceTimer = 0;
   /** Pending result panel (shown a moment after the run ends); 0 once shown. */
   private resultTimer = 0;
@@ -121,6 +149,7 @@ export class Card {
     this.stage = h('div', { class: 'stage' });
     this.gate = h('div', { class: 'gate' });
     this.gate.addEventListener('click', () => this.go());
+    this.stage.addEventListener('pointerdown', () => this.noteInput(), true);
     this.statusEl = h('span', { class: 'status' });
     this.foot = h('footer', { class: 'card-foot' });
     const settings = h(
@@ -136,25 +165,69 @@ export class Card {
     );
     settings.addEventListener('click', () => this.openSettings());
     let resume = () => {};
-    const help = helpButton(this.def, { onOpen: () => (resume = this.pauseWhile()), onClose: () => resume() });
+    const help = helpButton(this.def, {
+      onOpen: () => {
+        trackHelp(this.def.id, 'card', this.phase);
+        resume = this.pauseWhile();
+      },
+      onClose: () => resume(),
+    });
     const pad = this.def.pad?.();
     this.pad = pad ? new PadView(pad, { key: (e) => this.padKey(e) }) : null;
-    this.el.replaceChildren(
-      h(
-        'header',
-        { class: 'card-head' },
-        h('div', { class: 'title' }, h('h2', null, this.def.name), this.levelEl),
-        h('div', { class: 'meta' }, this.livesEl, this.scoreEl, help, settings),
-      ),
-      this.stage,
-      ...(this.pad ? [this.pad.el] : []),
-      this.foot,
+    this.head = h(
+      'header',
+      { class: 'card-head' },
+      h('div', { class: 'title' }, h('h2', null, this.def.name), this.levelEl),
+      h('div', { class: 'meta' }, this.livesEl, this.scoreEl, help, settings),
     );
+    this.el.replaceChildren(this.head, this.stage, ...(this.pad ? [this.pad.el] : []), this.foot);
     this.resize.observe(this.stage);
+  }
+
+  /** Whether the level is dealt and in the page. */
+  get awake() {
+    return this.mounted && !this.parked;
+  }
+
+  /**
+   * The card is far off screen: take its content out of the page and free its canvas memory (about 12 MB
+   * a card on a phone). The empty article keeps its place, so the feed doesn't move. A level nobody
+   * started is dropped, to be dealt again from its seed; a paused or finished run keeps its game, so it
+   * comes back as it was.
+   */
+  sleep() {
+    if (this.parked || this.active) return;
+    if (this.mounted && this.phase === 'ready') {
+      this.gen++;
+      this.first = { level: this.level, seed: this.seed };
+      this.inst.destroy?.();
+      this.inst = {};
+      if (this.root) this.resize.unobserve(this.root);
+      this.root = null;
+      this.stage.replaceChildren();
+      this.mounted = false;
+    } else releaseArenas(this.el);
+    // The result panel has played its entrance: it must not replay it when it comes back.
+    this.el.classList.toggle('settled', this.done);
+    this.parked = [...this.el.childNodes];
+    this.el.replaceChildren();
+  }
+
+  /** Put the card's content back and deal its level if needed, before it comes on screen. */
+  wake() {
+    if (this.parked) this.el.append(...this.parked);
+    this.parked = null;
+    if (!this.mounted) this.mount();
+  }
+
+  /** The game's level changed while this untouched card slept: deal a new one instead of the old seed. */
+  forget() {
+    if (this.parked) this.first = null;
   }
 
   /** Pause while a sheet (help, settings) is open. Returns the function that puts things back. */
   private pauseWhile(): () => void {
+    this.stay(); // and don't move on behind it
     const was = this.phase === 'playing';
     if (was) this.pause();
     return () => {
@@ -168,11 +241,12 @@ export class Card {
       def: this.def,
       level: this.level,
       lab,
+      fixed: !!this.opts.fixed,
       done: this.done,
       pause: () => this.pauseWhile(),
       pickLevel: (v) => {
         if (lab) return this.mount({ level: v });
-        setLevel(this.def.id, v); // picking a level turns Auto off
+        pickLevel(this.def.id, v, 'card'); // picking a level turns Auto off
         this.mount(); // the feed also regenerates untouched upcoming cards
       },
       skip: () => this.finish('skipped'),
@@ -193,13 +267,15 @@ export class Card {
   private syncLives(count: number, max: number) {
     const left = Math.max(0, Math.min(max, count));
     const el = this.livesEl;
+    const first = el.hidden;
     const lost = el.dataset['left'] !== '' && left < Number(el.dataset['left']);
     el.dataset['left'] = String(left);
     el.hidden = false;
     el.setAttribute('aria-label', P(left, ['life left', 'lives left'], ['vie restante', 'vies restantes']));
-    // Up to five hearts in a row; more than that would crowd the header, so it becomes one heart and a count.
-    if (max > 5) el.replaceChildren(h('i', { class: left ? 'on' : '' }), h('b', null, `${left}`));
-    else el.replaceChildren(...Array.from({ length: max }, (_, i) => h('i', { class: i < left ? 'on' : '' })));
+    // A row of hearts, or the first one and a count: past five, or when there's no room (fitHead).
+    el.classList.toggle('many', max > 5);
+    el.replaceChildren(...Array.from({ length: max }, (_, i) => h('i', { class: i < left ? 'on' : '' })), h('b', null, `${left}`));
+    if (first) fitHead(this.head);
     if (lost) {
       bump(el);
       sfx('hurt');
@@ -210,13 +286,19 @@ export class Card {
   private syncScore(n: number) {
     const up = n > this.score;
     this.score = n;
+    const wider = String(n).length > (this.scoreVal.textContent?.length ?? 0);
     this.scoreVal.textContent = String(n);
+    if (wider) fitHead(this.head);
     if (up) bump(this.scoreEl);
   }
 
   /** Size the game to the space left between header and footer. */
   fit() {
+    // The header and the pad first: they can change the height left for the board.
+    fitHead(this.head);
+    this.pad?.fit();
     fitBoard(this.stage);
+    fitGate(this.gate);
   }
 
   /** Deal a level: a fresh game behind the start gate. */
@@ -226,19 +308,23 @@ export class Card {
     clearTimeout(this.advanceTimer);
     clearTimeout(this.resultTimer);
     this.resultTimer = 0;
+    openRuns.delete(this);
+    this.held.clear();
     this.pad?.releaseAll();
     this.loop.stop();
     this.clock.reset();
     this.inst.destroy?.();
     this.inst = {};
     this.level = launch?.level ?? (this.opts.lab && this.mounted ? this.level : prefs(this.def.id).level);
-    this.seed = launch?.seed ?? (Math.random() * 2 ** 32) >>> 0;
+    this.seed = launch?.seed ?? (this.opts.fixed ? this.seed : (Math.random() * 2 ** 32) >>> 0);
+    this.attempt = seedHistory(this.def.id, this.level, this.seed).tries + 1;
+    this.firstInput = null;
     this.mounted = true;
     this.phase = 'ready';
     this.score = 0;
     this.variant = null;
     this.scoreVal.textContent = '0';
-    this.el.classList.remove('is-cleared', 'is-lost', 'is-skipped');
+    this.el.classList.remove('is-cleared', 'is-lost', 'is-skipped', 'settled');
     this.livesEl.hidden = true;
     this.livesEl.dataset['left'] = '';
     this.statusEl.textContent = '';
@@ -270,6 +356,9 @@ export class Card {
     this.fit();
     this.inst.draw?.();
     this.syncGate();
+    // First visit: the header, pad and gate were measured in the fallback font.
+    const fonts = document.fonts as FontFaceSet | undefined;
+    if (fonts?.status === 'loading') void fonts.ready.then(() => gen === this.gen && this.fit());
   }
 
   /** Start or resume the run (the gate's tap, Space or Enter). */
@@ -279,16 +368,20 @@ export class Card {
       telemetry.track('game.start', this.trackAttrs());
       sfx('start');
     }
+    openRuns.add(this);
     this.phase = 'playing';
     this.syncGate();
   }
 
-  /** Pause a live run (scrolled away, a sheet, P / Esc). */
+  /** Pause a live run (scrolled away, a sheet, P / Esc, another window, the phone turned sideways). */
   pause() {
     if (this.phase !== 'playing') return;
     this.phase = 'paused';
+    this.releaseKeys();
     this.syncGate();
   }
+
+  private readonly onAway = () => this.pause();
 
   /** Run the loop and the clock only while the run is live and on screen; show the gate otherwise. */
   private syncGate() {
@@ -304,66 +397,38 @@ export class Card {
     this.gate.hidden = !show;
     this.pad?.el.classList.toggle('idle', !live);
     if (this.root) this.root.inert = !live;
-    if (show) this.gate.replaceChildren(this.phase === 'ready' ? this.readyGate() : this.pauseGate());
-  }
-
-  private readyGate() {
-    const best = stats(this.def.id).best[this.level];
-    const [two, three] = this.def.stars(this.level);
-    const goal = (label: string, value: number | string, cls = '') =>
-      h('span', { class: `gate-goal ${cls}`.trim() }, h('small', null, label), h('strong', null, value));
-    return h(
-      'div',
-      { class: 'gate-card ready' },
-      h('div', { class: 'gate-art' }, gameArt(this.def)),
-      h('p', { class: 'gate-name' }, this.def.name),
-      h('p', { class: 'gate-rules' }, this.def.rules),
-      this.variant
-        ? h(
-            'p',
-            { class: 'gate-variant' },
-            h('strong', null, this.variant.name),
-            this.variant.blurb ? h('span', null, this.variant.blurb) : null,
-          )
-        : null,
-      h(
-        'p',
-        { class: 'gate-goals' },
-        goal('★★', two, 'stars'),
-        goal('★★★', three, 'stars'),
-        best != null ? goal(L('Best', 'Record'), best, 'best') : null,
-      ),
-      h(
-        'p',
-        { class: 'gate-meta' },
-        LEVEL_NAMES[this.level],
-        ' · ',
-        L(`about ${fmtPar(this.def.par(this.level))}`, `environ ${fmtPar(this.def.par(this.level))}`),
-      ),
-      h('button', { type: 'button', class: 'btn primary gate-go' }, playGlyph(), L('Play', 'Jouer')),
-      h('p', { class: 'gate-hint' }, L('or press Space', 'ou appuyez sur Espace')),
-    );
-  }
-
-  private pauseGate() {
-    return h(
-      'div',
-      { class: 'gate-card paused' },
-      h('div', { class: 'gate-pause', 'aria-hidden': 'true' }, h('i'), h('i')),
-      h('p', { class: 'gate-title' }, L('Paused', 'Pause')),
-      h('p', { class: 'gate-meta' }, `${L('Score', 'Score')} ${this.score}`),
-      h('button', { type: 'button', class: 'btn primary gate-go' }, playGlyph(), L('Resume', 'Reprendre')),
-      h('p', { class: 'gate-hint' }, L('Space or Enter to resume', 'Espace ou Entrée pour reprendre')),
-    );
+    // Scrolling syncs the gate several times: only rebuild it for something new to show.
+    const { def, level, variant, score } = this;
+    const { fixed } = this.opts;
+    // On a fixed level, the score that matters is the one on that very level.
+    const best = fixed ? seedHistory(def.id, level, this.seed).best : stats(def.id).best[level];
+    const showing = !show ? '' : this.phase === 'ready' ? `${this.gen} ready ${best}` : `${this.gen} paused ${score}`;
+    if (show && showing !== this.showing) {
+      this.gate.replaceChildren(this.phase === 'ready' ? readyGate({ def, level, variant, best, fixed }) : pauseGate(score));
+      fitGate(this.gate);
+    }
+    this.showing = showing;
+    if (!live) this.opts.onQuiet?.();
   }
 
   setActive(on: boolean) {
     if (on === this.active) return;
     this.active = on;
-    if (!this.mounted) this.mount();
-    // Scrolling away (or hiding the tab) mid-run pauses: coming back shows the Resume gate.
-    if (!on && this.phase === 'playing') this.phase = 'paused';
-    if (on) this.fit();
+    if (on) {
+      this.wake();
+      this.shown.start();
+      // Another window can take the keyboard while this one stays visible: the keyup would be lost.
+      window.addEventListener('blur', this.onAway);
+      sideways.addEventListener('change', this.onAway);
+      this.fit();
+    } else {
+      this.shown.stop();
+      this.stopWatching();
+      // Someone who left the result on their own isn't waiting to be moved on.
+      clearTimeout(this.advanceTimer);
+      // Scrolling away (or hiding the tab) mid-run pauses: coming back shows the Resume gate.
+      this.pause();
+    }
     this.syncGate();
     if (!on) {
       const f = document.activeElement as HTMLElement | null;
@@ -387,21 +452,33 @@ export class Card {
       this.pause();
       return true;
     }
-    if (this.inst.onKey?.(e)) return true;
+    if (this.send(e)) return true;
     // A live run owns the scroll keys: a stray arrow or Space must not scroll the feed away mid-run.
     return SCROLL_KEYS.has(e.key);
   }
 
-  /**
-   * A key from the on-screen pad. Before the run (or while paused) a press starts it, like Space. A
-   * release always reaches a run that isn't over, so a button let go while paused doesn't stay held.
-   */
+  /** A key from the on-screen pad. Before the run (or while paused) a press starts it, like Space. */
   private padKey(e: KeyboardEvent) {
-    if (e.type === 'keydown') {
-      if (this.phase === 'ready' || this.phase === 'paused') {
-        if (!e.repeat) this.go();
-      } else if (this.phase === 'playing') this.inst.onKey?.(e);
-    } else if (this.phase !== 'over') this.inst.onKey?.(e);
+    if (e.type === 'keydown' && (this.phase === 'ready' || this.phase === 'paused')) {
+      if (!e.repeat) this.go();
+    } else if (this.phase === 'playing') this.send(e);
+  }
+
+  /** Hand a key to the game, noting what's down. A keyup it never saw the press of stops here. */
+  private send(e: KeyboardEvent): boolean {
+    const id = e.code || e.key.toLowerCase();
+    this.noteInput();
+    if (e.type === 'keydown') this.held.set(id, e);
+    else if (!this.held.delete(id)) return false;
+    return !!this.inst.onKey?.(e);
+  }
+
+  /** The run stopped: let go of every held key, so nothing keeps moving by itself after a resume. */
+  private releaseKeys() {
+    const down = [...this.held.values()];
+    this.held.clear();
+    this.pad?.releaseAll();
+    for (const e of down) this.inst.onKey?.(new KeyboardEvent('keyup', { key: e.key, code: e.code }));
   }
 
   private trackAttrs() {
@@ -409,23 +486,53 @@ export class Card {
       'game.id': this.def.id,
       'game.difficulty': this.level,
       'game.difficulty_name': LEVEL_IDS[this.level],
-      'game.mode': this.opts.lab ? 'lab' : 'feed',
+      'game.mode': this.opts.fixed?.kind ?? (this.opts.lab ? 'lab' : 'feed'),
+      'game.seed': this.seed,
+      'game.attempt': this.attempt,
       'game.variant': this.variant?.id ?? '',
     };
   }
 
-  /** The feed scrolled away from a started run that isn't over. Reported once per run. */
+  private noteInput() {
+    if (this.phase === 'playing') this.firstInput ??= Math.round(this.clock.time());
+  }
+
+  /** Report how long the card was on screen, since the last report. */
+  reportShown() {
+    const ms = this.shown.time();
+    const on = this.shown.running;
+    this.shown.reset();
+    if (on) this.shown.start();
+    if (ms >= 1) telemetry.track('card.shown', { ...this.trackAttrs(), 'card.shown_ms': Math.round(ms), 'card.phase': this.phase });
+  }
+
+  /** The feed scrolled away. A started run that isn't over counts as given up, once (see core/levelling.ts). */
   left() {
+    this.reportShown();
+    openRuns.delete(this);
     if (!this.mounted || this.phase === 'ready' || this.done || this.leftGen === this.gen) return;
     this.leftGen = this.gen;
-    telemetry.track('game.leave', { ...this.trackAttrs(), 'game.duration_ms': Math.round(this.clock.time()), 'game.score': this.score });
+    const ms = Math.round(this.clock.time());
+    telemetry.track('game.leave', { ...this.trackAttrs(), 'game.duration_ms': ms, 'game.score': this.score });
+    record(this.def.id, { d: this.level, o: 'left', score: this.score, stars: 0, ms, seed: this.seed });
+  }
+
+  /** Where the run was played, for the profile: only feed and Games-tab runs move a level. */
+  private origin() {
+    const kind = this.opts.fixed?.kind;
+    return {
+      ...(this.opts.lab && { lb: true as const }),
+      ...(kind === 'daily' && { dy: true as const }),
+      ...(kind === 'challenge' && { ch: true as const }),
+    };
   }
 
   private finish(o: Outcome) {
     if (this.done) return;
     const prev = this.phase;
-    this.pad?.releaseAll();
+    openRuns.delete(this);
     this.phase = 'over';
+    this.releaseKeys();
     this.syncGate();
     this.gate.hidden = true;
     const ms = Math.round(this.clock.time());
@@ -435,7 +542,7 @@ export class Card {
     const res =
       prev === 'ready' && o === 'skipped'
         ? null
-        : record(this.def.id, { d: this.level, o, score: this.score, stars, ms, ...(this.opts.lab ? { lb: true as const } : {}) });
+        : record(this.def.id, { d: this.level, o, score: this.score, stars, ms, seed: this.seed, ...this.origin() });
     if (res)
       telemetry.track('game.result', {
         ...this.trackAttrs(),
@@ -443,9 +550,12 @@ export class Card {
         'game.score': this.score,
         'game.stars': stars,
         'game.duration_ms': ms,
+        'game.first_input_ms': this.firstInput,
+        'game.par_ms': this.def.par(this.level) * 1000,
         'game.personal_best': !!res.best,
         'game.level_change': res.levelChange ? res.levelChange.to - res.levelChange.from : 0,
       });
+    if (o !== 'skipped') this.opts.fixed?.onResult?.({ score: this.score, stars });
     this.el.classList.add(`is-${o}`);
     if (cleared) sfx('win');
     else if (o === 'lost') {
@@ -471,7 +581,11 @@ export class Card {
   private showResult(o: Outcome, res: ReturnType<typeof record> | null, stars: Stars, ms: number) {
     const cleared = o === 'cleared';
     const st = stats(this.def.id);
-    const advance = !this.opts.lab && cleared && getProfile().autoAdvance;
+    const { fixed, lab } = this.opts;
+    const goals = this.def.stars(this.level);
+    const here = seedHistory(this.def.id, this.level, this.seed);
+    const retry = likelyRetry({ stars, score: this.score, goals, tries: this.attempt });
+    const advance = this.active && !lab && cleared && getProfile().autoAdvance && !retry;
     const advanceMs = res?.best || res?.firstClear || res?.levelChange ? 3600 : 2800;
     const levelUp = res?.levelChange && { up: res.levelChange.to > res.levelChange.from, to: LEVEL_NAMES[res.levelChange.to] };
     const panel = resultCard({
@@ -484,8 +598,14 @@ export class Card {
       best: st.best[this.level],
       newBest: !!res?.best,
       firstClear: cleared && !!res?.firstClear,
-      goals: this.def.stars(this.level),
+      goals,
       clears: st.cleared,
+      here: here.tries > 1 ? here.best : undefined,
+      verdict: fixed?.target == null ? undefined : verdict(this.score, fixed.target),
+      extra:
+        fixed?.kind === 'daily' || !this.score
+          ? undefined
+          : challengeButton(this.def, this.level, this.seed, Math.max(this.score, here.best ?? 0), () => this.stay()),
       levelUp,
       advanceMs: advance ? advanceMs : undefined,
     });
@@ -497,7 +617,7 @@ export class Card {
       if (!pressed) return;
       pressed = false;
       panel.classList.toggle('peek');
-      clearTimeout(this.advanceTimer);
+      this.stay();
     });
     this.stage.append(panel);
     if (cleared && (stars === 3 || res?.best || res?.firstClear)) {
@@ -523,9 +643,9 @@ export class Card {
         ),
         h(
           'button',
-          { type: 'button', class: 'btn primary next', onclick: () => this.onNext(this) },
-          this.opts.lab ? L('New level', 'Nouveau niveau') : L('Next', 'Suivant'),
-          this.opts.lab ? glyph('M5 12h14', 'M13 6l6 6-6 6') : glyph('M12 5v14', 'M6 13l6 6 6-6'),
+          { type: 'button', class: 'btn primary next', onclick: () => (fixed ? fixed.next.go() : this.onNext(this)) },
+          fixed ? fixed.next.label() : lab ? L('New level', 'Nouveau niveau') : L('Next', 'Suivant'),
+          lab ? glyph('M5 12h14', 'M13 6l6 6-6 6') : glyph('M12 5v14', 'M6 13l6 6 6-6'),
         ),
       ),
     );
@@ -535,7 +655,20 @@ export class Card {
     }
   }
 
+  /** Don't move on by itself. The panel's draining bar goes with it. */
+  private stay() {
+    clearTimeout(this.advanceTimer);
+    this.stage.querySelector('.win-advance')?.remove();
+  }
+
+  private stopWatching() {
+    window.removeEventListener('blur', this.onAway);
+    sideways.removeEventListener('change', this.onAway);
+  }
+
   destroy() {
+    openRuns.delete(this);
+    this.stopWatching();
     clearTimeout(this.advanceTimer);
     clearTimeout(this.resultTimer);
     this.loop.stop();
@@ -544,15 +677,6 @@ export class Card {
     this.gen++;
   }
 }
-
-/** A typical run length, rounded for the start gate: "45 s", "2 min". */
-const fmtPar = (sec: number) => (sec < 90 ? `${Math.round(sec / 5) * 5 || sec} s` : `${Math.round(sec / 60)} min`);
-
-/** Small stroked icon for buttons (24×24 paths, currentColor). */
-const glyph = (...paths: string[]) =>
-  s('svg', { viewBox: '0 0 24 24', class: 'btn-icon', 'aria-hidden': 'true' }, ...paths.map((d) => s('path', { d })));
-const playGlyph = () =>
-  s('svg', { viewBox: '0 0 24 24', class: 'btn-icon fill', 'aria-hidden': 'true' }, s('path', { d: 'M8 5.5v13l10.5-6.5z' }));
 
 /** Replay the little "bump" animation on a counter that just changed. */
 function bump(el: HTMLElement) {

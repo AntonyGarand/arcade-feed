@@ -99,13 +99,15 @@ export function comboPop(fx: Fx, x: number, y: number, count: number, color: str
 }
 
 /**
- * A milestone reached: a banner across the field (the hype word, or `title`), with `sub` under it
- * (what it unlocked: "Multiball!", "Points ×2"), a flash, a shake and a fanfare.
+ * A milestone reached: a tag at the top edge of the field (the hype word, or `title`) with what it
+ * unlocked (`sub`: "Multiball!", "Points ×2") and a fanfare. It comes in the middle of the action, so it
+ * stays out of the way: a faint flash, and a small shake only for the rare high milestones. The big
+ * `fx.banner` is for breaks in play (a new wave, a boss).
  */
 export function comboTier(fx: Fx, tier: number, color: string, sub = '', title = tierWord(tier)) {
-  fx.banner(title, color, sub, 1.3 + Math.min(0.6, tier * 0.1));
-  fx.flash(color, 0.12 + Math.min(0.18, tier * 0.04), 0.35);
-  fx.shake(2 + tier, 0.25);
+  fx.strip(title, color, sub, 1.1 + Math.min(0.3, tier * 0.05));
+  fx.flash(color, 0.06 + Math.min(0.06, tier * 0.015), 0.3);
+  if (tier >= 4) fx.shake(2, 0.2);
   sfx('power', { pitch: Math.min(7, (tier - 1) * 2) });
   if (tier >= 2) haptic(30 + tier * 10);
 }

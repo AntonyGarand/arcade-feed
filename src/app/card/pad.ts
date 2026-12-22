@@ -42,6 +42,9 @@ const dpad = (): PadButton[] => [
 const REPEAT_DELAY = 260;
 const REPEAT_EVERY = 70;
 
+/** Ways to save width, tried in order until the buttons fit the card (styles/arcade.css). */
+const SQUEEZE = ['', 'tight', 'tight icons-side', 'tight icons-side icons-main'];
+
 export interface PadHandlers {
   /** A button went down (`repeat` for auto-repeat while held) or up. */
   key: (e: KeyboardEvent) => void;
@@ -119,5 +122,24 @@ export class PadView {
       group('right', pad.right),
     );
     this.releaseAll = () => releases.forEach((r) => r());
+  }
+
+  /**
+   * Make the buttons fit the card's width: tighter first, then the side buttons lose their label, then
+   * the main one. Every button has an icon, and its label stays as its name and tooltip.
+   */
+  fit() {
+    const [left, right] = this.el.children as unknown as [HTMLElement, HTMLElement];
+    const room = this.el.clientWidth - 3; // less the padding for the shadow
+    if (!room) return;
+    const fits = () => {
+      const last = right.offsetWidth ? right : left;
+      return last.offsetLeft + last.offsetWidth - this.el.offsetLeft <= room;
+    };
+    this.el.classList.remove('tight', 'icons-side', 'icons-main');
+    for (const step of SQUEEZE) {
+      if (step) this.el.classList.add(...step.split(' '));
+      if (fits()) return;
+    }
   }
 }

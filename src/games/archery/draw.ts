@@ -35,6 +35,39 @@ export function drawWall(arena: Arena, g: CanvasRenderingContext2D, s: State) {
   }
 }
 
+/** The overhang: a leafy band whose lower edge stops arrows, shaded all the way up (it blocks the sky). */
+export function drawRoof(arena: Arena, g: CanvasRenderingContext2D, s: State) {
+  const rf = s.roof;
+  if (!rf) return;
+  const c = arena.colors;
+  const leaf = mix(c.p[7], c.coal, 0.25);
+  const w = rf.x1 - rf.x0;
+  g.globalAlpha = 0.22;
+  g.fillStyle = leaf;
+  g.fillRect(rf.x0, 0, w, rf.y - 20);
+  g.globalAlpha = 1;
+  g.fillStyle = leaf;
+  g.strokeStyle = c.ink;
+  g.lineWidth = arena.lw * 0.7;
+  g.beginPath();
+  g.moveTo(rf.x0, rf.y - 26);
+  const n = Math.max(2, Math.round(w / 18));
+  for (let i = 0; i <= n; i++) g.lineTo(rf.x0 + (i * w) / n, rf.y - 26 - (i % 2) * 5);
+  for (let i = n; i >= 0; i--) {
+    const x = rf.x0 + (i * w) / n;
+    g.quadraticCurveTo(x + w / n / 2, rf.y + 4, x, rf.y - 2);
+  }
+  g.closePath();
+  g.fill();
+  g.stroke();
+  g.fillStyle = arena.tone(leaf).hi;
+  for (let i = 0; i < n; i++) {
+    g.beginPath();
+    g.ellipse(rf.x0 + ((i + 0.5) * w) / n, rf.y - 14, 4, 2.5, 0.4, 0, Math.PI * 2);
+    g.fill();
+  }
+}
+
 /** Balloons rising on a string, with a shine. */
 export function drawBalloons(arena: Arena, g: CanvasRenderingContext2D, s: State) {
   const c = arena.colors;

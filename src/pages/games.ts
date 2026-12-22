@@ -1,7 +1,9 @@
 import { helpButton } from '../ui/help';
 import { L, P } from '../core/i18n';
 import { CATEGORIES, type CategoryId } from '../core/categories';
-import { prefs, setLevel, setWeight, stats } from '../core/store';
+import { prefs, setWeight, stats } from '../core/store';
+import { pickLevel, trackHelp } from '../app/choices';
+import { ALIASES } from './aliases';
 import { LEVELS, LEVEL_NAMES, type GameDef } from '../core/types';
 import { cogIcon, h, s, segmented } from '../ui/dom';
 import { openSheet } from '../ui/sheet';
@@ -10,6 +12,20 @@ import { weightChoices } from '../app/card/settings-sheet';
 import { categoryIcon, gameArt } from '../app/art';
 
 let filter: CategoryId | 'all' = 'all';
+let query = '';
+
+/** Lowercase, without accents, for the search. */
+const fold = (str: string) => str.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+/** Whether every word of the search starts a word of the game's name, rules, category or other names. */
+export function matches(d: GameDef, search: string): boolean {
+  const cat = CATEGORIES.find((c) => c.id === d.category)?.name ?? '';
+  const words = fold(`${d.name} ${d.id} ${d.rules} ${cat} ${ALIASES[d.id] ?? ''}`).split(/[^a-z0-9]+/);
+  return fold(search)
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .every((q) => words.some((w) => w.startsWith(q)));
+}
 
 const playIcon = () =>
   s('svg', { viewBox: '0 0 24 24', class: 'play-icon', 'aria-hidden': 'true' }, s('path', { d: 'M8 5.5v13l10.5-6.5z' }));
@@ -31,7 +47,7 @@ export function renderGames(el: HTMLElement, defs: GameDef[]) {
           [{ label: 'Auto', value: 0 }, ...LEVELS.map((l) => ({ label: LEVEL_NAMES[l], value: l }))],
           p.manual ? p.level : 0,
           (v) => {
-            setLevel(d.id, v === 0 ? 'auto' : v);
+            pickLevel(d.id, v === 0 ? 'auto' : v, 'games');
             drawLevel();
           },
           { class: 'seg wrap', 'aria-label': L('Difficulty', 'Difficulté') },
@@ -92,7 +108,7 @@ export function renderGames(el: HTMLElement, defs: GameDef[]) {
         h(
           'span',
           { class: 'tile-tools' },
-          helpButton(d, { quiet: true }),
+          helpButton(d, { quiet: true, onOpen: () => trackHelp(d.id, 'games') }),
           h(
             'button',
             {
@@ -124,23 +140,56 @@ export function renderGames(el: HTMLElement, defs: GameDef[]) {
   };
 
   const cats = CATEGORIES.map((c) => ({ ...c, games: defs.filter((d) => d.category === c.id) })).filter((c) => c.games.length);
-  const shown = filter === 'all' ? cats : cats.filter((c) => c.id === filter);
   const chip = (id: CategoryId | 'all', label: string, n: number) =>
     h(
       'button',
       {
         type: 'button',
-        class: `chip-filter ${filter === id ? 'on' : ''}`.trim(),
-        'aria-pressed': String(filter === id),
+        class: 'chip-filter',
+        'data-cat': id,
         onclick: () => {
           filter = id;
-          rerender();
+          query = search.value = '';
+          show();
         },
       },
       categoryIcon(id),
       label,
       h('span', { class: 'chip-n' }, n),
     );
+  // The chips and the search hide tiles in place, so typing never rebuilds the page or loses focus. A
+  // search looks through every category.
+  const tiles = new Map(defs.map((d) => [d, tile(d)]));
+  const search = h('input', {
+    class: 'input search',
+    type: 'search',
+    value: query,
+    placeholder: L('Search games', 'Chercher un jeu'),
+    autocomplete: 'off',
+    spellcheck: 'false',
+    enterkeyhint: 'search',
+    'aria-label': L('Search games', 'Chercher un jeu'),
+    oninput: () => {
+      query = search.value;
+      show();
+    },
+  });
+  const noMatch = h('p', { class: 'muted no-match', role: 'status' });
+  const show = () => {
+    const q = query.trim();
+    const cat = q ? 'all' : filter;
+    let n = 0;
+    for (const [d, t] of tiles) {
+      t.hidden = !(q ? matches(d, q) : cat === 'all' || d.category === cat);
+      if (!t.hidden) n++;
+    }
+    for (const sec of el.querySelectorAll<HTMLElement>('section.cat')) sec.hidden = !sec.querySelector('.lab-tile:not([hidden])');
+    for (const b of el.querySelectorAll<HTMLElement>('.chip-filter')) {
+      b.classList.toggle('on', b.dataset['cat'] === cat);
+      b.setAttribute('aria-pressed', String(b.dataset['cat'] === cat));
+    }
+    noMatch.textContent = n ? '' : L(`No game matches “${q}”.`, `Aucun jeu ne correspond à « ${q} ».`);
+  };
   const starsWon = defs.reduce((n, d) => n + (stats(d.id).stars[prefs(d.id).level] ?? 0), 0);
 
   el.replaceChildren(
@@ -167,26 +216,27 @@ export function renderGames(el: HTMLElement, defs: GameDef[]) {
           `${P(defs.length, ['game', 'games'], ['jeu', 'jeux'])}. Touchez un jeu pour jouer un niveau. La roue dentée règle son niveau et sa fréquence dans l’onglet Fil.`,
         ),
       ),
-      cats.length > 1
-        ? h(
-            'div',
-            { class: 'games-bar' },
-            h(
-              'div',
-              { class: 'filters', role: 'toolbar', 'aria-label': L('Categories', 'Catégories') },
-              chip('all', L('All', 'Tous'), defs.length),
-              ...cats.map((c) => chip(c.id, c.name, c.games.length)),
-            ),
-          )
-        : null,
-      ...shown.map((c) =>
+      h(
+        'div',
+        { class: 'games-bar' },
+        search,
+        h(
+          'div',
+          { class: 'filters', role: 'toolbar', 'aria-label': L('Categories', 'Catégories') },
+          chip('all', L('All', 'Tous'), defs.length),
+          ...cats.map((c) => chip(c.id, c.name, c.games.length)),
+        ),
+      ),
+      noMatch,
+      ...cats.map((c) =>
         h(
           'section',
           { class: 'cat', id: `cat-${c.id}` },
           h('h3', null, categoryIcon(c.id), c.name, h('span', { class: 'cat-blurb' }, c.blurb)),
-          h('div', { class: 'lab-grid' }, ...c.games.map(tile)),
+          h('div', { class: 'lab-grid' }, ...c.games.map((d) => tiles.get(d)!)),
         ),
       ),
     ),
   );
+  show();
 }

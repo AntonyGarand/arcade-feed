@@ -1,7 +1,7 @@
 /**
  * Cheap game juice for an arena: particle bursts, expanding rings, floating "+score" text, screen shake
  * and a full-field flash. Everything lives in fixed pools (no allocation per frame), runs on the game's
- * `dt`, and tones itself down under prefers-reduced-motion (no shake, fewer particles, softer flashes).
+ * `dt`, and tones itself down under prefers-reduced-motion (no shake or slides, fewer particles, softer flashes).
  *
  * Visual only: it uses Math.random, never the level's seeded rng.
  */
@@ -77,6 +77,7 @@ export class Fx {
   private flashA = 0;
   private flashColor = '';
   private ban = { t: 1, max: 1, str: '', sub: '', color: '' };
+  private tag = { t: 1, max: 1, str: '', sub: '', color: '' };
   /** Current shake offset in world units (applied by `Arena.begin`). */
   sx = 0;
   sy = 0;
@@ -94,6 +95,7 @@ export class Fx {
       this.shakeT > 0 ||
       this.flashT > 0 ||
       this.ban.t < this.ban.max ||
+      this.tag.t < this.tag.max ||
       this.rings.some((r) => r.live) ||
       this.texts.some((t) => t.live)
     );
@@ -154,11 +156,20 @@ export class Fx {
   }
 
   /**
-   * A big headline across the middle of the field ("FRENZY!", "Boss wave") with an optional smaller
-   * line under it: slides in, holds, fades. One at a time; a new one replaces the old.
+   * A big headline across the middle of the field ("Boss wave") with an optional smaller line under it:
+   * slides in, holds, fades. It hides the action, so keep it for breaks in play (a wave starting, a boss
+   * arriving); anything that fires mid-action goes in `strip`. One at a time; a new one replaces the old.
    */
   banner(str: string, color: string, sub = '', life = 1.5) {
     Object.assign(this.ban, { t: 0, max: life, str, sub, color });
+  }
+
+  /**
+   * A small tag at the top edge of the field ("Great! Points ×2"): news that comes in the middle of the
+   * action (a combo milestone, a power-up) without covering it. One at a time, a new one replaces the old.
+   */
+  strip(str: string, color: string, sub = '', life = 1.4) {
+    Object.assign(this.tag, { t: 0, max: life, str, sub, color });
   }
 
   /** Shake the whole field by up to `amp` world units for `s` seconds (skipped under reduced motion). */
@@ -182,6 +193,7 @@ export class Fx {
     this.n = 0;
     this.shakeT = this.flashT = 0;
     this.ban.t = this.ban.max;
+    this.tag.t = this.tag.max;
     this.sx = this.sy = 0;
     for (const r of this.rings) r.live = false;
     for (const t of this.texts) t.live = false;
@@ -202,7 +214,7 @@ export class Fx {
     }
     for (const r of this.rings) if (r.live && (r.t += dt) >= r.max) r.live = false;
     for (const t of this.texts) if (t.live && (t.t += dt) >= t.max) t.live = false;
-    if (this.ban.t < this.ban.max) this.ban.t = Math.min(this.ban.max, this.ban.t + dt);
+    for (const b of [this.ban, this.tag]) if (b.t < b.max) b.t = Math.min(b.max, b.t + dt);
     if (this.flashT > 0) this.flashT = Math.max(0, this.flashT - dt);
     if (this.shakeT > 0) {
       this.shakeT = Math.max(0, this.shakeT - dt);
@@ -282,6 +294,7 @@ export class Fx {
       g.fillText(t.str, t.x, y);
     }
     if (this.ban.t < this.ban.max) this.drawBanner(g, host, w, h);
+    if (this.tag.t < this.tag.max) this.drawStrip(g, host, w, h);
     g.textBaseline = 'alphabetic';
     if (this.flashT > 0) {
       g.globalAlpha = this.flashA * (this.flashT / this.flashMax);
@@ -309,9 +322,12 @@ export class Fx {
     g.fillRect(-20, cy - band / 2, w + 40, Math.max(1.5, size * 0.08));
     g.fillRect(-20, cy + band / 2 - Math.max(1.5, size * 0.08), w + 40, Math.max(1.5, size * 0.08));
     g.globalAlpha = 1 - out;
-    // Slide in from the left with a little overshoot, drift on, slide out to the right.
+    // Slide in from the left with a little overshoot, drift on, slide out to the right (reduced motion:
+    // fade in and out in place).
     const e = inn < 1 ? 1 - (1 - inn) ** 3 * (1 + 2.2 * inn) : 1;
-    const x = w / 2 + (1 - e) * -w * 0.6 + out * w * 0.4 + (f - 0.5) * size * 0.4;
+    const calm = this.calm;
+    if (calm) g.globalAlpha = inn * (1 - out);
+    const x = calm ? w / 2 : w / 2 + (1 - e) * -w * 0.6 + out * w * 0.4 + (f - 0.5) * size * 0.4;
     const y = b.sub ? cy - size * 0.32 : cy;
     g.font = `900 ${size.toFixed(1)}px ${host.family}`;
     g.lineWidth = Math.max(2, size * 0.2);
@@ -324,6 +340,54 @@ export class Fx {
       g.font = `700 ${s2.toFixed(1)}px ${host.family}`;
       g.fillStyle = host.colors.fg;
       g.fillText(b.sub, x, cy + size * 0.55);
+    }
+    g.restore();
+  }
+
+  private drawStrip(g: CanvasRenderingContext2D, host: FxHost, w: number, h: number) {
+    g.save();
+    g.setTransform(g.canvas.width / w, 0, 0, g.canvas.height / h, 0, 0);
+    const b = this.tag;
+    const f = b.t / b.max;
+    const inn = Math.min(1, b.t / 0.16);
+    const out = f > 0.75 ? (f - 0.75) / 0.25 : 0;
+    const gap = b.sub ? 0.45 : 0;
+    // One line of text, shrunk if the title and what it unlocked don't fit the width.
+    let size = Math.min(w, h) * 0.044;
+    const font = (px: number, weight: number) => `${weight} ${px.toFixed(1)}px ${host.family}`;
+    g.font = font(size, 900);
+    let w1 = g.measureText(b.str).width;
+    g.font = font(size * 0.86, 700);
+    let w2 = b.sub ? g.measureText(b.sub).width : 0;
+    const k = Math.min(1, (w * 0.9) / (w1 + w2 + size * (gap + 1.2)));
+    size *= k;
+    w1 *= k;
+    w2 *= k;
+    const tw = w1 + w2 + size * gap;
+    const pw = tw + size * 1.2;
+    const ph = size * 1.45;
+    // Hangs from the top edge: drops in, slips back out (reduced motion: fades in place).
+    const y = this.calm ? 0 : -ph * Math.max((1 - inn) ** 2, out ** 2);
+    g.globalAlpha = 0.9 * (this.calm ? inn * (1 - out) : 1);
+    g.beginPath();
+    g.roundRect((w - pw) / 2, y - size, pw, ph + size, size * 0.4);
+    g.fillStyle = host.colors.cell;
+    g.fill();
+    g.strokeStyle = host.colors.ink;
+    g.lineWidth = size * 0.12;
+    g.stroke();
+    // The game's colour as a rule along the bottom: text in it would be too faint on a light surface.
+    g.fillStyle = b.color;
+    g.fillRect((w - pw) / 2 + size * 0.4, y + ph - size * 0.2, pw - size * 0.8, size * 0.14);
+    g.textAlign = 'left';
+    g.fillStyle = host.colors.fg;
+    g.font = font(size, 900);
+    const x = (w - tw) / 2;
+    const ty = y + ph * 0.46;
+    g.fillText(b.str, x, ty);
+    if (b.sub) {
+      g.font = font(size * 0.86, 700);
+      g.fillText(b.sub, x + w1 + size * gap, ty);
     }
     g.restore();
   }

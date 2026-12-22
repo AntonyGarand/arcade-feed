@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { Rng } from '../src/core/rng';
 import { LEVELS, starsFor, type Difficulty } from '../src/core/types';
 import { kindsAt } from '../src/core/variety';
+import { _setLocaleForTests } from '../src/core/i18n';
 import { chain } from '../src/games/chain';
+import { PACK } from '../src/games/chain/pack';
 import {
   aimAt,
   COIN_POINTS,
@@ -34,6 +36,13 @@ import {
   type KindId,
   type Pop,
   type State,
+  type TwistId,
+  CHAMELEON_S,
+  packAt,
+  TWIST_FROM,
+  TWISTS,
+  twistsFor,
+  visible,
 } from '../src/games/chain/rules';
 import { mountGame, type Mounted } from './support/mount';
 
@@ -72,8 +81,16 @@ interface Shot {
  * where the loaded (or, with `swaps`, the next) colour makes the biggest run; with nothing worth a pair,
  * it shoots into empty space to be dealt another colour.
  */
-function autopilot(d: Difficulty, seed: number, think = 0.45, swaps = true, kind?: KindId) {
-  const s = createLevel(d, new Rng(seed), kind);
+function autopilot(d: Difficulty, seed: number, think = 0.45, swaps = true, kind?: KindId, twist?: TwistId | null, layout?: string) {
+  return pilot(createLevel(d, new Rng(seed), kind, layout ? { twist, layout } : { twist }), think, swaps);
+}
+
+/**
+ * `wobble`: a human-like hand, off by up to this many radians on each shot (from its own seeded rng,
+ * so the run stays deterministic).
+ */
+function pilot(s: State, think = 0.45, swaps = true, wobble = 0) {
+  const hand = new Rng(7);
   const shots: Shot[] = [];
   let wait = 1;
   let top = 0;
@@ -85,7 +102,7 @@ function autopilot(d: Difficulty, seed: number, think = 0.45, swaps = true, kind
       for (const swap of swaps ? [false, true] : [false]) {
         const k = swap ? s.next : s.cur;
         for (const m of s.chain) {
-          if (m.p < 0 || m.p > s.track.length) continue;
+          if (!visible(s, m)) continue;
           const at = pointAt(s.track, m.p);
           const aim = Math.atan2(at.y - SHOOTER.y, at.x - SHOOTER.x);
           const v = rate(s, aim, k) - (swap ? 0.5 : 0);
@@ -102,7 +119,7 @@ function autopilot(d: Difficulty, seed: number, think = 0.45, swaps = true, kind
         }
       shots.push({ frame: n, ...pick });
       if (pick.swap) swapNext(s);
-      s.aim = pick.aim;
+      s.aim = pick.aim + (hand.next() * 2 - 1) * wobble;
       shoot(s);
       wait = think;
     }
@@ -140,11 +157,11 @@ describe('chain rules', () => {
       expect(coloursFor(d)).toBeGreaterThanOrEqual(coloursFor(lo));
       expect(speedFor(d)).toBeGreaterThan(speedFor(lo));
       expect(turnsFor(d)).toBeLessThan(turnsFor(lo));
-      expect(createLevel(d, new Rng(1)).track.length).toBeLessThan(createLevel(lo, new Rng(1)).track.length);
+      expect(createLevel(d, new Rng(1), 'classic').track.length).toBeLessThan(createLevel(lo, new Rng(1), 'classic').track.length);
     }
     expect(coloursFor(5)).toBeGreaterThan(coloursFor(1));
     for (const d of LEVELS) {
-      const s = createLevel(d, new Rng(d));
+      const s = createLevel(d, new Rng(d), 'classic', { twist: null });
       expect(s.chain.length).toBe(countFor(d));
       expect(present(s.chain).every((k) => k >= 0 && k < coloursFor(d))).toBe(true);
       // The shooter only deals colours that are in the chain.
@@ -155,32 +172,36 @@ describe('chain rules', () => {
     }
   });
 
-  it('keeps the spiral inside the field, its loops apart and clear of the shooter', () => {
-    for (const d of LEVELS)
-      for (const seed of [1, 2, 3]) {
-        const { pts, length } = createLevel(d, new Rng(seed)).track;
-        expect(length).toBeGreaterThan(800);
-        const n = pts.length / 2;
-        let edge = Infinity;
-        let core = Infinity;
-        let loops = Infinity;
-        for (let i = 0; i < n; i++) {
-          const x = pts[i * 2];
-          const y = pts[i * 2 + 1];
-          edge = Math.min(edge, x, W - x, y, H - y);
-          core = Math.min(core, Math.hypot(x - SHOOTER.x, y - SHOOTER.y));
-          // Points far apart along the track are far apart on screen: marbles of two loops never overlap.
-          for (let j = i + 60; j < n; j += 3) loops = Math.min(loops, Math.hypot(pts[j * 2] - x, pts[j * 2 + 1] - y));
-        }
-        expect(edge, `${d}/${seed}`).toBeGreaterThanOrEqual(R);
-        expect(core, `${d}/${seed}`).toBeGreaterThan(2 * R + 10);
-        expect(loops, `${d}/${seed}`).toBeGreaterThan(2 * R + 4);
+  it('keeps every track inside the field, its loops apart and clear of the shooter (spirals and hand-made)', () => {
+    const tracks = [
+      ...LEVELS.flatMap((d) => [1, 2, 3].map((seed) => ({ d, seed, kind: 'classic' as KindId, layout: '' }))),
+      ...[3, 5].map((d) => ({ d, seed: 4, kind: 'outward' as KindId, layout: '' })),
+      ...PACK.map((p) => ({ d: p.min, seed: 1, kind: 'pack' as KindId, layout: p.id })),
+    ];
+    for (const { d, seed, kind, layout } of tracks) {
+      const { pts, length } = createLevel(d as Difficulty, new Rng(seed), kind, layout ? { layout } : {}).track;
+      expect(length).toBeGreaterThan(800);
+      const n = pts.length / 2;
+      let edge = Infinity;
+      let core = Infinity;
+      let loops = Infinity;
+      for (let i = 0; i < n; i++) {
+        const x = pts[i * 2];
+        const y = pts[i * 2 + 1];
+        edge = Math.min(edge, x, W - x, y, H - y);
+        core = Math.min(core, Math.hypot(x - SHOOTER.x, y - SHOOTER.y));
+        // Points far apart along the track are far apart on screen: marbles of two loops never overlap.
+        for (let j = i + 60; j < n; j += 3) loops = Math.min(loops, Math.hypot(pts[j * 2] - x, pts[j * 2 + 1] - y));
       }
+      expect(edge, `${kind} ${layout} ${d}/${seed}`).toBeGreaterThanOrEqual(R);
+      expect(core, `${kind} ${layout} ${d}/${seed}`).toBeGreaterThan(2 * R + 10);
+      expect(loops, `${kind} ${layout} ${d}/${seed}`).toBeGreaterThan(2 * R + 4);
+    }
   });
 
   it('rolls in fast, then slowly, and nothing ends in the first seconds', () => {
     for (const d of LEVELS) {
-      const s = createLevel(d, new Rng(7));
+      const s = createLevel(d, new Rng(7), 'classic', { twist: null });
       for (let t = 0; t < 3; t += DT) {
         const ev = step(s, DT);
         expect(ev.lost || ev.won).toBe(false);
@@ -260,7 +281,8 @@ describe('chain rules', () => {
       let t = 0;
       for (; t < 300 && !ev.lost; t += DT) ev = step(s, DT);
       expect(ev.lost, `level ${d}`).toBe(true);
-      expect(t).toBeGreaterThan(20);
+      // Even Master's quick push gives a few seconds before an untouched chain arrives.
+      expect(t).toBeGreaterThan(12);
       expect(s.chain.at(-1)!.p).toBeGreaterThanOrEqual(s.track.length);
       // Over: nothing moves any more.
       expect(step(s, DT).lost).toBe(false);
@@ -272,10 +294,13 @@ describe('chain rules', () => {
       const seeds = [1, 2, 3, 4, 5, 6].map((k) => k * 13 + d);
       const fast = seeds.map((seed) => autopilot(d, seed));
       const slow = seeds.map((seed) => autopilot(d, seed, 1.2));
-      for (const r of [...fast, ...slow]) {
+      // Master is meant to beat a slow hand some of the time; quick play still clears it.
+      const runs = d === 5 ? fast : [...fast, ...slow];
+      for (const r of runs) {
         expect(r.win, `level ${d}`).toBe(true);
         expect(r.s.popped).toBeGreaterThanOrEqual(countFor(d));
       }
+      expect(slow.filter((r) => r.win).length, `slow hand at level ${d}`).toBeGreaterThanOrEqual(d === 5 ? 2 : 6);
       const stars = fast.map((r) => starsFor(chain, d, true, r.s.score));
       const slowStars = slow.map((r) => starsFor(chain, d, true, r.s.score));
       expect(stars.filter((n) => n >= 2).length, `level ${d}`).toBeGreaterThanOrEqual(4);
@@ -306,8 +331,15 @@ describe('chain kinds', () => {
   it('gives each kind its twist, and the autopilot clears every kind', () => {
     for (const d of [1, 3, 5] as const)
       for (const { id } of kindsAt(d, KINDS)) {
-        const s = createLevel(d, new Rng(8), id);
+        const s = createLevel(d, new Rng(8), id, { twist: null });
         expect(s.chain.length, `${id} ${d}`).toBe(countFor(d));
+        expect(s.tunnels.length > 0, `${id} tunnels`).toBe(id === 'tunnel');
+        expect(s.chain.filter((m) => m.ice).length >= 3, `${id} ice`).toBe(id === 'frozen');
+        expect(
+          s.chain.some((m) => m.cham != null),
+          `${id} chameleons`,
+        ).toBe(id === 'chameleon');
+        expect(s.layout != null, `${id} layout`).toBe(id === 'pack');
         const stones = s.chain.filter((m) => m.k === STONE).length;
         const bombs = s.chain.filter((m) => m.bomb).length;
         expect(stones >= 3, `${id} stones`).toBe(id === 'stones');
@@ -316,10 +348,82 @@ describe('chain kinds', () => {
         expect(s.coins.length >= 3, `${id} coins`).toBe(id === 'gold');
         expect(s.coins.length > 0, `${id} coins`).toBe(id === 'gold');
         for (const seed of [2, 7]) {
-          const r = autopilot(d, seed, 0.45, true, id);
+          const r = autopilot(d, seed, 0.45, true, id, null);
           expect(r.win, `${id} level ${d} seed ${seed}`).toBe(true);
         }
       }
+  });
+
+  it('deals a twist from Expert (each kind skips the ones that clash), and every hand-made track in its levels', () => {
+    const twists = new Set<string>();
+    for (let seed = 0; seed < 60; seed++) {
+      const s = createLevel(5, new Rng(seed));
+      expect(twistsFor(s.kind)).toContain(s.twist);
+      twists.add(s.twist!);
+      expect(createLevel(3, new Rng(seed)).twist).toBeNull();
+      expect(createLevel(TWIST_FROM, new Rng(seed)).twist).not.toBeNull();
+    }
+    expect(twists.size).toBe(TWISTS.length);
+    expect(createLevel(5, new Rng(1), 'classic', { twist: 'long' }).chain.length).toBe(countFor(5) + 8);
+    expect(createLevel(5, new Rng(1), 'classic', { twist: 'quick' }).pace).toBeGreaterThan(speedFor(5));
+    expect(createLevel(5, new Rng(1), 'classic', { twist: 'tunnel' }).tunnels.length).toBe(1);
+    expect(createLevel(5, new Rng(1), 'classic', { twist: 'surging' }).surge).toBe(true);
+    expect(createLevel(5, new Rng(1), 'classic', { twist: 'stony' }).chain.some((m) => m.k === STONE)).toBe(true);
+    expect(createLevel(5, new Rng(1), 'classic', { twist: 'icy' }).chain.some((m) => m.ice)).toBe(true);
+    expect(PACK.length).toBeGreaterThanOrEqual(12);
+    expect(new Set(PACK.map((p) => p.id)).size).toBe(PACK.length);
+    for (const d of LEVELS) {
+      expect(packAt(d).length, `level ${d}`).toBeGreaterThanOrEqual(3);
+      for (const p of PACK) expect(packAt(d).includes(p)).toBe(d >= p.min && d <= p.max);
+      for (let seed = 0; seed < 8; seed++) expect(packAt(d)).toContain(createLevel(d, new Rng(seed), 'pack').layout);
+    }
+  });
+
+  it('every hand-made track is cleared by the autopilot at both ends of its levels', () => {
+    for (const p of PACK)
+      for (const d of [p.min, p.max]) {
+        const r = autopilot(d, 5, 0.45, true, 'pack', null, p.id);
+        expect(r.win, `${p.id} level ${d}`).toBe(true);
+        expect(r.s.track.length, p.id).toBeGreaterThan(800);
+      }
+  });
+
+  it('every kind with every twist it takes is cleared at Master', () => {
+    for (const { id } of kindsAt(5, KINDS))
+      for (const twist of twistsFor(id)) expect(autopilot(5, 7, 0.45, true, id, twist).win, `${id} + ${twist}`).toBe(true);
+  });
+
+  it('tunnels hide the chain from shots; frozen marbles never match until cracked; chameleons change colour', () => {
+    const s = createLevel(3, new Rng(2), 'tunnel', { twist: null });
+    s.chain = s.chain.map((m, i) => ({ ...m, p: 30 + i * D }));
+    const [a, b] = s.tunnels[0];
+    const hidden = s.chain.find((m) => m.p > a && m.p < b)!;
+    expect(visible(s, hidden)).toBe(false);
+    const at = pointAt(s.track, hidden.p);
+    expect(trace(s, Math.atan2(at.y - SHOOTER.y, at.x - SHOOTER.x)).hit).not.toBe(s.chain.indexOf(hidden));
+
+    // A pair next to a frozen marble of their colour: the ice keeps it out of the run.
+    const f = rigged([3, 1, 1, 0, 4]);
+    f.chain[3].k = 1;
+    f.chain[3].ice = true;
+    expect(groupAt(f.chain, 1)).toEqual([1, 2]);
+    // A shot that hits it cracks the ice (and lands next to it): now 1, 1, 1, 1 pops.
+    const ev = noEvents();
+    land(f, 3, true, 1, 0, 0, ev);
+    expect(ev.pops.length).toBe(1);
+    expect(f.chain.map((m) => m.k)).toEqual([3, 4]);
+    // A pop next to a frozen marble thaws it.
+    const g = rigged([2, 2, 3, 0, 4]);
+    g.chain[2].ice = true;
+    land(g, 1, true, 2, 0, 0, noEvents());
+    expect(g.chain.map((m) => m.k)).toEqual([3, 0, 4]);
+    expect(g.chain[0].ice).toBeUndefined();
+
+    const c = createLevel(4, new Rng(2), 'chameleon', { twist: null });
+    const cham = c.chain.find((m) => m.cham != null)!;
+    const before = cham.k;
+    for (let t = 0; t < CHAMELEON_S + 0.1; t += DT) step(c, DT);
+    expect(cham.k).not.toBe(before);
   });
 
   it('a surging chain speeds up and slows down', () => {
@@ -423,7 +527,8 @@ describe('chain game', () => {
     const seen = new Set<string>();
     for (let seed = 1; seed <= 12; seed++) {
       const m = mountGame(chain, 3, seed);
-      expect(m.variant?.id).toBe(createLevel(3, new Rng(seed)).kind);
+      const s = createLevel(3, new Rng(seed));
+      expect(m.variant?.id).toBe(s.layout ? `pack-${s.layout.id}` : s.kind);
       expect(m.variant!.name.length).toBeLessThanOrEqual(18);
       expect(m.variant!.blurb!.length).toBeLessThanOrEqual(60);
       seen.add(m.variant!.id);
@@ -433,10 +538,24 @@ describe('chain game', () => {
     expect(seen.size).toBeGreaterThanOrEqual(3);
   });
 
+  it('keeps every kind, twist and track name within the length limits, in both languages', () => {
+    for (const loc of ['en', 'fr'] as const) {
+      _setLocaleForTests(loc);
+      for (let seed = 0; seed < 80; seed++) {
+        const m = mountGame(chain, ((seed % 5) + 1) as Difficulty, seed);
+        expect(m.variant!.name.length, m.variant!.name).toBeLessThanOrEqual(18);
+        expect(m.variant!.blurb!.length, m.variant!.blurb).toBeLessThanOrEqual(60);
+        m.inst.destroy?.();
+        m.root.remove();
+      }
+    }
+    _setLocaleForTests('en');
+  });
+
   it('mounts at every level and keeps rolling without input', () => {
     for (const d of LEVELS) {
       const m = mountGame(chain, d, 4);
-      expect(m.status).toContain(String(countFor(d)));
+      expect(m.status).toContain(String(createLevel(d, new Rng(4)).chain.length));
       m.run(4);
       expect(m.outcome).toBe('');
       expect(m.score).toBe(0);
@@ -459,12 +578,14 @@ describe('chain game', () => {
     key(m, 'x');
     // Sweep the aim round while firing: some shots join the chain.
     key(m, 'ArrowRight');
-    for (let n = 0; n < 12; n++) {
+    const counts = new Set<number>();
+    for (let n = 0; n < 20; n++) {
       key(m, ' ');
       m.run(0.25);
+      counts.add(Number(/\d+/.exec(m.status)![0]));
     }
     key(m, 'ArrowRight', 'keyup');
-    expect(Number(/\d+/.exec(m.status)![0])).not.toBe(countFor(1));
+    expect(counts.size).toBeGreaterThan(1);
     m.inst.destroy?.();
     m.root.remove();
   });

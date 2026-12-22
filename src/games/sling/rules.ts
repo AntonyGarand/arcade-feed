@@ -1,5 +1,5 @@
 import { byLevel, type Difficulty } from '../../core/types';
-import type { KindId } from './level';
+import type { KindId, TwistId } from './level';
 
 /** Playfield in world units, side view: the sling on the left, the forts on the right. */
 export const W = 300;
@@ -10,7 +10,9 @@ export const SLING = { x: 54, y: 302 };
 export const STONE_R = 7;
 /** The view leaves out the empty sky above this world height (high lobs get an arrow at the top edge). */
 export const VIEW_TOP = 70;
-const GRAVITY = 500;
+/** Gravity on Earth, and on the moon (a moon level). */
+export const GRAVITY = 500;
+export const MOON_GRAVITY = 370;
 const MIN_SPEED = 140;
 const MAX_SPEED = 430;
 /** Aim limits (radians above the horizon). */
@@ -76,8 +78,15 @@ export interface Body {
   /** Rolling angle (drawing only). */
   spin: number;
   dead: boolean;
-  /** A blob hovering in the sky: drifts on a fixed loop, pops at any touch. */
+  /**
+   * Drifting on a fixed loop: a blob hovering in the sky (pops at any touch), or a rock gate sliding
+   * up and down in front of the forts (never breaks, never falls).
+   */
   hover?: { x: number; y: number; ax: number; ay: number; ph: number; sp: number };
+  /** A blob in a helmet: the first pop only knocks the helmet off. */
+  helm?: boolean;
+  /** A blob that just lost its helmet can't pop again until this time (`State.t`). */
+  guard?: number;
   /** A stone that blows up on its first hard touch, or splits in three at the top of its arc. */
   boom?: boolean;
   split?: boolean;
@@ -91,14 +100,26 @@ const REWARDS: readonly Reward[] = ['boom', 'stone', 'split'];
 export const BLAST_R = 50;
 const BLAST_V = 420;
 
-export const shotsFor = (d: Difficulty) => byLevel(d, [3, 3, 4, 5, 5]);
-export const targetsFor = (d: Difficulty) => byLevel(d, [2, 3, 4, 5, 6]);
+export const shotsFor = (d: Difficulty) => byLevel(d, SHOTS);
+export const targetsFor = (d: Difficulty) => byLevel(d, TARGETS);
+const SHOTS = [3, 4, 5, 7, 8] as const;
+const TARGETS = [2, 3, 4, 5, 6] as const;
 /** Seconds of flight the aim guide shows. */
-const previewFor = (d: Difficulty) => byLevel(d, [0.5, 0.42, 0.34, 0.27, 0.22]);
+const previewFor = (d: Difficulty) => byLevel(d, [0.5, 0.45, 0.4, 0.34, 0.28]);
+/** Points for knocking a helmet off. */
+export const HELM_POINTS = 25;
 
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** A second modifier stacked on the kind (Expert and Master), and the hand-made fort dealt, if any. */
+  twist: TwistId | null;
+  pack: string | null;
+  /** Downward pull, and the wind's sideways push on stones in flight (world units/s², + is right). */
+  grav: number;
+  wind: number;
+  /** The aim guide is hidden (blind twist). */
+  blind: boolean;
   bodies: Body[];
   nextId: number;
   shots: number;
@@ -228,8 +249,10 @@ export function aimPath(s: State): { x: number; y: number }[] {
   const v = speedOf(s.power);
   const vx = Math.cos(s.angle) * v;
   const vy = -Math.sin(s.angle) * v;
-  const pts = [];
-  for (let t = 0.04; t <= previewFor(s.d); t += 0.035) pts.push({ x: SLING.x + vx * t, y: SLING.y + vy * t + (GRAVITY * t * t) / 2 });
+  const pts: { x: number; y: number }[] = [];
+  if (s.blind) return pts;
+  for (let t = 0.04; t <= previewFor(s.d); t += 0.035)
+    pts.push({ x: SLING.x + vx * t + (s.wind * t * t) / 2, y: SLING.y + vy * t + (s.grav * t * t) / 2 });
   return pts;
 }
 
@@ -311,6 +334,25 @@ function wakeAround(s: State, b: Body) {
   for (const o of s.bodies) if (o !== b && !o.awake && collide(o, b)) wake(o);
 }
 
+/**
+ * A blob is hit hard enough to pop: a helmet takes the first one (and a moment's grace, so one
+ * impact can't cost both), then it pops.
+ */
+function hurt(s: State, b: Body, ev: StepEvents) {
+  if (b.dead || (b.guard ?? 0) > s.t) return;
+  if (b.helm) {
+    // The helmet soaks up the blow: the blob only rocks.
+    b.helm = false;
+    b.guard = s.t + 0.3;
+    b.vx *= 0.3;
+    b.vy *= 0.3;
+    s.score += HELM_POINTS;
+    ev.cracked.push({ x: b.x, y: b.y, mat: b.mat, points: HELM_POINTS });
+    return;
+  }
+  remove(s, b, ev, 'popped');
+}
+
 /** Take a body out of play, scoring it. */
 function remove(s: State, b: Body, ev: StepEvents, list: 'popped' | 'broken') {
   if (b.dead) return;
@@ -357,7 +399,7 @@ function blast(s: State, x: number, y: number, ev: StepEvents, fuse: Body[]) {
       if (!fuse.includes(o)) fuse.push(o);
       continue;
     }
-    if (o.mat === 'blob' && (k > 0.3 || o.hover)) remove(s, o, ev, 'popped');
+    if (o.mat === 'blob' && (k > 0.3 || o.hover)) hurt(s, o, ev);
     else if ((o.mat === 'wood' || o.mat === 'ice') && k > 0.4) remove(s, o, ev, 'broken');
     else if (o.mat === 'stone' && k > 0.55) {
       if (--o.hp <= 0) remove(s, o, ev, 'broken');
@@ -376,7 +418,11 @@ function tick(s: State, ev: StepEvents) {
   s.t += h;
   hover(s);
   const bodies = s.bodies;
-  for (const b of bodies) if (dynamic(b)) b.vy += GRAVITY * h;
+  for (const b of bodies)
+    if (dynamic(b)) {
+      b.vy += s.grav * h;
+      if (b.mat === 'shot') b.vx += s.wind * h;
+    }
   /** Dynamite (and explosive stones) going off this tick. */
   const fuse: Body[] = [];
 
@@ -468,14 +514,16 @@ function tick(s: State, ev: StepEvents) {
   s.warm = new Map(contacts.map((c) => [c.a.id * 4096 + c.b.id, [c.pn, c.pt]]));
 
   // Damage: each body's share of the impact speed (by mass), so resting loads never break anything.
+  // Blobs pop softer under low gravity, where everything falls slower.
+  const popV = POP_V * Math.sqrt(s.grav / GRAVITY);
   for (const c of contacts)
     for (const [body, inv] of [
       [c.a, c.ia],
       [c.b, c.ib],
     ] as const) {
       // A hovering blob pops at any real touch; an explosive stone goes off at its first.
-      if (body.hover && !body.dead && c.hit > 30) {
-        remove(s, body, ev, 'popped');
+      if (body.hover && body.mat === 'blob' && !body.dead && c.hit > 30) {
+        hurt(s, body, ev);
         continue;
       }
       if (body.boom && c.hit > 40 && !fuse.includes(body)) {
@@ -487,7 +535,7 @@ function tick(s: State, ev: StepEvents) {
       if (body.dead || !dv) continue;
       if (dv > 90) ev.bumps.push({ x: c.px, y: body.y, v: dv });
       const m = MATS[body.mat];
-      if (body.mat === 'blob' && dv > POP_V) remove(s, body, ev, 'popped');
+      if (body.mat === 'blob' && dv > popV) hurt(s, body, ev);
       else if (m.tough && dv > m.tough) {
         body.hp--;
         if (body.mat === 'tnt') fuse.push(body);

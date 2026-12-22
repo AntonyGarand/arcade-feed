@@ -1,6 +1,7 @@
 import { registerSW } from 'virtual:pwa-register';
 import { L } from '../core/i18n';
 import { btn, h } from '../ui/dom';
+import { runOpen } from './card/card';
 
 const CHECK_EVERY_MS = 30 * 60 * 1000;
 
@@ -62,7 +63,8 @@ interface BundleUpdater {
 /**
  * Android (Capacitor) build: the game files ship inside the APK, and newer builds of the site are
  * downloaded in the background like the website's service worker does. A downloaded build is used
- * from the next launch, when the app goes to the background, or right away from the banner.
+ * from the next launch, when the app goes to the background (unless a run is paused: reloading would
+ * lose it), or right away from the banner.
  */
 async function setupAndroidUpdates() {
   const { CapacitorHttp, registerPlugin } = await import('@capacitor/core');
@@ -100,8 +102,8 @@ async function setupAndroidUpdates() {
   void check();
   setInterval(() => void check(), CHECK_EVERY_MS);
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) switchNow();
-    else void check();
+    if (!document.hidden) void check();
+    else if (!runOpen()) switchNow();
   });
 }
 

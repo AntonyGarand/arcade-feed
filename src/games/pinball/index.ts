@@ -17,7 +17,6 @@ import {
   FLIP_R1,
   flipperTip,
   GUARD,
-  goalFor,
   H,
   LANE_X,
   LANE_Y0,
@@ -28,39 +27,12 @@ import {
   STAR_R,
   VORTEX_R,
   W,
-  type KindId,
   type Reward,
+  SPEED_PTS,
 } from './table';
-import { drawExtras, drawPowers, drawSlings, SLING_P } from './draw';
+import { drawExtras, drawHazards, drawPowers, drawSlings, SLING_P } from './draw';
+import { describeTable, starsFor } from './names';
 import { pull, release, step } from './rules';
-
-/** What each kind of table is called on the start gate. */
-const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  classic: () => [
-    L('Classic table', 'Table classique'),
-    L('Bumpers, drop targets and top lanes.', 'Champignons, cibles et couloirs du haut.'),
-  ],
-  storm: () => [
-    L('Bumper storm', 'Tempête'),
-    L('Extra bumpers; the drifting ones score double.', 'Plus de champignons; ceux qui bougent valent double.'),
-  ],
-  gallery: () => [
-    L('Target gallery', 'Galerie de cibles'),
-    L('Three target banks: stack the multiplier.', 'Trois rangées de cibles : montez le multiplicateur.'),
-  ],
-  stars: () => [
-    L('Star hunt', 'Chasse aux étoiles'),
-    L('Roll over all five stars for a big bonus.', 'Passez sur les cinq étoiles pour un gros boni.'),
-  ],
-  saucer: () => [
-    L('Kickout saucer', 'Soucoupe'),
-    L('Sink the saucer again and again: it pays more.', 'Visez la soucoupe encore et encore : elle paie plus.'),
-  ],
-  vortex: () => [
-    L('Black hole', 'Trou noir'),
-    L('It pulls the ball in and eats your multiplier.', 'Il attire la bille et mange votre multiplicateur.'),
-  ],
-};
 
 const REWARD_NAMES: Record<Reward, () => string> = {
   frenzy: () => L('Frenzy: points ×2!', 'Frénésie : points ×2!'),
@@ -101,12 +73,12 @@ export const pinball: GameDef = {
         'Abattez toute une rangée de cibles pour monter le multiplicateur (jusqu’à ×4) de tous les points suivants.',
       ),
       L(
-        'Tables vary: roll over stars, sink the saucer, hit drifting bumpers (double points), and dodge the black hole.',
-        'Les tables changent : passez sur les étoiles, visez la soucoupe, frappez les champignons mobiles (points doubles) et évitez le trou noir.',
+        'Tables vary: roll over stars, sink the saucer, hit moving or ghost bumpers (double points), and dodge the black hole and the mines.',
+        'Les tables changent : passez sur les étoiles, visez la soucoupe, frappez les champignons mobiles ou fantômes (points doubles) et évitez le trou noir et les mines.',
       ),
       L(
-        'Hard and up: side outlanes swallow the ball too. A ball lost right after launch comes back once.',
-        'Dès Difficile, les couloirs extérieurs avalent aussi la bille. Une bille perdue juste après le lancer revient une fois.',
+        'From Medium, side outlanes swallow the ball too. A ball lost right after launch comes back once. Expert and Master add a twist: wind, a tilt, a clock…',
+        'Dès Moyen, les couloirs extérieurs avalent aussi la bille. Une bille perdue juste après le lancer revient une fois. Expert et Maître ajoutent un piège : vent, pente, chrono…',
       ),
       L(
         'Touch the left or right half to flip that flipper. Keyboard: ← or A / Z and → or D / / to flip, Space or ↓ to launch, P to pause.',
@@ -127,27 +99,28 @@ export const pinball: GameDef = {
         'Allumez tous les couloirs du haut pour un boni : chaque coup de batteur décale les lampes allumées.',
       ),
       L(
-        `Each ball left unplayed at the goal is worth ${BALL_BONUS} points.`,
-        `Chaque bille pas encore jouée à l’objectif vaut ${BALL_BONUS} points.`,
+        `Each ball left unplayed at the goal is worth ${BALL_BONUS} points, and each second under the speed par ${SPEED_PTS}: three stars take a fast run on the first ball.`,
+        `Chaque bille pas encore jouée à l’objectif vaut ${BALL_BONUS} points, et chaque seconde sous la normale ${SPEED_PTS} : trois étoiles demandent une partie rapide avec la première bille.`,
       ),
     ],
   }),
-  stars: (d) => [goalFor(d) + BALL_BONUS, goalFor(d) + 2 * BALL_BONUS],
-  par: (d) => byLevel(d, [70, 80, 90, 100, 110]),
+  stars: (d) => starsFor(d),
+  par: (d) => byLevel(d, [36, 44, 46, 52, 60]),
   pad: () => ({
     left: [btn('ArrowLeft', 'left', L('Left flipper', 'Batteur gauche'))],
     right: [btn(' ', 'launch', L('Launch', 'Lancer')), btn('ArrowRight', 'right', L('Right flipper', 'Batteur droit'))],
   }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(describeTable(s));
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     /** Arena time of each bumper's, sling's and target's last hit, for their flash and pop. */
     const bumpAt = new Float32Array(s.bumpers.length).fill(-9);
     const slingAt = new Float32Array(2).fill(-9);
     const targetAt = new Float32Array(s.targets.length).fill(-9);
+    const pinAt = new Float32Array(s.pins.length).fill(-9);
+    let boomAt = -9;
     const flipAt = new Float32Array(2).fill(-9);
     let laneAt = -9;
     let saucerAt = -9;
@@ -169,6 +142,7 @@ export const pinball: GameDef = {
           s.mult > 1 ? `×${s.mult}` : '',
           s.combo > 1 ? `combo ${s.combo}` : '',
           s.save > 0 && !s.saveUsed ? L('ball save on', 'bille protégée') : '',
+          Number.isFinite(s.clock) ? `${Math.max(0, Math.ceil(s.clock))} s` : '',
         ]
           .filter(Boolean)
           .join(' · '),
@@ -297,6 +271,7 @@ export const pinball: GameDef = {
       }
 
       drawExtras(arena, g, s, flash(saucerAt, 0.6), flash(swallowAt, 0.5));
+      drawHazards(arena, g, s, (i) => flash(pinAt[i], 0.25), flash(boomAt, 0.4));
 
       // Bumpers: a rubber ring and a cap that pops when struck.
       for (let i = 0; i < s.bumpers.length; i++) {
@@ -304,6 +279,8 @@ export const pinball: GameDef = {
         const fill = c.p[BUMPER_P[i % BUMPER_P.length]];
         const k = flash(bumpAt[i], 0.2);
         const tone = arena.tone(fill);
+        // A ghost bumper fades out while the ball can pass through it.
+        if (b.ghost) g.globalAlpha = b.on ? 1 : 0.22;
         if (k > 0) {
           g.fillStyle = tone.glow;
           g.beginPath();
@@ -331,12 +308,13 @@ export const pinball: GameDef = {
         g.arc(b.x, b.y - 1, b.r * 0.22, 0, Math.PI * 2);
         g.fill();
         g.globalAlpha = 1;
-        if (b.amp) {
+        if (b.amp || b.ghost) {
           // It's worth double.
           g.fillStyle = tone.edge;
           g.font = `800 8px ${arena.family}`;
           g.fillText('×2', b.x, b.y + b.r * 0.55);
         }
+        g.globalAlpha = 1;
       }
 
       // Plunger: a spring that squeezes as it's pulled.
@@ -470,6 +448,10 @@ export const pinball: GameDef = {
           multAt = arena.time;
           fx.text(MID, 246, `+${h.pts}`, c.accent, 18, 1.2);
           for (let i = 0; i < 4; i++) fx.burst(MID, 230, c.p[i], 8, 180, 3.5, 0.8, 'square', 200);
+        } else if (h.kind === 'pin') {
+          pinAt[h.i] = arena.time;
+          sfx('tick', { pitch: (h.i % 6) * 2 });
+          fx.burst(h.x, h.y, c.muted, 3, 70, 1.6, 0.2, 'spark', 0);
         } else if (h.kind === 'lane') {
           laneAt = arena.time;
           sfx('coin');
@@ -503,6 +485,17 @@ export const pinball: GameDef = {
         fx.shake(3, 0.25);
         multAt = arena.time;
       }
+      if (ev.boom >= 0) {
+        const m = s.mines[ev.boom];
+        boomAt = arena.time;
+        sfx('boom');
+        haptic(50);
+        fx.burst(m.x, m.y, c.bad, 14, 160, 3.5, 0.5, 'square', 120);
+        fx.ring(m.x, m.y, c.bad, m.r, 46, 0.4, arena.lw * 1.5);
+        fx.text(m.x, m.y - 16, L('Boom!', 'Boum!'), c.bad, 14, 0.9);
+        fx.shake(4, 0.3);
+      }
+      if (ev.timeUp) fx.text(MID, 200, L('Time’s up!', 'Temps écoulé!'), c.bad, 18, 1.4);
       if (ev.kicked) {
         sfx('shoot', { pitch: 3 });
         fx.burst(s.bx, s.by, c.muted, 8, 110, 2.5, 0.3, 'spark', 0);
@@ -576,7 +569,7 @@ export const pinball: GameDef = {
           ended = true;
           for (let i = 0; i < 5; i++) fx.burst(MID, H * 0.4, c.p[i], 10, 200, 4, 0.9, 'square', 220);
           fx.ring(s.bx, s.by, c.accent, 6, 90, 0.6, arena.lw * 1.5);
-          if (s.balls > 1) fx.text(MID, H * 0.5, `+${(s.balls - 1) * BALL_BONUS}`, c.good, 16, 1.2);
+          if (s.bonus > 0) fx.text(MID, H * 0.5, `+${s.bonus}`, c.good, 16, 1.2);
           fx.flash(c.good, 0.25, 0.5);
           arena.linger();
         } else if (ev.over) {

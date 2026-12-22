@@ -4,7 +4,7 @@ import { btn, leftRight } from '../../core/pad';
 import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { outCubic } from '../../kits/arena/ease';
-import { gestures, type Point } from '../../kits/gesture/gesture';
+import { gestures, LeftRight, type Point } from '../../kits/gesture/gesture';
 import { glyphPath } from '../../kits/glyph/glyph';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { haptic, sfx } from '../../kits/sound/sound';
@@ -16,10 +16,8 @@ import {
   createLevel,
   H,
   pointAt,
-  POP_POINTS,
   progress,
   R,
-  SAFE_BONUS,
   SHOOTER,
   shoot,
   SLOW_S,
@@ -30,37 +28,8 @@ import {
   trace,
   W,
   type Events,
-  type KindId,
-  type Power,
 } from './rules';
-
-/** What each kind of level is called on the start gate. */
-const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  classic: () => [
-    L('Classic chain', 'Chaîne classique'),
-    L('One long chain on its way to the hole.', 'Une longue chaîne en route vers le trou.'),
-  ],
-  powder: () => [
-    L('Powder keg', 'Baril de poudre'),
-    L('Bombs in the chain blow up their neighbours.', 'Des bombes dans la chaîne font sauter leurs voisines.'),
-  ],
-  gold: () => [
-    L('Gold rush', 'Ruée vers l’or'),
-    L('Shoot through gold coins to slow the chain.', 'Tirez à travers les pièces d’or pour ralentir la chaîne.'),
-  ],
-  stones: () => [
-    L('Stones', 'Pierres'),
-    L('Stones never match: pop a run next to them.', 'Les pierres ne s’agencent pas : éclatez une série à côté.'),
-  ],
-  surge: () => [L('Surge', 'Déferlante'), L('The chain rushes in waves, then eases off.', 'La chaîne fonce par vagues, puis ralentit.')],
-};
-
-const POWER_NAMES: Record<Power, () => string> = {
-  slow: () => L('Slow-mo!', 'Ralenti!'),
-  bomb: () => L('Bomb marble!', 'Bille bombe!'),
-  back: () => L('Push back!', 'Recul!'),
-  wild: () => L('Wild marble!', 'Bille joker!'),
-};
+import { help, POWER_NAMES, variantOf } from './text';
 
 /** Palette slot per marble colour (most distinct first: orange, blue, green, yellow, purple, pink). */
 const TONE = [0, 1, 2, 3, 4, 6];
@@ -81,66 +50,21 @@ export const chain: GameDef = {
     return L('Shoot marbles into the chain: 3 of a kind pop.', 'Tirez des billes dans la chaîne : 3 pareilles éclatent.');
   },
   category: 'match',
-  help: () => ({
-    goal: L(
-      'Pop every marble of the chain before its head rolls into the hole.',
-      'Éclatez toutes les billes de la chaîne avant que la première tombe dans le trou.',
-    ),
-    steps: [
-      L(
-        'A chain of marbles rolls along the spiral towards the hole in the middle.',
-        'Une chaîne de billes roule le long de la spirale vers le trou au centre.',
-      ),
-      L(
-        'Your marble joins the chain where it hits. Three or more touching of the same colour and shape pop.',
-        'Votre bille s’insère dans la chaîne là où elle frappe. Trois billes voisines ou plus de même couleur et de même forme éclatent.',
-      ),
-      L(
-        'The front part slides back to close the gap; if the ends match, they pop too, for a combo.',
-        'La partie avant recule pour refermer le trou; si les bouts sont pareils, ils éclatent aussi, en combo.',
-      ),
-      L(
-        'Bombs blow up their neighbours when they pop. Grey stones never match: pop a run next to one to crumble it. Shoot through gold coins to slow the chain.',
-        'Les bombes font sauter leurs voisines en éclatant. Les pierres grises ne s’agencent jamais : éclatez une série à côté pour les briser. Tirez à travers les pièces d’or pour ralentir la chaîne.',
-      ),
-      L(
-        'Point to aim, tap or release to shoot. Tap the shooter to swap with the next marble.',
-        'Pointez pour viser, touchez ou relâchez pour tirer. Touchez le canon pour prendre la bille suivante.',
-      ),
-      L(
-        'Keyboard: ← → or A D to aim, Space to shoot, X to swap, P to pause.',
-        'Clavier : ← → ou A D pour viser, Espace pour tirer, X pour échanger, P pour la pause.',
-      ),
-    ],
-    tips: [
-      L(
-        `Each marble is worth ${POP_POINTS}, times the combo: set up gaps whose ends match.`,
-        `Chaque bille vaut ${POP_POINTS}, multiplié par le combo : préparez des trous aux bouts pareils.`,
-      ),
-      L(
-        `Pop with shot after shot for a streak: at ${STREAK_TIERS.slice(0, 4).join(', ')} pops you earn slow-mo, a bomb marble, a push-back, then a wild marble.`,
-        `Éclatez coup sur coup pour une série : à ${STREAK_TIERS.slice(0, 4).join(', ')} éclatements, vous gagnez un ralenti, une bille bombe, un recul, puis une bille joker.`,
-      ),
-      L(
-        `Pop near the head first: it pulls the whole front back. Staying far from the hole earns up to ${SAFE_BONUS}.`,
-        `Éclatez d’abord près de la tête : tout l’avant recule. Rester loin du trou rapporte jusqu’à ${SAFE_BONUS}.`,
-      ),
-    ],
-  }),
+  help,
   stars: (d) =>
     byLevel(d, [
-      [880, 1000],
-      [1000, 1120],
-      [1120, 1240],
-      [1250, 1380],
-      [1350, 1500],
+      [1000, 1170],
+      [1110, 1330],
+      [1250, 1480],
+      [1500, 1750],
+      [1700, 2000],
     ] as const),
-  par: (d) => byLevel(d, [30, 45, 55, 65, 80]),
+  par: (d) => byLevel(d, [16, 24, 34, 50, 58]),
   pad: () => ({ left: leftRight(), right: [btn('x', 'swap', L('Swap', 'Échanger')), btn(' ', 'fire', L('Shoot', 'Tirer'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s));
+    const lr = new LeftRight();
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     const end = pointAt(s.track, s.track.length);
@@ -305,6 +229,50 @@ export const chain: GameDef = {
         // Peeking out of the mouth.
         const r = m.p < 0 ? R * (1 + m.p / R / 2) : R - 0.5;
         marble(g, m.k, x, y, r, true, m.bomb);
+        if (m.ice) {
+          // Frozen: a pale shell with a glint.
+          g.fillStyle = c.paper;
+          g.globalAlpha = 0.55;
+          g.beginPath();
+          g.arc(x, y, r, 0, Math.PI * 2);
+          g.fill();
+          g.globalAlpha = 1;
+          g.strokeStyle = c.p[1];
+          g.lineWidth = arena.lw;
+          g.stroke();
+          g.beginPath();
+          g.moveTo(x - r * 0.4, y - r * 0.1);
+          g.lineTo(x - r * 0.1, y - r * 0.45);
+          g.stroke();
+        } else if (m.cham != null) {
+          // A chameleon: a dashed ring that turns.
+          g.strokeStyle = c.fg;
+          g.lineWidth = arena.lw * 0.8;
+          g.setLineDash([3, 3]);
+          g.lineDashOffset = arena.time * 12;
+          g.beginPath();
+          g.arc(x, y, r + 2.5, 0, Math.PI * 2);
+          g.stroke();
+          g.setLineDash([]);
+          g.lineDashOffset = 0;
+        }
+      }
+      // Tunnels: covered stretches of the groove the chain rolls under.
+      for (const [a, b] of s.tunnels) {
+        g.strokeStyle = c.muted;
+        g.lineWidth = 2 * R + 10;
+        g.lineCap = 'round';
+        g.beginPath();
+        for (let p = a; p <= b; p += 4) {
+          const q = pointAt(s.track, p);
+          if (p === a) g.moveTo(q.x, q.y);
+          else g.lineTo(q.x, q.y);
+        }
+        g.stroke();
+        g.strokeStyle = arena.tone(c.muted).lo;
+        g.lineWidth = 2 * R;
+        g.stroke();
+        g.lineCap = 'butt';
       }
 
       for (const p of s.coins) coin(g, p.x, p.y);
@@ -521,10 +489,8 @@ export const chain: GameDef = {
       },
       onKey(e) {
         const k = e.key.toLowerCase();
-        const dir = k === 'arrowleft' || k === 'a' ? -1 : k === 'arrowright' || k === 'd' ? 1 : 0;
-        if (dir) {
-          if (e.type === 'keydown') s.turn = dir;
-          else if (s.turn === dir) s.turn = 0;
+        if (lr.key(e)) {
+          s.turn = lr.dir;
           return true;
         }
         const down = e.type === 'keydown';

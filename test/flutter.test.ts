@@ -4,31 +4,39 @@ import { LEVELS, type Difficulty } from '../src/core/types';
 import { kindsAt } from '../src/core/variety';
 import { flutter } from '../src/games/flutter';
 import {
-  BIRD_R,
   caveAt,
-  COL_W,
   COMBO_TIERS,
   createLevel,
   flap,
+  GATE_POINTS,
+  grant,
+  LIFE_BONUS,
+  nextColumn,
+  step,
+  type State,
+} from '../src/games/flutter/rules';
+import {
+  BIRD_R,
+  COL_W,
   FLYER_R,
   FX,
   gapFor,
-  GATE_POINTS,
   gatesFor,
-  grant,
   GROUND,
   KINDS,
-  LIFE_BONUS,
   livesFor,
-  nextColumn,
+  openings,
   pickupsFor,
   speedFor,
-  step,
   swingFor,
   TRAIL,
+  TWISTS,
   type KindId,
-  type State,
-} from '../src/games/flutter/rules';
+  type TwistId,
+} from '../src/games/flutter/course';
+import { CHUNKS, chunksAt, parseChunk } from '../src/games/flutter/pack';
+import { _setLocaleForTests } from '../src/core/i18n';
+import { variantOf } from '../src/games/flutter/names';
 import { mountGame } from './support/mount';
 
 const DT = 1 / 60;
@@ -42,26 +50,35 @@ function band(s: State, greedy: boolean) {
   if (!c) return;
   // A sliding gate: aim where it will be once the flyer gets there.
   const gy = c.amp ? c.gy0 + c.amp * Math.sin((s.flight + Math.max(0, c.x - s.dist - FX) / s.speed) * 1.5 + c.phase) : c.gy;
-  const top = gy - c.gap / 2;
-  const bottom = gy + c.gap / 2;
-  let line = Math.max(top + 54, Math.min(bottom - 14, gy + 20));
   const next = greedy ? s.pickups.find((p) => !p.taken && p.x - s.dist > FX - 4 && p.x <= c.x + COL_W) : undefined;
-  if (next) line = next.coin ? next.y + 22 : Math.max(top + 54, Math.min(bottom - 14, next.y - c.gy + gy + 20));
+  // A forked gate: the opening nearer the flyer (or its star); a breathing one: count on it at its narrowest.
+  const holes = openings(c).map(([m]) => m - c.gy + gy);
+  const after = s.cols[s.cols.indexOf(c) + 1];
+  const want = next && !next.coin && next.col >= 0 ? next.y - c.gy + gy : after ? (s.y + after.gy0) / 2 : s.y;
+  const hy = holes.reduce((a, b) => (Math.abs(b - want) < Math.abs(a - want) ? b : a));
+  const h = c.pulse ? c.gap * 0.75 : c.gap;
+  const top = hy - h / 2;
+  const bottom = hy + h / 2;
+  let line = Math.max(top + 54, Math.min(bottom - 14, hy + 20));
+  if (next) line = Math.max(top + 54, Math.min(bottom - 14, next.coin ? next.y + 22 : next.y - c.gy + gy + 20));
   const bird = s.birds.find((b) => !b.gone && b.x - s.dist - FX > -BIRD_R - FLYER_R && b.x - s.dist - FX < 90);
-  if (bird && bird.y0 > gy) line = Math.min(line, bird.y0 - bird.amp - BIRD_R - FLYER_R - 4);
+  if (bird && bird.y0 > hy) line = Math.min(line, bird.y0 - bird.amp - BIRD_R - FLYER_R - 4);
   else if (bird) line = Math.max(line, bird.y0 + bird.amp + BIRD_R + FLYER_R + 44);
+  // Inside (or just before) the gate, stay within its opening whatever the bird says.
+  if (c.x - s.dist - FX < 24) line = Math.max(top + 44, Math.min(bottom - 14, line));
   const w = caveAt(s, s.dist + FX + 30);
   if (w) line = Math.max(w[0] + 50, Math.min(w[1] - 14, line));
   // In a draft a flap carries further (or less far) than the ~40 the line allows for.
   const at = s.dist + FX;
-  const g = 900 + s.drafts.reduce((f, d) => f + (at >= d.x0 - 20 && at <= d.x1 ? d.force : 0), 0);
+  const g = 900 + s.drafts.reduce((f, d) => f + (at >= d.x0 + FLYER_R && at <= d.x1 ? d.force : 0), 0);
   line += 270 ** 2 / (2 * g) - 40;
+  if (c.x - s.dist - FX < 24) line = Math.min(line, bottom - 14);
   if (s.y + s.vy * DT > line) flap(s);
 }
 
 /** Fly the band policy, aimed at the pickups (greedy) or at the middle of each gap. */
-function autopilot(d: Difficulty, seed: number, greedy = true, kind: KindId = 'meadow') {
-  const s = createLevel(d, new Rng(seed), kind);
+function autopilot(d: Difficulty, seed: number, greedy = true, kind: KindId = 'meadow', twist?: TwistId | null) {
+  const s = createLevel(d, new Rng(seed), kind, twist);
   flap(s);
   for (let t = 0; t < 200; t += DT) {
     band(s, greedy);
@@ -104,6 +121,26 @@ describe('flutter rules', () => {
       expect(swingFor(d)).toBeGreaterThan(swingFor(lo));
       expect(livesFor(d)).toBeLessThanOrEqual(livesFor(lo));
     }
+    // Expert keeps a spare heart: one slip in thirty gates isn't the end.
+    expect(livesFor(4)).toBe(2);
+    expect(livesFor(5)).toBe(1);
+  });
+
+  it('a flap climbs the same at any frame rate', () => {
+    const climb = (fps: number) => {
+      const s = createLevel(1, new Rng(2), 'meadow');
+      flap(s);
+      const y0 = s.y;
+      let top = y0;
+      for (let t = 0; t < 0.5; t += 1 / fps) {
+        step(s, 1 / fps);
+        top = Math.min(top, s.y);
+      }
+      return y0 - top;
+    };
+    const at60 = climb(60);
+    expect(at60).toBeGreaterThan(30);
+    for (const fps of [20, 30, 144]) expect(Math.abs(climb(fps) - at60), `${fps} fps`).toBeLessThan(0.8);
   });
 
   it('hovers until the first flap', () => {
@@ -117,14 +154,15 @@ describe('flutter rules', () => {
     for (const d of LEVELS) {
       const runs = [1, 2, 3, 4, 5, 6].map((seed) => autopilot(d, seed));
       const wins = runs.filter((r) => r.win);
-      expect(wins.length, `level ${d}`).toBeGreaterThanOrEqual(5);
+      // Master (one heart, 36 gates, a twist) is a real challenge: even this autopilot loses some runs.
+      expect(wins.length, `level ${d}`).toBeGreaterThanOrEqual(d === 5 ? 4 : 5);
       const [two, three] = flutter.stars(d);
       for (const r of wins) {
         expect(r.s.score).toBeGreaterThanOrEqual(gatesFor(d) * GATE_POINTS + LIFE_BONUS);
         expect(r.s.score, `level ${d} two stars`).toBeGreaterThanOrEqual(two);
       }
       // A clean, greedy run reaches three stars on most seeds.
-      expect(wins.filter((r) => r.s.score >= three).length, `level ${d} three stars`).toBeGreaterThanOrEqual(3);
+      expect(wins.filter((r) => r.s.score >= three).length, `level ${d} three stars`).toBeGreaterThanOrEqual(d === 5 ? 2 : 3);
       // Ignoring the stars rarely earns three (the combo magnet can still reel some in).
       const lazy = [1, 2, 3, 4, 5, 6].filter((seed) => autopilot(d, seed, false).s.score >= three);
       expect(lazy.length, `level ${d} lazy three stars`).toBeLessThanOrEqual(2);
@@ -140,7 +178,7 @@ describe('flutter rules', () => {
         expect(value, `${id} ${d}`).toBeCloseTo(pickupsFor(d));
         const runs = [1, 2, 3, 4, 5, 6].map((seed) => autopilot(d, seed, true, id));
         const wins = runs.filter((r) => r.win);
-        expect(wins.length, `${id} level ${d}`).toBeGreaterThanOrEqual(4);
+        expect(wins.length, `${id} level ${d}`).toBeGreaterThanOrEqual(d === 5 ? 3 : 4);
         const [two, three] = flutter.stars(d);
         for (const r of wins) expect(r.s.score, `${id} level ${d} two stars`).toBeGreaterThanOrEqual(two);
         // Ignoring the pickups stays below three stars on average in every kind.
@@ -169,6 +207,79 @@ describe('flutter rules', () => {
     expect(createLevel(3, new Rng(2), 'flock').birds.length).toBeGreaterThan(0);
   });
 
+  it('deals the same twist and hand-made sequences from the same seed; twists only at Expert and Master', () => {
+    for (const d of LEVELS)
+      for (let seed = 0; seed < 30; seed++) {
+        const a = createLevel(d, new Rng(seed));
+        const b = createLevel(d, new Rng(seed));
+        expect([a.kind, a.twist, a.chunks]).toEqual([b.kind, b.twist, b.chunks]);
+        expect(a.cols).toEqual(b.cols);
+        expect(a.rushes).toEqual(b.rushes);
+        expect(a.twist === null).toBe(d < 4);
+        expect(a.chunks.length).toBeGreaterThan(0);
+      }
+    const seen = new Set<string>();
+    for (let seed = 0; seed < 120; seed++) seen.add(String(createLevel(5, new Rng(seed)).twist));
+    expect([...seen].sort()).toEqual([...TWISTS].sort());
+  });
+
+  it('every hand-made sequence reads, and is dealt and cleared at the levels it is tagged for', () => {
+    expect(CHUNKS.length).toBeGreaterThanOrEqual(12);
+    expect(new Set(CHUNKS.map((c) => c.id)).size).toBe(CHUNKS.length);
+    for (const d of LEVELS) expect(chunksAt(d).length, `level ${d}`).toBeGreaterThanOrEqual(3);
+    for (const c of CHUNKS) {
+      const gates = parseChunk(c);
+      expect(gates.length, c.id).toBeGreaterThanOrEqual(3);
+      for (const g of gates) expect(Math.abs(g.move), c.id).toBeLessThanOrEqual(1);
+      // Find seeds that splice this chunk in at its top level, and fly them.
+      const seeds = [...Array(400).keys()]
+        .filter((seed) => createLevel(c.max, new Rng(seed), 'meadow', null).chunks.includes(c.id))
+        .slice(0, 3);
+      expect(seeds.length, c.id).toBeGreaterThan(0);
+      const wins = seeds.filter((seed) => autopilot(c.max, seed, false, 'meadow', null).win);
+      expect(wins.length, `${c.id} at ${c.max}`).toBeGreaterThanOrEqual(Math.min(2, seeds.length));
+    }
+  }, 60_000);
+
+  it('every twist can be cleared at Master', () => {
+    for (const twist of TWISTS) {
+      const wins = [1, 2, 3, 4].filter((seed) => autopilot(5, seed, false, twist === 'forks' ? 'meadow' : 'forks', twist).win);
+      expect(wins.length, twist).toBeGreaterThanOrEqual(2);
+    }
+  }, 60_000);
+
+  it('forked gates have two openings; breathing gates open and close; rushes speed up the scroll', () => {
+    const f = createLevel(3, new Rng(2), 'forks', null);
+    const fork = f.cols.find((c) => c.fork)!;
+    expect(openings(fork)).toHaveLength(2);
+    const [[a, h], [b]] = openings(fork);
+    // The divider between them is solid: wider than the flyer.
+    expect(b - a - h).toBeGreaterThan(2 * FLYER_R);
+
+    const p = createLevel(3, new Rng(2), 'pulse', null);
+    const gate = p.cols.find((c) => c.pulse)!;
+    flap(p);
+    const sizes = new Set<number>();
+    for (let i = 0; i < 120; i++) {
+      p.vy = -100;
+      step(p, DT);
+      sizes.add(Math.round(gate.h));
+    }
+    expect(Math.min(...sizes)).toBeLessThan(gate.gap * 0.85);
+    expect(Math.max(...sizes)).toBeGreaterThan(gate.gap * 0.95);
+
+    const r = createLevel(3, new Rng(2), 'rush', null);
+    expect(r.rushes.length).toBeGreaterThan(0);
+    const plain = createLevel(3, new Rng(2), 'rush', null);
+    flap(r);
+    flap(plain);
+    r.dist = plain.dist = r.rushes[0].x0 - FX + 1;
+    step(r, DT);
+    plain.rushes = [];
+    step(plain, DT);
+    expect(r.dist).toBeGreaterThan(plain.dist);
+  });
+
   it('a bird costs a heart and scatters', () => {
     const s = createLevel(3, new Rng(5), 'flock');
     flap(s);
@@ -186,7 +297,7 @@ describe('flutter rules', () => {
   });
 
   it('a clean streak unlocks a shield, then a magnet, then slow motion', () => {
-    const s = createLevel(5, new Rng(3), 'meadow');
+    const s = createLevel(4, new Rng(3), 'meadow', null);
     flap(s);
     const unlocked: string[] = [];
     for (let t = 0; t < 200 && unlocked.length < 3; t += DT) {
@@ -264,6 +375,19 @@ describe('flutter rules', () => {
 
 describe('flutter card', () => {
   const press = (m: ReturnType<typeof mountGame>, type: 'keydown' | 'keyup') => m.inst.onKey?.(new KeyboardEvent(type, { key: ' ' }));
+
+  it('names every kind with every twist short enough for the gate, in both languages', () => {
+    for (const lang of ['en', 'fr'] as const) {
+      _setLocaleForTests(lang);
+      for (const { id } of KINDS)
+        for (const twist of [null, ...TWISTS]) {
+          const v = variantOf(createLevel(4, new Rng(1), id, twist));
+          expect(v.name.length, v.name).toBeLessThanOrEqual(18);
+          expect(v.blurb!.length, v.blurb).toBeLessThanOrEqual(60);
+        }
+    }
+    _setLocaleForTests('en');
+  });
 
   it('names the kind of level on the gate', () => {
     for (let seed = 1; seed < 6; seed++) {

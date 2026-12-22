@@ -4,37 +4,34 @@ import { LEVELS, type Difficulty } from '../src/core/types';
 import { kindsAt } from '../src/core/variety';
 import type { Dir } from '../src/kits/gesture/gesture';
 import {
-  CLAIMED,
-  COLS,
   createLevel,
   crawlersFor,
   GEM_POINTS,
   gemsFor,
   goalFor,
   grant,
-  idx,
-  isEdge,
   KINDS,
   type KindId,
-  LIVES,
+  livesFor,
   MARKER_SPEED,
   MINE_POINTS,
-  next,
-  OPEN,
   percent,
-  ROWS,
   sparksFor,
   sparkSpeedFor,
   starGoals,
-  START,
   step,
   stop,
   STREAK_TIERS,
-  TRAIL,
   turn,
   type State,
-  WALL,
+  TWISTS,
+  EGG_POINTS,
+  HATCH_S,
 } from '../src/games/claim/rules';
+import { CLAIMED, COLS, idx, isEdge, next, OPEN, ROWS, START, TRAIL, WALL } from '../src/games/claim/field';
+import { _setLocaleForTests } from '../src/core/i18n';
+import { PACK, packAt } from '../src/games/claim/pack';
+import { variantOf } from '../src/games/claim/names';
 
 const DT = 1 / 60;
 const DIRS: Dir[] = [0, 1, 2, 3];
@@ -121,8 +118,8 @@ function decide(s: State, turnNo: number): Plan {
   return { kind: 'wait', t: 0.25 };
 }
 
-function autopilot(d: Difficulty, seed: number, seconds = 400, kind?: KindId) {
-  const s = createLevel(d, new Rng(seed), kind);
+function autopilot(d: Difficulty, seed: number, seconds = 400, kind?: KindId, opts: Parameters<typeof createLevel>[3] = {}) {
+  const s = createLevel(d, new Rng(seed), kind, opts);
   let lost = 0;
   for (let n = 0; s.time < seconds && !s.won && !s.over; n++) {
     const r = execute(s, decide(s, n));
@@ -153,7 +150,7 @@ describe('claim rules', () => {
     }
     const s = createLevel(5, new Rng(3), 'open');
     expect(s.sparks.length).toBe(3);
-    expect(s.crawlers.length).toBe(2);
+    expect(s.crawlers.length).toBe(3);
     expect(s.open0).toBeLessThan(createLevel(1, new Rng(3), 'open').open0);
   });
 
@@ -238,18 +235,23 @@ describe('claim rules', () => {
   });
 
   it('can be cleared at every level by a careful player, three stars for a clean fast run', () => {
+    let topRuns = 0;
     for (const d of LEVELS) {
       const [two, top] = starGoals(d);
       const runs = [1, 2, 3, 4].map((seed) => autopilot(d, seed * 13 + d));
       for (const { s, lost } of runs) {
         expect(s.won, `level ${d}`).toBe(true);
-        expect(lost).toBeLessThan(LIVES);
+        expect(lost).toBeLessThan(livesFor(d));
         expect(percent(s)).toBeGreaterThanOrEqual(goalFor(d));
       }
-      // A clean run earns at least two stars; most of these quick ones earn three.
+      // A clean run earns at least two stars; most of these quick ones earn three up to Hard, while from
+      // Expert on three stars take a streak of double points on top.
       expect(runs.filter((r) => r.lost === 0 && r.s.score < two)).toEqual([]);
-      expect(runs.filter((r) => r.s.score >= top).length, `level ${d}`).toBeGreaterThanOrEqual(2);
+      const three = runs.filter((r) => r.s.score >= top).length;
+      expect(three, `level ${d}`).toBeGreaterThanOrEqual(d >= 4 ? 0 : 2);
+      if (d >= 4) topRuns += three;
     }
+    expect(topRuns).toBeGreaterThanOrEqual(1);
   });
 
   it('loses lives, then the run, when drawing straight into a spark', () => {
@@ -265,7 +267,7 @@ describe('claim rules', () => {
         if (step(s, DT).lostLife) lost++;
       }
       expect(s.over, `level ${d}`).toBe(true);
-      expect(lost).toBe(LIVES);
+      expect(lost).toBe(livesFor(d));
       expect(s.lives).toBe(0);
     }
   });
@@ -274,7 +276,7 @@ describe('claim rules', () => {
     const seen = new Set<string>();
     for (let seed = 0; seed < 60; seed++) seen.add(createLevel(4, new Rng(seed)).kind);
     expect(seen.size).toBeGreaterThanOrEqual(5);
-    expect(kindsAt(1, KINDS).map((k) => k.id)).toEqual(['open', 'rocks']);
+    expect(kindsAt(1, KINDS).map((k) => k.id)).toEqual(['open', 'handmade', 'rocks']);
 
     const d = 5;
     const open = createLevel(d, new Rng(2), 'open');
@@ -297,13 +299,14 @@ describe('claim rules', () => {
       for (const { id } of kindsAt(d, KINDS)) {
         const s0 = createLevel(d, new Rng(5), id);
         expect(s0.kind).toBe(id);
-        expect(s0.gems.length, `${id} ${d}`).toBe(gemsFor(d));
+        const hand = PACK.find((f) => f.id === s0.field);
+        expect(s0.gems.length, `${id} ${d}`).toBe(hand ? hand.rows.join('').split('g').length - 1 : gemsFor(d));
         for (const k of s0.sparks) expect(s0.grid[idx(Math.floor(k.x), Math.floor(k.y))]).toBe(OPEN);
         for (const i of [...s0.mines, ...s0.gems]) expect(s0.grid[i]).toBe(OPEN);
         for (const seed of [3, 8]) {
           const { s, lost } = autopilot(d, seed + d, 400, id);
           expect(s.won, `${id} level ${d} seed ${seed}`).toBe(true);
-          expect(lost).toBeLessThan(LIVES);
+          expect(lost).toBeLessThan(livesFor(d));
         }
       }
   }, 60_000);
@@ -386,7 +389,7 @@ describe('claim rules', () => {
     const ev = step(s, 0.001);
     expect(ev.shielded).toBe(true);
     expect(ev.lostLife).toBe(false);
-    expect(s.lives).toBe(LIVES);
+    expect(s.lives).toBe(livesFor(1));
     expect(s.shield).toBe(0);
     expect(s.drawing).toBe(true);
     expect(s.trail.length).toBe(4);
@@ -420,6 +423,118 @@ describe('claim rules', () => {
     expect(ev.gain).toBe(plain + GEM_POINTS + MINE_POINTS);
     expect(t.mines).toEqual([]);
     expect(t.gems).toEqual([]);
+  });
+
+  it('deals the same twist and hand-made field from the same seed; twists only at Expert and Master', () => {
+    for (const d of LEVELS)
+      for (let seed = 0; seed < 30; seed++) {
+        const a = createLevel(d, new Rng(seed));
+        const b = createLevel(d, new Rng(seed));
+        expect([a.kind, a.twist, a.field]).toEqual([b.kind, b.twist, b.field]);
+        expect(a.grid).toEqual(b.grid);
+        expect(a.twist === null).toBe(d < 4);
+        expect(a.field !== '').toBe(a.kind === 'handmade');
+      }
+    const seen = new Set<string>();
+    for (let seed = 0; seed < 120; seed++) seen.add(String(createLevel(5, new Rng(seed)).twist));
+    expect([...seen].sort()).toEqual([...TWISTS].sort());
+  });
+
+  it('every hand-made field is sound and can be cleared at its top level', () => {
+    expect(PACK.length).toBeGreaterThanOrEqual(12);
+    expect(new Set(PACK.map((f) => f.id)).size).toBe(PACK.length);
+    for (const d of LEVELS) expect(packAt(d).length, `level ${d}`).toBeGreaterThanOrEqual(3);
+    for (const f of PACK) {
+      expect(f.rows, f.id).toHaveLength(ROWS / 4);
+      expect(f.rows.every((r) => r.length === COLS / 4)).toBe(true);
+      const s = createLevel(f.max, new Rng(1), undefined, { field: f.id, twist: null });
+      expect(isEdge(s, s.pos), f.id).toBe(true);
+      expect(s.sparks.length, f.id).toBeGreaterThan(0);
+      for (const k of s.sparks) expect(s.grid[idx(Math.floor(k.x), Math.floor(k.y))], f.id).toBe(OPEN);
+      for (const i of [...s.mines, ...s.gems, ...s.eggs.map((e) => e.at)]) expect(s.grid[i], f.id).toBe(OPEN);
+      expect(s.crawlers.length).toBe(f.crawlers);
+      for (const seed of [2, 7]) {
+        const { s: done, lost } = autopilot(f.max, seed, 400, undefined, { field: f.id, twist: null });
+        expect(done.won, `${f.id} seed ${seed}`).toBe(true);
+        expect(lost).toBeLessThan(livesFor(f.max));
+      }
+    }
+  }, 60_000);
+
+  it('every twist can be cleared at Master', () => {
+    for (const twist of TWISTS) {
+      const kinds = kindsAt(5, KINDS).filter((k) => k.id !== twist);
+      for (const seed of [4, 9]) {
+        const { s, lost } = autopilot(5, seed, 400, kinds[seed % kinds.length].id, { twist });
+        expect(s.won, `${twist} on ${s.kind}`).toBe(true);
+        expect(lost).toBeLessThan(livesFor(5));
+      }
+    }
+  }, 60_000);
+
+  it('a fuse burns along a line left open too long', () => {
+    const s = createLevel(5, new Rng(4), 'fuse', { twist: null });
+    calm(s);
+    s.sparks = [{ x: COLS - 3.5, y: 3.5, vx: 0, vy: 0 }];
+    s.pos = idx(10, ROWS - 1);
+    turn(s, 0);
+    let burnt = false;
+    for (let t = 0; t < 4 && !burnt; t += DT) burnt = step(s, DT).burnt;
+    expect(burnt).toBe(true);
+    expect(s.lives).toBe(livesFor(5) - 1);
+    expect(s.trail).toEqual([]);
+    // A quick bite closes before the fuse catches up.
+    const q = createLevel(5, new Rng(4), 'fuse', { twist: null });
+    calm(q);
+    expect(bite(q, 4).fresh.length).toBeGreaterThan(0);
+    expect(q.lives).toBe(livesFor(5));
+  });
+
+  it('eggs hatch sparks until a capture shuts them in, for points', () => {
+    const s = createLevel(3, new Rng(4), 'nest', { twist: null });
+    calm(s);
+    expect(s.eggs.length).toBeGreaterThanOrEqual(2);
+    const n = s.sparks.length;
+    let hatched = 0;
+    for (let t = 0; t < HATCH_S + 0.1; t += DT) hatched += step(s, DT).hatched.length;
+    expect(hatched).toBeGreaterThan(0);
+    expect(s.sparks.length).toBe(n + hatched);
+    // An egg inside a bite is taken with it.
+    const q = createLevel(3, new Rng(4), 'nest', { twist: null });
+    calm(q);
+    const base = createLevel(3, new Rng(4), 'nest', { twist: null });
+    calm(base);
+    base.eggs = [];
+    const plain = bite(base, 2).gain;
+    q.eggs = [{ at: idx(4, ROWS - 3), t: 99 }];
+    const ev = bite(q, 2);
+    expect(ev.eggs).toEqual([idx(4, ROWS - 3)]);
+    expect(ev.gain).toBe(plain + EGG_POINTS);
+    expect(q.eggs).toEqual([]);
+  });
+
+  it('a blitz field is lost when the clock runs out', () => {
+    const s = createLevel(2, new Rng(4), 'blitz', { twist: null });
+    calm(s);
+    expect(s.limit).toBeGreaterThan(0);
+    let over = false;
+    for (let t = 0; t < s.limit + 1 && !over; t += 0.5) over = step(s, 0.5).timeUp;
+    expect(over).toBe(true);
+    expect(s.over).toBe(true);
+  });
+
+  it('names every kind, twist and hand-made field short enough for the gate', () => {
+    for (const lang of ['en', 'fr'] as const) {
+      _setLocaleForTests(lang);
+      for (const { id } of KINDS)
+        for (const twist of [null, ...TWISTS]) {
+          const v = variantOf(createLevel(4, new Rng(1), id, { twist }));
+          expect(v.name.length, v.name).toBeLessThanOrEqual(18);
+          expect(v.blurb!.length, v.blurb).toBeLessThanOrEqual(60);
+        }
+      for (const f of PACK) expect(f.name().length, f.name()).toBeLessThanOrEqual(18);
+    }
+    _setLocaleForTests('en');
   });
 
   it('a seeker spark turns towards the marker while it draws', () => {

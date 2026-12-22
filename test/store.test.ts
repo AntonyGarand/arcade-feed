@@ -37,6 +37,42 @@ describe('store', () => {
   });
 });
 
+describe('storage', () => {
+  const KEY = 'arcade-feed:v1';
+  const reload = async () => {
+    vi.resetModules();
+    return import('../src/core/store');
+  };
+
+  it.each(['{"v":1,', '[]', '{"v":2,"types":{},"stats":{}}', '{"v":1,"types":null,"stats":{}}'])(
+    'keeps a copy of a profile it cannot read: %s',
+    async (bad) => {
+      localStorage.setItem(KEY, bad);
+      const store = await reload();
+      expect(store.getProfile().name).toBe('');
+      store.update({ name: 'New' });
+      expect(localStorage.getItem(`${KEY}:backup`)).toBe(bad);
+      localStorage.clear();
+    },
+  );
+
+  it('takes the profile another tab saved, instead of undoing it at the next save', async () => {
+    localStorage.clear();
+    const store = await reload();
+    const other = JSON.parse(store.exportProfile());
+    other.days = { '2027-01-01': 4 };
+    const kinds: string[] = [];
+    store.onChange((kind) => kinds.push(kind));
+    window.dispatchEvent(new StorageEvent('storage', { key: KEY, newValue: JSON.stringify(other) }));
+    window.dispatchEvent(new StorageEvent('storage', { key: KEY, newValue: 'garbage' }));
+    window.dispatchEvent(new StorageEvent('storage', { key: 'something-else', newValue: '{}' }));
+    expect(kinds).toEqual(['profile', 'level']);
+    store.update({ theme: 'dark' });
+    expect(JSON.parse(localStorage.getItem(KEY)!)).toMatchObject({ theme: 'dark', days: { '2027-01-01': 4 } });
+    localStorage.clear();
+  });
+});
+
 describe('retired games', () => {
   /** A saved profile that still has a removed game (swap) next to a current one (bricks). */
   const saved = () => {

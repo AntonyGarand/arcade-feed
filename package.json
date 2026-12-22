@@ -23,6 +23,9 @@
     "knip": "knip",
     "test": "vitest run --dir test",
     "test:watch": "vitest",
+    "e2e:smoke": "node scripts/e2e-smoke.mjs",
+    "e2e:fit": "node scripts/e2e-fit.mjs",
+    "e2e:shots": "node scripts/e2e-shots.mjs",
     "check": "npm run fmt:check && npm run lint && npm run typecheck && npm run knip && npm run test",
     "fix": "oxfmt && oxlint --type-aware --fix"
   },

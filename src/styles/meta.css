@@ -1,0 +1,290 @@
+/* Around the games: the Daily tab, challenge links, goals and their notices, the Games tab's search. */
+
+/* ---------- daily ---------- */
+.daily .lede strong {
+  display: inline-block;
+  color: var(--fg);
+}
+.daily .lede strong::first-letter {
+  text-transform: uppercase;
+}
+.daily-runs {
+  list-style: none;
+  margin: 20px 0 0;
+  padding: 0;
+}
+.daily-runs .game-row {
+  min-height: 72px;
+}
+.daily-runs .row-name {
+  font-size: 18px;
+}
+.daily-total {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin-top: 16px;
+}
+.daily-total p {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.daily-total p strong {
+  font-size: 20px;
+}
+.daily-total [role='status'] {
+  flex-basis: 100%;
+}
+.daily-total [role='status']:empty {
+  position: absolute;
+}
+.stats.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.daily .activity p {
+  margin: 12px 0 0;
+}
+@media (max-width: 420px) {
+  .stats.three {
+    gap: 8px;
+  }
+  .stats.three .stat {
+    padding: 10px;
+  }
+}
+
+/* ---------- a daily run or a challenge, on its card ---------- */
+.gate-tag {
+  margin: 0;
+  padding: 1px 12px 2px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--on-tone);
+  background: var(--hi);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+}
+.gate-goal.target {
+  background: var(--hi);
+  color: var(--on-tone);
+}
+.gate-goal.target small {
+  color: inherit;
+}
+.lab-bar-title {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The verdict on a challenge, under the result panel's title. */
+.win-verdict {
+  width: 100%;
+  margin: 0;
+  padding: 5px 10px;
+  font-size: 14px;
+  font-weight: 700;
+  background: var(--cell-alt);
+  border: 2px solid var(--ink);
+  border-radius: var(--r-cell);
+}
+.win-verdict.won {
+  color: var(--on-tone);
+  background: var(--good);
+}
+.win-share {
+  height: 32px;
+  padding: 0 14px;
+  font-size: 13px;
+  border-radius: 999px;
+}
+.card-problem {
+  display: grid;
+  justify-items: start;
+  gap: 16px;
+}
+.card-problem p {
+  margin: 0;
+  max-width: 48ch;
+}
+
+/* Narrow phones: the panel already gives the result and the score, so the buttons get the whole footer. */
+@media (max-width: 400px) {
+  .card-foot:has(.actions .next) {
+    justify-content: flex-end;
+  }
+  .card-foot:has(.actions .next) .status {
+    display: none;
+  }
+}
+
+/* Short phones: over a finished run the pad has no use, so the result panel takes its room. */
+@media (max-height: 720px) {
+  .card:has(.win) .pad,
+  .win-sub,
+  .win-hint {
+    display: none;
+  }
+  .win {
+    padding: 32px 12px 8px;
+  }
+  .win-card {
+    padding: 28px 14px 10px;
+  }
+  .win-stars {
+    margin: 0;
+    font-size: 32px;
+  }
+  .win-bar {
+    margin: 5px 2px 16px;
+  }
+}
+
+/* ---------- goals ---------- */
+.goals {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
+  gap: 14px 22px;
+}
+.goal {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+}
+.goal-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 15px;
+}
+.goal-head span {
+  flex: none;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.goal.done .goal-head span {
+  color: var(--good-ink);
+}
+.goal-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+.goal-bar {
+  height: 9px;
+  margin-top: 2px;
+  overflow: hidden;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  background: var(--cell-alt);
+}
+.goal-bar i {
+  display: block;
+  width: calc(var(--v) * 100%);
+  height: 100%;
+  background: var(--good);
+}
+.goals-done summary {
+  width: fit-content;
+  margin-top: 16px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.goals-done .goals {
+  margin-top: 12px;
+}
+/* All 15 stars of a game. */
+.row-side .row-total.full {
+  padding: 1px 7px;
+  color: var(--on-tone);
+  background: var(--star);
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+}
+
+/* ---------- notices (ui/toast.ts) ---------- */
+.notices {
+  position: fixed;
+  top: calc(var(--head) + 10px);
+  left: 50%;
+  translate: -50% 0;
+  z-index: 60;
+  display: grid;
+  gap: 8px;
+  width: min(92vw, 380px);
+  pointer-events: none;
+}
+.notice {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  color: var(--on-tone);
+  text-decoration: none;
+  background: var(--hi);
+  border: var(--bw) solid var(--ink);
+  border-radius: var(--r);
+  box-shadow: var(--sh) var(--sh) 0 var(--drop);
+  cursor: pointer;
+  animation: notice-in 0.25s ease-out;
+}
+.notice.out {
+  animation: notice-out 0.2s ease-in forwards;
+}
+.notice-icon {
+  font-size: 24px;
+  line-height: 1;
+}
+.notice-text {
+  display: grid;
+  gap: 2px;
+  font-size: 14px;
+}
+.notice-text strong {
+  font-size: 15px;
+}
+@keyframes notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.96);
+  }
+}
+@keyframes notice-out {
+  to {
+    opacity: 0;
+    transform: translateY(-12px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .notice,
+  .notice.out {
+    animation: none;
+  }
+}
+
+/* ---------- search on the Games tab ---------- */
+.input.search {
+  width: 100%;
+  max-width: none;
+  padding: 7px 16px;
+  font-size: 16px; /* smaller makes iOS zoom in on focus */
+  text-align: left;
+  border-radius: 999px;
+  box-shadow: 2px 2px 0 var(--drop);
+}
+.no-match {
+  margin: 28px 0;
+  text-align: center;
+}

@@ -3,6 +3,8 @@
   // Games are discovered with import.meta.glob('./*/index.ts'), so every game's index.ts is an entry.
   "entry": ["src/games/*/index.ts", "scripts/*.mjs"],
   "project": ["src/**/*.ts", "scripts/**/*.mjs", "test/**/*.ts"],
+  // Imported in the page by the e2e scripts, from the dev server.
+  "ignoreUnresolved": ["^/src/"],
   // Loaded by the Capacitor CLI and the Gradle project in android-foss/, not imported from src/.
   "ignoreDependencies": ["@capacitor/android", "@capacitor/core"],
 }

@@ -145,8 +145,16 @@ export function renderSettings(el: HTMLElement, defs: GameDef[]) {
           onOff(p.autoAdvance, (on) => update({ autoAdvance: on }), L('Auto-advance', 'Avance automatique')),
         ),
         setting(
+          L('Learn my taste', 'Apprendre mes goûts'),
+          L('Fewer cards of the games you keep leaving.', 'Moins de cartes des jeux que vous quittez souvent.'),
+          onOff(p.taste !== false, (on) => update({ taste: on }), L('Learn my taste', 'Apprendre mes goûts')),
+        ),
+        setting(
           L('Starting level', 'Niveau de départ'),
-          L('For games you have not played yet.', 'Pour les jeux pas encore joués.'),
+          L(
+            'For games you haven’t played yet. Your results then adjust it from game to game.',
+            'Pour les jeux que vous n’avez pas encore joués. Vos résultats l’ajustent ensuite d’un jeu à l’autre.',
+          ),
           segmented(
             LEVELS.map((l) => ({ label: LEVEL_NAMES[l], value: l })),
             p.startLevel,
@@ -210,8 +218,8 @@ export function renderSettings(el: HTMLElement, defs: GameDef[]) {
         setting(
           L('Anonymous stats', 'Statistiques anonymes'),
           L(
-            'Shares play stats (game, level, score, time, result) and page visits to help tune the games. Your name never leaves this device.',
-            'Partage des statistiques de jeu (jeu, niveau, score, temps, résultat) et les pages visitées pour ajuster les jeux. Votre nom ne quitte jamais cet appareil.',
+            'Shares play stats (game, level, score, time, result), page visits and crash reports to help tune the games. Your name never leaves this device.',
+            'Partage des statistiques de jeu (jeu, niveau, score, temps, résultat), les pages visitées et les plantages pour ajuster les jeux. Votre nom ne quitte jamais cet appareil.',
           ),
           onOff(analyticsEnabled(), setAnalyticsEnabled, L('Anonymous stats', 'Statistiques anonymes')),
         ),

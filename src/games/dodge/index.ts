@@ -1,12 +1,14 @@
 import './style.css';
 import { L, P } from '../../core/i18n';
-import type { GameDef } from '../../core/types';
+import { byLevel, type GameDef } from '../../core/types';
 import { Arena, type Trace } from '../../kits/arena/arena';
+import { alpha } from '../../kits/arena/color';
 import { approach, outBack } from '../../kits/arena/ease';
 import { gestures, keyDir } from '../../kits/gesture/gesture';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { haptic, sfx } from '../../kits/sound/sound';
 import { glyphPath } from '../../kits/glyph/glyph';
+import { bomb, dart, factory, laser, saw, stripes } from './draw';
 import {
   BLAST_POINTS,
   CHAIN_TIERS,
@@ -28,8 +30,10 @@ import {
   starsOut,
   step,
   W,
+  armed,
   type KindId,
   type Power,
+  type TwistId,
 } from './rules';
 
 /** Glyph used for pickups (a five-point star). */
@@ -41,16 +45,32 @@ const COUNTDOWN = 5;
 
 /** What each kind of run is called on the start gate. */
 const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  classic: () => [L('Classic', 'Classique'), L('A bit of everything flies at you.', 'Un peu de tout vous fonce dessus.')],
-  rain: () => [L('Downpour', 'Averse'), L('A thick rain of small, fast blocks.', 'Une pluie serrée de petits blocs rapides.')],
-  sweep: () => [
-    L('Sweepers', 'Balayeurs'),
-    L('Walls slide across: find the gap.', 'Des murs traversent le terrain : trouvez l’ouverture.'),
-  ],
-  seekers: () => [L('Seekers', 'Chercheurs'), L('Darts that home in on you for a while.', 'Des dards qui vous pourchassent un moment.')],
-  bouncers: () => [L('Bouncers', 'Rebonds'), L('Rubber balls ricochet off every wall.', 'Des balles de caoutchouc rebondissent partout.')],
-  shrapnel: () => [L('Shrapnel', 'Éclats'), L('Bombs fall and burst into shards.', 'Des bombes tombent et éclatent en morceaux.')],
+  classic: () => [L('Classic', 'Classique'), L('A bit of everything.', 'Un peu de tout.')],
+  rain: () => [L('Downpour', 'Averse'), L('A thick rain of fast blocks.', 'Pluie serrée de blocs vifs.')],
+  sweep: () => [L('Sweepers', 'Balayeurs'), L('Walls slide across: find the gap.', 'Des murs glissent : trouvez le trou.')],
+  seekers: () => [L('Seekers', 'Chercheurs'), L('Darts home in on you a while.', 'Des dards vous pourchassent.')],
+  bouncers: () => [L('Bouncers', 'Rebonds'), L('Balls ricochet off every wall.', 'Des balles rebondissent partout.')],
+  shrapnel: () => [L('Shrapnel', 'Éclats'), L('Bombs burst into shards.', 'Des bombes éclatent en morceaux.')],
+  gauntlet: () => [L('Gauntlet', 'Corridor'), L('Weave through falling mazes.', 'Faufilez-vous dans des dédales.')],
+  turrets: () => [L('Turrets', 'Tourelles'), L('Fans of pellets: find the hole.', 'Tirs en éventail : visez le trou.')],
+  lasers: () => [L('Lasers', 'Lasers'), L('Beams blink, then fire.', 'Les rayons clignotent, puis tirent.')],
+  snipers: () => [L('Snipers', 'Tireurs'), L('Shots aimed right at you.', 'Des tirs vous visent.')],
 };
+
+/** The twist stacked on top at Expert and Master, added to the blurb. */
+const TWIST_NAMES: Record<TwistId, () => string> = {
+  swift: () => L('Twist: all faster.', 'En prime : plus vite.'),
+  swarm: () => L('Twist: denser.', 'En prime : plus dense.'),
+  ambush: () => L('Twist: plus seekers.', 'En prime : chercheurs.'),
+  beams: () => L('Twist: plus lasers.', 'En prime : lasers.'),
+  blind: () => L('Twist: no warnings.', 'En prime : sans alerte.'),
+};
+
+/** The kind's name and blurb, with the twist if there is one. */
+export function variantOf(kind: KindId, twist: TwistId | null): { name: string; blurb: string } {
+  const [name, blurb] = KIND_NAMES[kind]();
+  return { name, blurb: twist ? `${blurb} ${TWIST_NAMES[twist]()}` : blurb };
+}
 
 const POWER_NAMES: Record<Power, () => string> = {
   shield: () => L('Shield!', 'Bouclier!'),
@@ -58,6 +78,9 @@ const POWER_NAMES: Record<Power, () => string> = {
   magnet: () => L('Star magnet!', 'Aimant à étoiles!'),
   blast: () => L('Blast!', 'Déflagration!'),
 };
+
+/** How much bigger than its hit box a loose hazard is drawn, each side: easier to see, never unfair. */
+const GROW = 2;
 
 export const dodge: GameDef = {
   id: 'dodge',
@@ -106,17 +129,17 @@ export const dodge: GameDef = {
     const picks = pickupsFor(d);
     const lives = livesFor(d);
     return [
-      base + Math.floor(picks * 0.4) * PICKUP_POINTS + (lives - 1) * LIFE_BONUS,
-      // Chain rewards (near misses, the magnet's star shower) are worth about this much more.
-      base + Math.floor(picks * 0.75) * PICKUP_POINTS + lives * LIFE_BONUS + 100,
+      base + Math.floor(picks * 0.5) * PICKUP_POINTS + (lives - 1) * LIFE_BONUS,
+      // A flawless run with most stars, plus chain rewards (near misses, star showers, blasts) worth
+      // about this much more: three stars needs a long chain at the top levels.
+      base + Math.floor(picks * 0.85) * PICKUP_POINTS + lives * LIFE_BONUS + byLevel(d, [100, 150, 220, 300, 400]),
     ];
   },
   par: (d) => durationFor(d),
   pad: () => ({ left: 'dpad' }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant({ id: s.twist ? `${s.kind}+${s.twist}` : s.kind, ...variantOf(s.kind, s.twist) });
     const max = livesFor(ctx.difficulty);
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
@@ -151,122 +174,11 @@ export const dodge: GameDef = {
       );
     };
 
-    /** Hazard stripes across a box, in the shaded tone of the hazard. */
-    function stripes(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
-      g.save();
-      g.beginPath();
-      g.roundRect(x + 1, y + 1, w - 2, h - 2, arena.r(2));
-      g.clip();
-      g.strokeStyle = arena.tone(arena.colors.bad).lo;
-      g.lineWidth = 3;
-      g.beginPath();
-      for (let d = -h; d < w; d += 9) {
-        g.moveTo(x + d, y + h);
-        g.lineTo(x + d + h, y);
-      }
-      g.stroke();
-      g.restore();
-    }
-
-    /** A spinning saw blade of radius r. */
-    function saw(g: CanvasRenderingContext2D, x: number, y: number, r: number, spin: number) {
-      const c = arena.colors;
-      const t = arena.tone(c.bad);
-      g.save();
-      g.translate(x, y);
-      g.rotate(spin);
-      g.beginPath();
-      const teeth = 10;
-      for (let i = 0; i < teeth * 2; i++) {
-        const a = (i * Math.PI) / teeth;
-        const rr = i % 2 ? r * 0.74 : r;
-        if (i) g.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
-        else g.moveTo(rr, 0);
-      }
-      g.closePath();
-      g.fillStyle = c.bad;
-      g.fill();
-      g.strokeStyle = t.edge;
-      g.lineWidth = arena.lw * 0.7;
-      g.lineJoin = 'round';
-      g.stroke();
-      g.fillStyle = t.lo;
-      g.beginPath();
-      g.arc(0, 0, r * 0.42, 0, Math.PI * 2);
-      g.fill();
-      g.fillStyle = t.hi;
-      g.beginPath();
-      g.arc(0, 0, r * 0.16, 0, Math.PI * 2);
-      g.fill();
-      g.restore();
-    }
-
-    /** A homing dart pointing where it flies, its eye lit while it still steers. */
-    function dart(g: CanvasRenderingContext2D, x: number, y: number, r: number, a: number, homing: boolean) {
-      const c = arena.colors;
-      const t = arena.tone(c.bad);
-      g.save();
-      g.translate(x, y);
-      g.rotate(a);
-      g.beginPath();
-      g.moveTo(r * 1.35, 0);
-      g.lineTo(-r * 0.9, r * 0.95);
-      g.lineTo(-r * 0.45, 0);
-      g.lineTo(-r * 0.9, -r * 0.95);
-      g.closePath();
-      g.fillStyle = c.bad;
-      g.fill();
-      g.strokeStyle = t.edge;
-      g.lineWidth = arena.lw * 0.7;
-      g.lineJoin = 'round';
-      g.stroke();
-      g.fillStyle = homing ? c.paper : t.lo;
-      g.beginPath();
-      g.arc(r * 0.25, 0, r * 0.28, 0, Math.PI * 2);
-      g.fill();
-      if (homing) {
-        g.fillStyle = c.coal;
-        g.beginPath();
-        g.arc(r * 0.32, 0, r * 0.13, 0, Math.PI * 2);
-        g.fill();
-      }
-      g.restore();
-    }
-
-    /** A bomb with a sparking fuse, blinking faster as it nears the height it bursts at. */
-    function bomb(g: CanvasRenderingContext2D, x: number, y: number, r: number, toGo: number) {
-      const c = arena.colors;
-      const hot = toGo < 60 && Math.floor(arena.time * (toGo < 25 ? 16 : 8)) % 2 === 0;
-      arena.ball(g, x, y, r, hot ? c.bad : c.coal);
-      g.strokeStyle = c.accent;
-      g.lineWidth = arena.lw * 0.6;
-      g.beginPath();
-      g.moveTo(x + r * 0.4, y - r * 0.8);
-      g.quadraticCurveTo(x + r * 0.9, y - r * 1.5, x + r * 1.2, y - r * 1.2);
-      g.stroke();
-      if (Math.sin(arena.time * 20 + x) > 0) {
-        g.fillStyle = c.accent;
-        g.fillRect(x + r * 1.1, y - r * 1.4, 3, 3);
-      }
-      // Where it bursts: a faint ring of the blast it's about to throw.
-      if (toGo < 80) {
-        g.strokeStyle = c.bad;
-        g.lineWidth = arena.lw * 0.6;
-        g.globalAlpha = 0.35 * (1 - Math.max(0, toGo) / 80);
-        g.setLineDash([3, 4]);
-        g.beginPath();
-        g.arc(x, y + Math.max(0, toGo), 34, 0, Math.PI * 2);
-        g.stroke();
-        g.setLineDash([]);
-        g.globalAlpha = 1;
-      }
-    }
-
     function draw() {
       const g = arena.begin();
       if (!g) return;
       const c = arena.colors;
-      arena.field(g, 0, 0, W, H, 20, 0, false);
+      factory(arena, g);
       // Time bar along the top.
       g.fillStyle = c.cellAlt;
       g.fillRect(0, 0, W, 7);
@@ -352,7 +264,7 @@ export const dodge: GameDef = {
           g.fillRect(z.vx > 0 ? 2 : W - 5, z.y + 2, 3, z.h - 4);
           continue;
         }
-        if (z.kind === 'disc') {
+        if (z.kind === 'disc' || (z.kind === 'aimed' && z.vx !== 0)) {
           const y = z.y + z.h / 2;
           const x = z.vx > 0 ? 3 : W - 3;
           const k = z.vx > 0 ? 1 : -1;
@@ -375,29 +287,45 @@ export const dodge: GameDef = {
       for (const z of s.live) {
         const zx = z.x + z.w / 2;
         const zy = z.y + z.h / 2;
-        if (z.kind === 'disc' || z.kind === 'shard') saw(g, zx, zy, z.w / 2, arena.time * 7 * Math.sign(z.vx || 1));
-        else if (z.kind === 'seeker') dart(g, zx, zy, z.w / 2, Math.atan2(z.vy, z.vx), z.life > 0);
-        else if (z.kind === 'bomb') bomb(g, zx, zy, z.w / 2, z.life - zy);
+        // Loose hazards are drawn a touch bigger than they hit (walls and bars aren't: their gaps must read true).
+        const zr = z.w / 2 + GROW;
+        if (z.kind === 'disc' || z.kind === 'shard') saw(arena, g, zx, zy, zr, arena.time * 7 * Math.sign(z.vx || 1));
+        else if (z.kind === 'laser') laser(arena, g, z.x, z.y, z.w, z.h, armed(s, z), s.clock - z.t - z.life);
+        else if (z.kind === 'pellet') arena.ball(g, zx, zy, zr, c.bad);
+        else if (z.kind === 'aimed') dart(arena, g, zx, zy, zr, Math.atan2(z.vy, z.vx), false);
+        else if (z.kind === 'seeker') dart(arena, g, zx, zy, zr, Math.atan2(z.vy, z.vx), z.life > 0);
+        else if (z.kind === 'bomb') bomb(arena, g, zx, zy, zr, z.life - zy);
         else if (z.kind === 'bouncer') {
           // A rubber ball with a spinning band, a little faded once it stops bouncing and heads out.
           if (z.life <= 0) g.globalAlpha = 0.75;
-          arena.ball(g, zx, zy, z.w / 2, c.bad);
+          arena.ball(g, zx, zy, zr, c.bad);
           g.strokeStyle = arena.tone(c.bad).hi;
           g.lineWidth = arena.lw * 0.8;
           g.beginPath();
-          g.arc(zx, zy, z.w * 0.3, arena.time * 4, arena.time * 4 + Math.PI);
+          g.arc(zx, zy, zr * 0.6, arena.time * 4, arena.time * 4 + Math.PI);
           g.stroke();
           g.globalAlpha = 1;
         } else {
-          const flat = z.kind === 'bar' || z.kind === 'sweep';
-          arena.block(g, z.x, z.y, z.w, z.h, c.bad, flat ? 2 : 4);
-          stripes(g, z.x, z.y, z.w, z.h - 2);
+          const flat = z.kind === 'bar' || z.kind === 'sweep' || z.kind === 'wall';
+          const m = flat ? 0 : GROW;
+          const [x, y, w, h] = [z.x - m, z.y - m, z.w + 2 * m, z.h + 2 * m];
+          arena.block(g, x, y, w, h, c.bad, flat ? 2 : 4);
+          stripes(arena, g, x, y, w, h - 2);
           g.strokeStyle = arena.tone(c.bad).edge;
           g.lineWidth = arena.lw * 0.8;
           g.beginPath();
-          g.roundRect(z.x, z.y, z.w, z.h, arena.r(flat ? 2 : 4));
+          g.roundRect(x, y, w, h, arena.r(flat ? 2 : 4));
           g.stroke();
         }
+      }
+      // Blind twist: a fog over the top of the field hides what's coming in.
+      if (s.twist === 'blind') {
+        const fog = g.createLinearGradient(0, 0, 0, 90);
+        fog.addColorStop(0, c.cell);
+        fog.addColorStop(0.6, c.cell);
+        fog.addColorStop(1, alpha(c.cell, 0));
+        g.fillStyle = fog;
+        g.fillRect(0, 7, W, 83);
       }
       // The player: a trail, then the ball blinking while safe after a hit, eyes looking ahead.
       if (!ended || s.lives > 0) {

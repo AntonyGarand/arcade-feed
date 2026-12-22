@@ -23,6 +23,51 @@ export function keyDir(key: string): Dir | -1 {
   }
 }
 
+/**
+ * Left / right keys held to move or aim (arrows and A / D), with rollover: the last key pressed wins,
+ * and letting it go falls back to the other one if it's still down. Holding Left, then tapping and
+ * releasing Right, keeps going left; a plain `dir = down ? 1 : 0` stops dead there.
+ *
+ * In a game: make one per run, hand it every key event first, and read `dir` when moving.
+ *
+ *     const lr = new LeftRight();
+ *     // frame(dt):
+ *     s.x += lr.dir * SPEED * dt;
+ *     // onKey(e) gets keydown and keyup:
+ *     if (lr.key(e)) return true; // also the place to drop a pointer target: s.target = null
+ *
+ * If the rules keep their own direction, copy it over: `if (lr.key(e)) { s.dir = lr.dir; return true; }`.
+ * The card sends the keyup of every held key when a run pauses or ends, so nothing stays stuck; call
+ * `clear()` only when the game itself takes control away (a new ball, a cutscene).
+ */
+export class LeftRight {
+  /** Keys down, oldest first. */
+  private held: { key: string; dir: -1 | 1 }[] = [];
+
+  /** Where the held keys point now: -1 left, 1 right, 0 none. */
+  get dir(): -1 | 0 | 1 {
+    return this.held.at(-1)?.dir ?? 0;
+  }
+
+  /** Take a keydown or keyup. Returns true if it was a left / right key. */
+  key(e: Pick<KeyboardEvent, 'key' | 'type'>): boolean {
+    const d = keyDir(e.key);
+    if (d !== 1 && d !== 3) return false;
+    const key = e.key.toLowerCase();
+    const i = this.held.findIndex((k) => k.key === key);
+    if (e.type === 'keydown') {
+      // A repeat of a key already down must not jump ahead of a newer one.
+      if (i === -1) this.held.push({ key, dir: d === 1 ? 1 : -1 });
+    } else if (i !== -1) this.held.splice(i, 1);
+    return true;
+  }
+
+  /** Forget every held key. */
+  clear() {
+    this.held = [];
+  }
+}
+
 /** The main direction of a motion. */
 const dirOf = (dx: number, dy: number): Dir => (Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 1 : 3) : dy > 0 ? 2 : 0);
 

@@ -7,9 +7,9 @@ import { alpha, mix } from '../../kits/arena/color';
 import { approach } from '../../kits/arena/ease';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { glyphPath } from '../../kits/glyph/glyph';
+import { LeftRight } from '../../kits/gesture/gesture';
 import { haptic, sfx } from '../../kits/sound/sound';
 import {
-  CHAIN_TIERS,
   CHAIN_WINDOW,
   COIN_POINTS,
   COIN_R,
@@ -17,11 +17,9 @@ import {
   CRIT_R,
   GEM_POINTS,
   GEM_R,
-  goalFor,
   H,
   HEIGHT_UNIT,
-  LIFE_BONUS,
-  LIVES,
+  METEOR_R,
   parFor,
   PH,
   PLAT_H,
@@ -30,36 +28,12 @@ import {
   SPRING_W,
   step,
   STOMP_POINTS,
-  TIME_POINTS,
   W,
   windAt,
-  type KindId,
   type Plat,
-  type Reward,
 } from './rules';
+import { help, REWARD_NAMES, variantOf } from './text';
 import { drawBat, drawCloud, drawCritter } from './sprites';
-
-/** What each kind of climb is called on the start gate. */
-const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  classic: () => [L('Classic', 'Classique'), L('A steady climb up to the flag.', 'Une montée régulière jusqu’au drapeau.')],
-  springs: () => [L('Spring park', 'Parc à ressorts'), L('Springs everywhere: fly high!', 'Des ressorts partout : envolez-vous!')],
-  crumbly: () => [L('Crumbling', 'Effritement'), L('Many ledges break after one bounce.', 'Bien des corniches cèdent après un rebond.')],
-  clouds: () => [
-    L('Cloud hop', 'Saut de nuages'),
-    L('Clouds come and go: time your bounce.', 'Les nuages vont et viennent : visez le bon moment.'),
-  ],
-  windy: () => [L('Windy', 'Venteux'), L('A gusty wind pushes you sideways.', 'Des rafales vous poussent de côté.')],
-  swarm: () => [L('Swarm', 'Essaim'), L('More critters, and bats flying across.', 'Plus de bestioles, et des chauves-souris.')],
-};
-
-const REWARD_NAMES: Record<Reward, () => string> = {
-  super: () => L('Super jumps!', 'Super sauts!'),
-  shield: () => L('Shield!', 'Bouclier!'),
-  rocket: () => L('Rocket!', 'Fusée!'),
-};
-
-/** Coins a level deals, about (one in two path platforms, three over every fourth). */
-const coinsAbout = (d: Parameters<typeof goalFor>[0]) => Math.round((goalFor(d) / byLevel(d, [52, 59, 65, 69, 73])) * 1.1);
 
 export const hop: GameDef = {
   id: 'hop',
@@ -70,70 +44,30 @@ export const hop: GameDef = {
     return L('Bounce from platform to platform up to the flag.', 'Rebondissez de plateforme en plateforme jusqu’au drapeau.');
   },
   category: 'move',
-  help: () => ({
-    goal: L(
-      'Climb to the finish flag at the top before you run out of hearts.',
-      'Grimpez jusqu’au drapeau d’arrivée, tout en haut, avant de manquer de cœurs.',
-    ),
-    steps: [
-      L(
-        'Your hopper bounces by itself each time it lands on a platform. Steer it left and right to land on the next one up.',
-        'Votre sauteur rebondit tout seul chaque fois qu’il touche une plateforme. Dirigez-le à gauche et à droite pour atteindre la suivante.',
-      ),
-      L(
-        'The field wraps: leave by one side to come back by the other. Falling off the bottom costs a heart.',
-        'Le terrain fait le tour : sortez d’un côté pour revenir de l’autre. Tomber par le bas coûte un cœur.',
-      ),
-      L(
-        'Some platforms slide, cracked ones break after one bounce, and springs send you very high.',
-        'Certaines plateformes glissent, les fissurées cèdent après un rebond et les ressorts vous propulsent très haut.',
-      ),
-      L(
-        'Spiky critters and bats cost a heart if you bump into them, but you can stomp them from above. Clouds vanish now and then; cracked ledges grow back.',
-        'Les bestioles à piquants et les chauves-souris coûtent un cœur si vous les heurtez, mais vous pouvez les écraser par le dessus. Les nuages disparaissent par moments; les corniches fissurées repoussent.',
-      ),
-      L(
-        `Climb to a higher platform (or stomp) on every bounce to build a chain: ${CHAIN_TIERS[0]} gives super jumps, ${CHAIN_TIERS[1]} a shield, ${CHAIN_TIERS[2]} a rocket.`,
-        `Montez d’une plateforme (ou écrasez une bestiole) à chaque rebond pour enchaîner : ${CHAIN_TIERS[0]} donnent des super sauts, ${CHAIN_TIERS[1]} un bouclier, ${CHAIN_TIERS[2]} une fusée.`,
-      ),
-      L(
-        'Hold the left or right half of the field to steer. Keyboard: ← → or A D, P to pause.',
-        'Maintenez la moitié gauche ou droite du terrain pour vous diriger. Clavier : ← → ou A D, P pour la pause.',
-      ),
-    ],
-    tips: [
-      L(
-        'Steer as soon as you take off: you have the whole bounce to line up with the next platform.',
-        'Dirigez-vous dès le décollage : vous avez tout le rebond pour vous aligner sur la plateforme suivante.',
-      ),
-      L(
-        `A point per ${HEIGHT_UNIT} of height, ${COIN_POINTS} per coin, ${GEM_POINTS} per gem, ${STOMP_POINTS} per stomp; at the flag, ${LIFE_BONUS} per heart and ${TIME_POINTS} per second saved.`,
-        `Un point par ${HEIGHT_UNIT} de hauteur, ${COIN_POINTS} par pièce, ${GEM_POINTS} par gemme, ${STOMP_POINTS} par bestiole écrasée; au drapeau, ${LIFE_BONUS} par cœur et ${TIME_POINTS} par seconde gagnée.`,
-      ),
-    ],
-  }),
-  stars: (d) => {
-    const base = goalFor(d) / HEIGHT_UNIT;
-    const coins = coinsAbout(d) * COIN_POINTS;
-    return [
-      Math.round(base + coins * 0.3 + (LIVES - 1) * LIFE_BONUS),
-      Math.round(base + coins * 0.55 + LIVES * LIFE_BONUS + parFor(d) * 0.15 * TIME_POINTS),
-    ];
-  },
+  help,
+  // Score = height / 10 + coins, gems and stomps, plus hearts and seconds under par at the flag. A
+  // flawless pilot that never misses a ledge lands around ★★★: from Hard up it takes a quick climb that
+  // also sweeps up the coins (a chain's super jumps and rocket help).
+  stars: (d) =>
+    byLevel(d, [
+      [400, 560],
+      [560, 720],
+      [700, 920],
+      [800, 990],
+      [880, 1080],
+    ] as const),
   par: (d) => parFor(d),
   pad: () => ({ left: [btn('ArrowLeft', 'left', L('Left', 'Gauche'))], right: [btn('ArrowRight', 'right', L('Right', 'Droite'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s));
+    const lr = new LeftRight();
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     /** Squash after a landing, 1 → 0. */
     let squash = 0;
     /** Recently crumbled platforms, with when they broke (for their falling halves). */
     const broken: { p: Plat; t: number }[] = [];
-    let keyL = false;
-    let keyR = false;
     let pointerDir: -1 | 0 | 1 = 0;
     let pointerId = -1;
     let shown = '';
@@ -227,6 +161,20 @@ export const hop: GameDef = {
           g.lineTo(x0 + p.w * 0.62, y + PLAT_H * 0.6);
           g.stroke();
         } else arena.block(g, x0, y, p.w, PLAT_H, fill, 4);
+        if (p.belt) {
+          // A conveyor: chevrons rolling the way it pushes.
+          const k = Math.sign(p.belt);
+          g.strokeStyle = arena.tone(fill).edge;
+          g.lineWidth = arena.lw * 0.6;
+          g.beginPath();
+          for (let i = 0; i < 3; i++) {
+            const cx = x - p.w / 4 + i * (p.w / 4) + ((arena.time * 18 * k) % (p.w / 4));
+            g.moveTo(cx - k * 2, y + 2);
+            g.lineTo(cx + k * 2, y + PLAT_H / 2);
+            g.lineTo(cx - k * 2, y + PLAT_H - 2);
+          }
+          g.stroke();
+        }
         if (p.kind === 'moving') {
           // Little arrows on both ends: this one slides.
           g.fillStyle = arena.tone(fill).edge;
@@ -408,6 +356,40 @@ export const hop: GameDef = {
         if (!k.dead && y > -20 && y < H + 20)
           wrapped(k.x, CRIT_R + 5, (x) => (k.v ? drawBat(arena, g, x, y, k.v) : drawCritter(arena, g, x, y)));
       }
+      for (const m of s.meteors) {
+        // A meteor and its trail.
+        const y = sy(m.alt);
+        g.strokeStyle = alpha(c.p[0], 0.5);
+        g.lineWidth = METEOR_R * 1.2;
+        g.lineCap = 'round';
+        g.beginPath();
+        g.moveTo(m.x, y - 26);
+        g.lineTo(m.x, y);
+        g.stroke();
+        g.lineCap = 'butt';
+        arena.ball(g, m.x, y, METEOR_R, c.p[0]);
+      }
+      // Meteors about to drop: a blinking mark at the top of their column.
+      for (const r of s.rain) {
+        if (r.t - s.time > 0.9) break;
+        if (Math.sin(arena.time * 20) > 0) arena.disc(g, r.x, 8, 4, c.bad);
+      }
+      if (s.lava > -Infinity) {
+        // The lava: a wavy glowing sea rising from below.
+        const top = sy(s.lava);
+        if (top < H + 10) {
+          g.fillStyle = mix(c.bad, c.p[3], 0.3);
+          g.beginPath();
+          g.moveTo(0, H + 2);
+          for (let x = 0; x <= W; x += 10) g.lineTo(x, top + Math.sin(arena.time * 3 + x * 0.08) * 3);
+          g.lineTo(W, H + 2);
+          g.closePath();
+          g.fill();
+          g.strokeStyle = c.p[3];
+          g.lineWidth = arena.lw;
+          g.stroke();
+        }
+      }
       if (s.wind) {
         // Wind streaks blowing across the field.
         const w = windAt(s, s.time);
@@ -485,13 +467,12 @@ export const hop: GameDef = {
     arena.canvas.addEventListener('pointercancel', onUp);
 
     ctx.score(0);
-    ctx.lives(s.lives, LIVES);
+    ctx.lives(s.lives, s.maxLives);
     status();
     return {
       draw,
       frame(dt) {
-        const keys = (keyR ? 1 : 0) - (keyL ? 1 : 0);
-        s.dir = (keys || pointerDir) as -1 | 0 | 1;
+        s.dir = lr.dir || pointerDir;
         const score = s.score;
         const chain = s.chain;
         const ev = step(s, dt);
@@ -565,7 +546,7 @@ export const hop: GameDef = {
           sfx('hit');
         }
         if (ev.hurt) {
-          ctx.lives(s.lives, LIVES);
+          ctx.lives(s.lives, s.maxLives);
 
           fx.shake(6, 0.4);
           fx.flash(c.bad, 0.3, 0.4);
@@ -603,12 +584,7 @@ export const hop: GameDef = {
         }
       },
       onKey(e) {
-        const k = e.key.toLowerCase();
-        const down = e.type === 'keydown';
-        if (k === 'arrowleft' || k === 'a') keyL = down;
-        else if (k === 'arrowright' || k === 'd') keyR = down;
-        else return false;
-        return true;
+        return lr.key(e);
       },
       destroy() {
         arena.canvas.removeEventListener('pointerdown', onDown);

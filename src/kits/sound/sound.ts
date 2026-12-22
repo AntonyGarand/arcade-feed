@@ -142,14 +142,22 @@ function audio(): AudioContext | null {
   return ac;
 }
 
-// Browsers only let audio start from a user gesture: open (or wake) the context on the first one.
+/**
+ * Whether a context needs `resume()`: `suspended` before the first gesture, or `interrupted`, iOS's own
+ * state after a phone call, Siri or another app took the sound (missing from the DOM types).
+ */
+export const needsResume = (state: string) => state === 'suspended' || state === 'interrupted';
+
+// Browsers only let audio start from a user gesture: open (or wake) the context on each one. A finger
+// counts as a gesture when it lifts, a mouse button when it goes down.
 if (typeof window !== 'undefined' && typeof globalThis.AudioContext !== 'undefined') {
   const unlock = () => {
     if (!enabled()) return;
     const a = audio();
-    if (a && a.state === 'suspended') void a.resume();
+    if (a && needsResume(a.state)) a.resume().catch(() => {}); // refused (still in the call): the next tap tries again
   };
   window.addEventListener('pointerdown', unlock, { capture: true, passive: true });
+  window.addEventListener('pointerup', unlock, { capture: true, passive: true });
   window.addEventListener('keydown', unlock, { capture: true, passive: true });
 }
 

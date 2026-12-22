@@ -1,6 +1,6 @@
 /** Drawing for Runner's track pieces: coins, the finish flag, birds, tunnels and springs. */
 import type { Arena } from '../../kits/arena/arena';
-import { BAR_GAP, BIRD_H, COIN_R, GROUND, SPRING_W } from './rules';
+import { BAR_GAP, BIRD_H, COIN_R, GROUND, SPRING_W } from './track';
 
 export function drawCoin(arena: Arena, g: CanvasRenderingContext2D, x: number, y: number) {
   const c = arena.colors;
@@ -129,4 +129,22 @@ export function drawSpring(arena: Arena, g: CanvasRenderingContext2D, x: number,
   g.closePath();
   g.fill();
   g.globalAlpha = 1;
+}
+
+/** A barrel rolling at the runner: a ringed wooden disc turning by `turn` radians. */
+export function drawBarrel(arena: Arena, g: CanvasRenderingContext2D, x: number, y: number, turn: number) {
+  const c = arena.colors;
+  const r = 8;
+  arena.ball(g, x, y, r, c.p[0]);
+  const t = arena.tone(c.p[0]);
+  g.strokeStyle = t.edge;
+  g.lineWidth = arena.lw * 0.7;
+  g.beginPath();
+  g.arc(x, y, r * 0.55, 0, Math.PI * 2);
+  for (let k = 0; k < 4; k++) {
+    const a = turn + (k * Math.PI) / 2;
+    g.moveTo(x + Math.cos(a) * r * 0.55, y + Math.sin(a) * r * 0.55);
+    g.lineTo(x + Math.cos(a) * r * 0.95, y + Math.sin(a) * r * 0.95);
+  }
+  g.stroke();
 }

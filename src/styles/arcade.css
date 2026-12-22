@@ -15,7 +15,6 @@
   backdrop-filter: blur(3px);
   cursor: pointer;
   animation: win-fade 0.2s ease-out;
-  container-type: size;
 }
 .gate[hidden] {
   display: none;
@@ -188,23 +187,101 @@
   border-radius: 2px;
   background: var(--on-tone);
 }
-/* Short stages (small phones, landscape): drop the art and the extras so Play always shows. */
-@container (max-height: 380px) {
-  .gate-art,
-  .gate-hint,
-  .gate-meta {
-    display: none;
-  }
-  .gate-card {
-    gap: 8px;
-    padding: 12px 14px;
+/* Short stages (small phones): fitGate (app/card/fit.ts) adds these until the card fits. */
+.gate.snug .gate-card {
+  gap: 7px;
+  padding: 10px 14px 12px;
+}
+.gate.snug .gate-art {
+  width: 72px;
+}
+.gate.snug .gate-name {
+  font-size: 21px;
+}
+.gate.snug .gate-go {
+  height: 44px;
+}
+.gate.snug .gate-hint,
+.gate.no-art :is(.gate-art, .gate-meta),
+.gate.bare :is(.gate-rules, .gate-variant span) {
+  display: none;
+}
+
+/* ---------- loading skeleton (index.html) ---------- */
+.boot-tabs i,
+.boot i,
+.boot-field {
+  display: block;
+  background: var(--cell);
+  border: var(--bw) solid var(--ink);
+  border-radius: var(--r);
+}
+.boot-tabs i {
+  width: 58px;
+  height: 26px;
+  border-width: 0;
+}
+.boot i.boot-name {
+  width: 132px;
+  height: 36px;
+  background: var(--hi);
+}
+.boot-level {
+  width: 84px;
+  height: 22px;
+}
+.boot-score {
+  width: 56px;
+  height: 34px;
+}
+.boot-field {
+  width: min(var(--board), 100%);
+  aspect-ratio: 3 / 4;
+  max-height: 100%;
+  box-shadow: var(--sh) var(--sh) 0 var(--drop);
+}
+
+/* ---------- phone held sideways (app/rotate.ts, same query) ---------- */
+.rotate {
+  display: none;
+}
+@media (orientation: landscape) and (max-height: 480px) and (min-width: 480px) and (pointer: coarse) {
+  /* Over the games only: the tabs and the other pages stay usable. */
+  body:has(.feed:not([hidden]), .lab:not([hidden])) .rotate {
+    position: fixed;
+    inset: var(--head) 0 var(--tabs);
+    z-index: 9;
+    display: flex;
+    overflow-y: auto;
+    padding: 12px;
+    background: var(--bg);
   }
 }
-@container (max-height: 250px) {
-  .gate-rules,
-  .gate-goals {
-    display: none;
+.rotate-icon {
+  width: 64px;
+  height: 64px;
+  fill: var(--accent);
+  stroke: var(--ink);
+  stroke-width: 3;
+  stroke-linecap: round;
+  animation: rotate-hint 2.4s ease-in-out infinite;
+}
+@keyframes rotate-hint {
+  0%,
+  20% {
+    transform: rotate(-90deg);
   }
+  60%,
+  100% {
+    transform: none;
+  }
+}
+
+/* A finished card back from its sleep (Card.sleep): its result panel is already in, no entrance. */
+.settled .win,
+.settled .win * {
+  animation-duration: 0s !important;
+  animation-delay: 0s !important;
 }
 
 /* ---------- button icons ---------- */
@@ -288,6 +365,7 @@
   .gate,
   .gate-card,
   .gate-go,
+  .rotate-icon,
   .win-stars span.on {
     animation: none;
   }
@@ -301,6 +379,10 @@
   justify-content: space-between;
   align-items: flex-end;
   gap: 12px;
+  width: 100%;
+  max-width: 460px; /* under both thumbs on a phone, under the field on a desktop */
+  align-self: center;
+  padding: 0 3px 3px 0; /* the buttons' shadow */
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -315,6 +397,7 @@
 }
 .pad-group {
   display: flex;
+  flex: none; /* never squeezed: PadView.fit measures the groups, then picks one of the narrower forms below */
   align-items: center;
   gap: 8px;
 }
@@ -386,6 +469,24 @@
   stroke-width: 2.8;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+.pad.tight {
+  gap: 8px;
+}
+.pad.tight .pad-group:not(.dpad) {
+  gap: 6px;
+}
+.pad.tight .pad-btn {
+  min-width: 46px;
+  padding: 0 8px;
+  gap: 4px;
+}
+.pad.tight .pad-btn.icon-only {
+  padding: 0;
+}
+.pad.icons-side .pad-btn:not(.pad-group.right .pad-btn:last-child) span,
+.pad.icons-main .pad-btn span {
+  display: none;
 }
 :root[data-style='soft'] .pad-btn {
   box-shadow: 0 3px 8px var(--drop);

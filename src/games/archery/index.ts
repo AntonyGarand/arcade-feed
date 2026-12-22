@@ -5,9 +5,9 @@ import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { mix } from '../../kits/arena/color';
 import { comboPop, comboTier } from '../../kits/combo/combo';
-import { gestures, type Point } from '../../kits/gesture/gesture';
+import { gestures, LeftRight, type Point } from '../../kits/gesture/gesture';
 import { haptic, sfx } from '../../kits/sound/sound';
-import { drawArrow, drawBalloons, drawWall, drawWind } from './draw';
+import { drawArrow, drawBalloons, drawRoof, drawWall, drawWind } from './draw';
 import {
   aimPath,
   ARROW_LEN,
@@ -27,34 +27,14 @@ import {
   setAim,
   shoot,
   step,
+  targetX,
   targetY,
   W,
   wind,
   WIND_STEP,
-  type KindId,
   type Reward,
 } from './rules';
-
-/** What each kind of range is called on the start gate. */
-const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  range: () => [
-    L('Classic range', 'Champ de tir'),
-    L('Targets in turn, a new wind every arrow.', 'Des cibles à tour de rôle, un vent neuf à chaque flèche.'),
-  ],
-  balloons: () => [
-    L('Balloon fair', 'Fête des ballons'),
-    L('Pop the rising balloons on the way for bonus points.', 'Crevez les ballons au passage pour des points en prime.'),
-  ],
-  wall: () => [
-    L('Palisade', 'Palissade'),
-    L('A wooden wall stands in the way: lob over it.', 'Un mur de bois bloque le tir : passez par-dessus.'),
-  ],
-  gusty: () => [
-    L('Gusty day', 'Jour de rafales'),
-    L('The wind swells and drops: time your shot.', 'Le vent forcit et faiblit : choisissez votre moment.'),
-  ],
-  carnival: () => [L('Carnival', 'Carnaval'), L('Every target bobs up and down.', 'Toutes les cibles montent et descendent.')],
-};
+import { twistName, variantId, variantText } from './text';
 
 const REWARD_NAMES: Record<Reward, () => string> = {
   guide: () => L('Wind guide!', 'Guide du vent!'),
@@ -94,8 +74,8 @@ export const archery: GameDef = {
         'Le guide pointillé ne montre que le début du vol, sans le vent. Certaines cibles bougent.',
       ),
       L(
-        `Some ranges add a twist: balloons to pop on the way (+${BALLOON_PTS}), a palisade to lob over, gusts that swell and drop.`,
-        `Certains champs ajoutent un défi : des ballons à crever au passage (+${BALLOON_PTS}), une palissade à franchir, des rafales qui varient.`,
+        `Ranges vary: balloons to pop on the way (+${BALLOON_PTS}), a palisade to lob over, low branches to shoot under, gusts, targets that slide or swing, a shot clock.`,
+        `Les champs varient : des ballons à crever au passage (+${BALLOON_PTS}), une palissade à franchir, des branches basses, des rafales, des cibles qui glissent ou se balancent, un chrono.`,
       ),
       L(
         'Drag back from anywhere to draw and aim (the arrow flies the other way), release to shoot.',
@@ -113,27 +93,32 @@ export const archery: GameDef = {
       ),
       L('A flatter, faster shot gives the wind less time to act.', 'Un tir plus tendu et plus fort laisse moins de prise au vent.'),
       L(
+        'From Expert up, a twist stacks on top: heavier arrows, smaller faces, gusts, a shot clock or bobbing targets.',
+        'Dès Expert, un défi s’ajoute : flèches plus lourdes, cibles plus petites, rafales, chrono ou cibles qui bougent.',
+      ),
+      L(
         `Hit the ${STREAK_MIN}-ring or better in a row: ${STREAK_TIERS[0]} unlock a guide that shows the wind, ${STREAK_TIERS[1]} double your points, ${STREAK_TIERS[2]} earn a bonus arrow. A weaker shot ends the streak.`,
         `Touchez l’anneau de ${STREAK_MIN} ou mieux d’affilée : ${STREAK_TIERS[0]} débloquent un guide qui montre le vent, ${STREAK_TIERS[1]} doublent vos points, ${STREAK_TIERS[2]} donnent une flèche en prime. Un tir plus faible brise la série.`,
       ),
     ],
   }),
   // The streak's double points and bonus arrow lift a sharp run well above the goal: three stars need
-  // most arrows in the 6-ring or better, the streak kept going.
+  // most arrows in the 6-ring or better, the streak kept going (at Master, nearly every arrow of 6).
   stars: (d) =>
     byLevel(d, [
       [55, 88],
-      [60, 100],
-      [60, 100],
-      [70, 108],
-      [65, 96],
+      [62, 100],
+      [66, 104],
+      [70, 104],
+      [72, 96],
     ] as const),
-  par: (d) => arrowsFor(d) * 6 + 8,
+  par: (d) => arrowsFor(d) * 4 + 4,
   pad: () => ({ left: aimUpDown(), right: [...power('ArrowLeft', 'ArrowRight'), btn(' ', 'fire', L('Shoot', 'Tirer'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    const v = variantText(s);
+    ctx.variant({ id: variantId(s), name: L(...v.name), blurb: L(...v.blurb) });
+    const lr = new LeftRight();
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     /** When each arrow stuck (arena time), for its quiver. */
@@ -182,36 +167,65 @@ export const archery: GameDef = {
       const ringFill = ringFills();
       for (const [i, t] of s.targets.entries()) {
         const y = targetY(s, t) + (i === shaken ? Math.sin(shake * 40) * shake * 3 : 0);
+        const x = targetX(s, t);
         const live = i === cur && s.phase !== 'done';
         g.globalAlpha = live || s.phase === 'done' ? 1 : 0.35;
-        if (t.amp) {
+        if (t.amp && !t.rope) {
           g.strokeStyle = c.muted;
           g.lineWidth = 1;
           g.setLineDash([3, 4]);
           g.beginPath();
-          g.moveTo(t.x + t.r * 0.7, t.y - t.amp);
-          g.lineTo(t.x + t.r * 0.7, t.y + t.amp);
+          g.moveTo(x + t.r * 0.7, t.y - t.amp);
+          g.lineTo(x + t.r * 0.7, t.y + t.amp);
           g.stroke();
           g.setLineDash([]);
         }
-        // Easel legs (a moving target slides on a pole instead), then the straw back and the face.
+        // Easel legs (a bobbing target slides on a pole, a rail target rides a track, a pendulum hangs
+        // from a beam), then the straw back and the face.
         g.strokeStyle = c.ink;
         g.lineCap = 'round';
-        if (t.amp) {
+        if (t.rope) {
+          const px = t.x;
+          const py = t.y - t.rope;
+          g.lineWidth = arena.lw * 1.4;
+          g.beginPath();
+          g.moveTo(px - 12, py);
+          g.lineTo(px + 12, py);
+          g.stroke();
+          g.lineWidth = arena.lw * 0.6;
+          g.beginPath();
+          g.moveTo(px, py);
+          g.lineTo(x + 2, y - t.r);
+          g.stroke();
+        } else if (t.sx) {
+          g.strokeStyle = c.muted;
+          g.lineWidth = arena.lw * 0.8;
+          g.beginPath();
+          g.moveTo(t.x - t.sx - 6, GROUND - 2);
+          g.lineTo(t.x + t.sx + 10, GROUND - 2);
+          g.stroke();
+          g.strokeStyle = c.ink;
           g.lineWidth = arena.lw;
           g.beginPath();
-          g.moveTo(t.x + 3, y);
-          g.lineTo(t.x + 3, GROUND);
-          g.moveTo(t.x - 7, GROUND);
-          g.lineTo(t.x + 13, GROUND);
+          g.moveTo(x + 3, y);
+          g.lineTo(x + 3, GROUND - 2);
+          g.stroke();
+          arena.disc(g, x + 3, GROUND - 3, 3, c.cell);
+        } else if (t.amp) {
+          g.lineWidth = arena.lw;
+          g.beginPath();
+          g.moveTo(x + 3, y);
+          g.lineTo(x + 3, GROUND);
+          g.moveTo(x - 7, GROUND);
+          g.lineTo(x + 13, GROUND);
           g.stroke();
         } else {
           g.lineWidth = arena.lw * 1.2;
           g.beginPath();
-          g.moveTo(t.x + 3, y + t.r * 0.5);
-          g.lineTo(t.x - 10, GROUND);
-          g.moveTo(t.x + 3, y + t.r * 0.5);
-          g.lineTo(t.x + 14, GROUND);
+          g.moveTo(x + 3, y + t.r * 0.5);
+          g.lineTo(x - 10, GROUND);
+          g.moveTo(x + 3, y + t.r * 0.5);
+          g.lineTo(x + 14, GROUND);
           g.stroke();
         }
         g.lineCap = 'butt';
@@ -220,7 +234,7 @@ export const archery: GameDef = {
         g.strokeStyle = c.ink;
         g.lineWidth = arena.lw * 0.8;
         g.beginPath();
-        g.ellipse(t.x + 4, y, t.r * face, t.r, 0, 0, Math.PI * 2);
+        g.ellipse(x + 4, y, t.r * face, t.r, 0, 0, Math.PI * 2);
         g.fill();
         g.stroke();
         for (let k = RINGS.length; k >= 1; k--) {
@@ -229,20 +243,20 @@ export const archery: GameDef = {
           g.strokeStyle = k === RINGS.length ? c.ink : mix(c.coal, c.paper, 0.45);
           g.lineWidth = k === RINGS.length ? arena.lw * 0.8 : arena.lw * 0.35;
           g.beginPath();
-          g.ellipse(t.x, y, Math.max(2, ry * face), ry, 0, 0, Math.PI * 2);
+          g.ellipse(x, y, Math.max(2, ry * face), ry, 0, 0, Math.PI * 2);
           g.fill();
           g.stroke();
         }
-        for (const a of s.stuck) if (a.t === i) drawArrow(arena, g, t.x, y + a.y, a.a + wobble(a));
+        for (const a of s.stuck) if (a.t === i) drawArrow(arena, g, x, y + a.y, a.a + wobble(a));
         if (live) {
           const bob = Math.sin(arena.time * 5) * 2;
           g.fillStyle = c.accent;
           g.strokeStyle = c.ink;
           g.lineWidth = arena.lw * 0.6;
           g.beginPath();
-          g.moveTo(t.x - 8, y - t.r - 19 + bob);
-          g.lineTo(t.x + 8, y - t.r - 19 + bob);
-          g.lineTo(t.x, y - t.r - 8 + bob);
+          g.moveTo(x - 8, y - t.r - 19 + bob);
+          g.lineTo(x + 8, y - t.r - 19 + bob);
+          g.lineTo(x, y - t.r - 8 + bob);
           g.closePath();
           g.fill();
           g.stroke();
@@ -250,6 +264,7 @@ export const archery: GameDef = {
       }
       g.globalAlpha = 1;
       drawWall(arena, g, s);
+      drawRoof(arena, g, s);
       drawBalloons(arena, g, s);
       for (const a of s.stuck) if (a.t < 0) drawArrow(arena, g, a.x, a.y, a.a + wobble(a));
 
@@ -409,6 +424,31 @@ export const archery: GameDef = {
       g.font = `800 12px ${FONT}`;
       g.textAlign = 'center';
       g.fillText(steps ? `${dir > 0 ? '→' : '←'} ${steps}` : L('calm', 'calme'), fx0, 59.5);
+      // The twist stacked on this range (Expert and Master), under the wind box.
+      if (s.twist) {
+        g.fillStyle = c.muted;
+        g.font = `700 10px ${FONT}`;
+        g.textAlign = 'right';
+        g.fillText(L(...twistName(s.twist)), W - 8, 80);
+      }
+      // Shot clock: a bar in the ground strip that drains while you aim, red near the end.
+      if (s.clock && s.phase !== 'done') {
+        const k = s.phase === 'aim' ? s.left / s.clock : 1;
+        const bx = 30;
+        const cw = W - bx - 10;
+        const by = GROUND + 20;
+        arena.box(g, bx, by, cw, 10, c.cellAlt, 5, false);
+        if (k > 0) {
+          g.fillStyle = k < 0.3 ? c.bad : c.accent;
+          g.beginPath();
+          g.roundRect(bx + 1.5, by + 1.5, (cw - 3) * k, 7, 3.5);
+          g.fill();
+        }
+        g.fillStyle = c.fg;
+        g.font = `800 11px ${FONT}`;
+        g.textAlign = 'center';
+        g.fillText('⏱', 18, by + 5.5);
+      }
       g.textBaseline = 'alphabetic';
 
       // Drag band while drawing with the pointer.
@@ -518,6 +558,10 @@ export const archery: GameDef = {
               sfx('hit', { pitch: r / 2 });
               fx.text(ev.x - 10, ev.y - 16, `+${ev.points}`, r >= STREAK_MIN ? c.accent : c.fg, 13 + r * 0.3);
             }
+          } else if (ev.timeout) {
+            sfx('error');
+            fx.text(ev.x, ev.y, L('Too slow!', 'Trop lent!'), c.bad, 14, 1);
+            fx.shake(2, 0.2);
           } else if (ev.blocked) {
             sfx('hit', { pitch: -4 });
             fx.burst(ev.x, ev.y, mix(c.p[3], c.coal, 0.35), 10, 80, 2.5, 0.4, 'square', 200, Math.PI, Math.PI * 0.8);
@@ -535,7 +579,7 @@ export const archery: GameDef = {
           const c = arena.colors;
           if (ev.cleared) {
             const t = s.targets[s.stuck.at(-1)?.t ?? current(s)] ?? s.targets[0];
-            for (let i = 0; i < 4; i++) fx.burst(t.x, targetY(s, t), c.p[i], 10, 170, 3.5, 0.9, 'square', 200);
+            for (let i = 0; i < 4; i++) fx.burst(targetX(s, t), targetY(s, t), c.p[i], 10, 170, 3.5, 0.9, 'square', 200);
             fx.flash(c.good, 0.22, 0.5);
           }
           arena.linger(1.4);
@@ -559,10 +603,8 @@ export const archery: GameDef = {
           else if (s.turn === turn) s.turn = 0;
           return true;
         }
-        const pull = k === 'arrowright' || k === 'd' ? 1 : k === 'arrowleft' || k === 'a' ? -1 : 0;
-        if (pull) {
-          if (down) s.pull = pull;
-          else if (s.pull === pull) s.pull = 0;
+        if (lr.key(e)) {
+          s.pull = lr.dir;
           return true;
         }
         if (k === ' ' || k === 'enter') {

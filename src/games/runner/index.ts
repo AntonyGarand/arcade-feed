@@ -1,71 +1,31 @@
 import './style.css';
 import { L, P } from '../../core/i18n';
 import { btn } from '../../core/pad';
-import type { GameDef } from '../../core/types';
+import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { gestures } from '../../kits/gesture/gesture';
 import { haptic, sfx } from '../../kits/sound/sound';
 import {
-  BAR_GAP,
-  BIRD_H,
-  birdX,
   COMBO_TIERS,
   DASH_S,
   MAGNET_R,
   MAGNET_S,
+  CLOSE_POINTS,
   COIN_POINTS,
-  coinsFor,
   createLevel,
   duck,
   ducking,
-  GROUND,
-  H,
   heightOf,
-  lengthFor,
   LIFE_BONUS,
-  livesFor,
   press,
   progress,
-  PW,
   release,
-  RX,
-  speedFor,
   step,
-  W,
-  type KindId,
-  type Power,
 } from './rules';
-import { drawBird, drawCoin, drawFinish, drawSpring, drawTunnel } from './draw';
-
-/** What each kind of run is called on the start gate. */
-const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  city: () => [L('City run', 'Course en ville'), L('Crates, holes and hanging bars.', 'Des caisses, des trous et des barres suspendues.')],
-  woods: () => [
-    L('Bird woods', 'Bois aux oiseaux'),
-    L('Birds fly along: jump the low, duck the high.', 'Des oiseaux volent : sautez les bas, esquivez les hauts.'),
-  ],
-  springs: () => [
-    L('Spring park', 'Parc à ressorts'),
-    L('Run onto springs to fly over wide chasms.', 'Courez sur les ressorts pour franchir les gouffres.'),
-  ],
-  underpass: () => [
-    L('Underpass', 'Passage bas'),
-    L('Long low tunnels: duck and stay down.', 'De longs tunnels bas : penchez-vous et restez-y.'),
-  ],
-  sprint: () => [
-    L('Sprint', 'Sprint'),
-    L('Faster and longer: crates and holes only.', 'Plus vite, plus loin : que des caisses et des trous.'),
-  ],
-};
-
-const POWER_NAMES: Record<Power, () => string> = {
-  magnet: () => L('Coin magnet!', 'Aimant à pièces!'),
-  shield: () => L('Shield!', 'Bouclier!'),
-  dash: () => L('Unstoppable dash!', 'Course inarrêtable!'),
-  dashShield: () => L('Dash + shield!', 'Course + bouclier!'),
-  all: () => L('Dash, shield and magnet!', 'Course, bouclier et aimant!'),
-};
+import { BAR_GAP, BARREL, BIRD_H, birdX, coinsFor, GROUND, H, lengthFor, livesFor, PW, RX, speedFor, W } from './track';
+import { drawBarrel, drawBird, drawCoin, drawFinish, drawSpring, drawTunnel } from './draw';
+import { POWER_NAMES, variantOf } from './names';
 
 export const runner: GameDef = {
   id: 'runner',
@@ -84,8 +44,8 @@ export const runner: GameDef = {
         'Vous courez tout seul, un peu plus vite à mesure. La barre du haut montre le chemin qui reste.',
       ),
       L(
-        'Jump over crates and holes; later, duck under the hanging bars. Each bump costs a heart.',
-        'Sautez par-dessus les caisses et les trous; plus loin, penchez-vous sous les barres suspendues. Chaque choc coûte un cœur.',
+        'Jump over crates and holes, and duck under the hanging bars. Each bump costs a heart.',
+        'Sautez par-dessus les caisses et les trous, et penchez-vous sous les barres suspendues. Chaque choc coûte un cœur.',
       ),
       L(
         'Some runs add birds (jump the low ones, duck the high ones), long tunnels (a duck holds under the roof) and springs that fling you over wide chasms: run onto them, don’t jump.',
@@ -106,6 +66,10 @@ export const runner: GameDef = {
     ],
     tips: [
       L(
+        'Harder runs roll barrels at you, send birds that dive low as they close in, or take you leaping from roof to roof. From Expert on, a twist joins in.',
+        'Les courses plus dures font rouler des barils vers vous, envoient des oiseaux qui plongent en approchant ou vous font sauter de toit en toit. Dès Expert, une variante s’ajoute.',
+      ),
+      L(
         `Clear obstacles cleanly and take whole coin groups to build a combo: at ${COMBO_TIERS[0]} you get a coin magnet, at ${COMBO_TIERS[1]} a shield that takes a bump, at ${COMBO_TIERS[2]} an unstoppable dash that smashes crates and skims holes. A bump ends the combo.`,
         `Franchissez les obstacles sans faute et ramassez des groupes de pièces entiers pour monter un combo : à ${COMBO_TIERS[0]}, un aimant à pièces; à ${COMBO_TIERS[1]}, un bouclier qui encaisse un choc; à ${COMBO_TIERS[2]}, une course inarrêtable qui fracasse les caisses et survole les trous. Un choc met fin au combo.`,
       ),
@@ -114,22 +78,22 @@ export const runner: GameDef = {
         'Les pièces dessinent l’arc d’un grand saut : sautez pour que son sommet passe au-dessus de l’obstacle.',
       ),
       L(
-        `${COIN_POINTS} points per coin, ${LIFE_BONUS} per heart left at the finish.`,
-        `${COIN_POINTS} points par pièce, ${LIFE_BONUS} par cœur restant à l’arrivée.`,
+        `${COIN_POINTS} points per coin, ${LIFE_BONUS} per heart left at the finish. A close call, jumping at the last moment, pays up to ${CLOSE_POINTS} more.`,
+        `${COIN_POINTS} points par pièce, ${LIFE_BONUS} par cœur restant à l’arrivée. Frôler l’obstacle en sautant au dernier moment rapporte jusqu’à ${CLOSE_POINTS} de plus.`,
       ),
     ],
   }),
   stars: (d) => {
     const coins = coinsFor(d) * COIN_POINTS;
     const lives = livesFor(d);
-    return [Math.round(coins * 0.5) + (lives - 1) * LIFE_BONUS, Math.round(coins * 0.97) + lives * LIFE_BONUS];
+    // ★★★ is every coin and every heart (or a few close calls for a coin missed); close calls go on past it.
+    return [Math.round(coins * byLevel(d, [0.7, 0.7, 0.7, 0.7, 0.7])) + (lives - 1) * LIFE_BONUS, coins + lives * LIFE_BONUS];
   },
   par: (d) => Math.round(lengthFor(d) / (speedFor(d) * 1.15)),
   pad: () => ({ left: [btn('ArrowDown', 'duck', L('Duck', 'Pencher'))], right: [btn(' ', 'jump', L('Jump', 'Sauter'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s));
     const max = s.lives;
     /** Arena time of the last spring launch (the pad springs up). */
     let sprungAt = -9;
@@ -402,11 +366,35 @@ export const runner: GameDef = {
         const x = sx(o.x);
         if (x > W + 4 || x + o.w < -8) continue;
         if (o.smashed) continue;
-        if (o.kind === 'bird') {
-          drawBird(arena, g, sx(birdX(o, s.x)), GROUND - o.h - BIRD_H / 2);
+        if (o.kind === 'barrel') {
+          drawBarrel(arena, g, sx(birdX(o, s.x)), GROUND - BARREL / 2, birdX(o, s.x) / (BARREL / 2));
           continue;
         }
-        if (o.kind === 'block') {
+        if (o.kind === 'bird') {
+          const bx = sx(birdX(o, s.x));
+          drawBird(arena, g, bx, GROUND - o.h - BIRD_H / 2);
+          if (o.dive && !o.dived) {
+            // A diver about to drop: a blinking arrow under it.
+            g.fillStyle = c.bad;
+            g.globalAlpha = 0.5 + 0.5 * Math.sin(arena.time * 14);
+            const ay = GROUND - o.h + 4;
+            g.beginPath();
+            g.moveTo(bx - 4, ay);
+            g.lineTo(bx + 4, ay);
+            g.lineTo(bx, ay + 5);
+            g.closePath();
+            g.fill();
+            g.globalAlpha = 1;
+          }
+          continue;
+        }
+        if (o.roof) {
+          // A rooftop: a wall with windows under a ledge you can run along.
+          arena.block(g, x, GROUND - o.h, o.w, o.h + 6, c.p[5], 2);
+          g.fillStyle = arena.tone(c.p[5]).lo;
+          for (let wx = x + 10; wx < x + o.w - 14; wx += 22) g.fillRect(wx, GROUND - o.h + 10, 8, Math.max(4, o.h - 18));
+          arena.block(g, x - 3, GROUND - o.h - 4, o.w + 6, 6, c.muted, 2);
+        } else if (o.kind === 'block') {
           // A crate: bevelled, with a frame and a brace.
           arena.block(g, x, GROUND - o.h, o.w, o.h, c.p[0], 3);
           if (o.w > 14 && o.h > 14) {
@@ -537,6 +525,12 @@ export const runner: GameDef = {
           fx.ring(RX, GROUND, c.p[1], 4, 30, 0.35, arena.lw * 1.2);
           sfx('jump', { pitch: 7 });
         }
+        if (ev.close) {
+          fx.text(RX + 30, feet - heightOf(s) - 40, L(`Close! +${ev.close}`, `Juste! +${ev.close}`), c.good, 12, 0.8);
+          sfx('coin', { pitch: 9, vol: 0.5 });
+        }
+        // A jump pressed just before landing went off on touchdown.
+        if (ev.landed && !s.grounded && !ev.sprung) sfx('jump', { vol: 0.6 });
         if (ev.combo && s.combo >= 2) comboPop(fx, RX + 22, feet - heightOf(s) - 26, s.combo, c.accent);
         if (ev.tier && ev.unlocked) {
           comboTier(fx, ev.tier, c.accent, POWER_NAMES[ev.unlocked]());

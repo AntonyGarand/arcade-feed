@@ -1,22 +1,21 @@
 import './style.css';
 import { L } from '../../core/i18n';
 import { btn } from '../../core/pad';
-import { byLevel, type Difficulty, type GameDef } from '../../core/types';
+import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { outBack } from '../../kits/arena/ease';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { haptic, sfx } from '../../kits/sound/sound';
+import { drawAir, drawSky } from './draw';
 import {
   CHAIN_WINDOW,
   createLevel,
   DRAG_FULL,
   FOOT_X,
   FOOT_Y,
-  fuelFor,
   groundAt,
   H,
-  LIFE_BONUS,
-  livesFor,
+  HUD,
   MAX_TILT,
   SAFE_TILT,
   SAFE_VX,
@@ -27,35 +26,13 @@ import {
   step,
   W,
   windNow,
-  type KindId,
-  type Reward,
+  padsOpen,
+  padUp,
 } from './rules';
+import { help, REWARD_NAMES, variantOf } from './text';
 
-/** What each kind of level is called on the start gate. */
-const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  classic: () => [L('Classic', 'Classique'), L('Rough ground, flat pads: pick one.', 'Sol accidenté, plateformes plates : choisissez.')],
-  canyon: () => [L('Canyon', 'Canyon'), L('Each pad sits deep between rock spires.', 'Chaque plateforme est au creux de pics rocheux.')],
-  moving: () => [
-    L('Moving pad', 'Plateforme mobile'),
-    L('The best pad slides along its rail.', 'La meilleure plateforme glisse sur son rail.'),
-  ],
-  moon: () => [L('Moon', 'Lune'), L('Low gravity, a small tank, no wind.', 'Faible gravité, petit réservoir, pas de vent.')],
-  storm: () => [L('Storm', 'Tempête'), L('Strong wind that swings side to side.', 'Un vent fort qui change de bord.')],
-  asteroids: () => [
-    L('Asteroids', 'Astéroïdes'),
-    L('Dodge the rocks drifting across the sky.', 'Évitez les roches qui dérivent dans le ciel.'),
-  ],
-};
-
-const REWARD_NAMES: Record<Reward, () => string> = {
-  refill: () => L('Tank refilled!', 'Le plein!'),
-  shield: () => L('Shield!', 'Bouclier!'),
-  slow: () => L('Slow motion!', 'Ralenti!'),
-};
-
-/** Landing score at a level for a pad multiplier, the fuel share left and softness (0–1). */
-const scoreAt = (d: Difficulty, mult: number, fuel: number, soft: number) =>
-  mult * (100 + Math.round(150 * fuel) + Math.round(50 * soft)) + (livesFor(d) - 1) * LIFE_BONUS;
+/** Where the touch hints sit during the first seconds. */
+const HINT_Y = 214;
 
 export const lander: GameDef = {
   id: 'lander',
@@ -66,70 +43,30 @@ export const lander: GameDef = {
     return L('Set the ship down gently on a flat pad.', 'Posez le vaisseau en douceur sur une plateforme.');
   },
   category: 'move',
-  help: () => ({
-    goal: L(
-      'Land on a pad: slowly, upright, both feet on it. Smaller pads pay more.',
-      'Posez-vous sur une plateforme : lentement, bien droit, les deux pieds dessus. Les plus petites rapportent plus.',
-    ),
-    steps: [
-      L(
-        'Gravity pulls the ship down; the engine pushes it the way its nose points, and burns fuel.',
-        'La gravité tire le vaisseau vers le bas; le moteur le pousse là où pointe son nez et brûle du carburant.',
-      ),
-      L(
-        'Touch down slowly (the speed gauge turns green) and nearly upright. Anything else is a crash.',
-        'Touchez le sol lentement (la jauge de vitesse devient verte) et presque droit. Sinon, c’est l’écrasement.',
-      ),
-      L(
-        'Hold the middle of the field to fire the engine, and drag sideways while holding to tilt. Hold the left or right third to tilt without the engine. Let go and the ship straightens up.',
-        'Maintenez le doigt au milieu du terrain pour allumer le moteur, et glissez de côté en le tenant pour pencher. Maintenez le tiers gauche ou droit pour pencher sans moteur. Relâchez et le vaisseau se redresse.',
-      ),
-      L(
-        'A crash costs an attempt; the next one starts over with a full tank.',
-        'Un écrasement coûte un essai; le suivant repart du début avec le plein.',
-      ),
-      L(
-        'Fly through crystals for points and fuel cans for a quarter tank. Each level has a twist: canyon, moving pad, Moon, storm or asteroids.',
-        'Traversez les cristaux pour des points et les bidons pour un quart de réservoir. Chaque niveau a sa variante : canyon, plateforme mobile, Lune, tempête ou astéroïdes.',
-      ),
-      L(
-        'Keyboard: ↑, W or Space for the engine, ← → or A D to tilt, P to pause.',
-        'Clavier : ↑, W ou Espace pour le moteur, ← → ou A D pour pencher, P pour la pause.',
-      ),
-    ],
-    tips: [
-      L(
-        'Short bursts save fuel. Kill your sideways speed high up, then sink straight down.',
-        'Des petits coups économisent le carburant. Arrêtez de glisser de côté en hauteur, puis descendez tout droit.',
-      ),
-      L(
-        'Score: (100 + up to 150 for fuel left + up to 50 for softness) × the pad’s multiplier.',
-        'Pointage : (100 + jusqu’à 150 pour le carburant restant + jusqu’à 50 pour la douceur) × le multiplicateur.',
-      ),
-      L(
-        'Grab pickups in a quick chain: 3 refills the tank, 5 gives a shield against one hit, 7 slows time down.',
-        'Ramassez les bonus en chaîne rapide : 3 font le plein, 5 donnent un bouclier contre un coup, 7 ralentissent le temps.',
-      ),
-    ],
-  }),
-  stars: (d) => {
-    // Fuel share a clean run keeps: a lot on Easy, little on Master (less fuel, more gravity and wind).
-    const fuel = byLevel(d, [0.6, 0.5, 0.4, 0.3, 0.2]);
-    // Plus a share of the pickup points (a few crystals on the way for ★★, a short chain for ★★★).
-    return [scoreAt(d, 2, fuel / 2, 0.3) + 20, scoreAt(d, 3, fuel, 0.4) + 40];
-  },
-  par: (d) => Math.round(fuelFor(d) * 2 + 6),
+  help,
+  // ★★★ takes the ×3 pad with fuel to spare and, from Hard up, a chain of crystals on the way: a
+  // flawless landing with no pickups only makes it on the friendliest grounds.
+  stars: (d) =>
+    byLevel(d, [
+      [440, 770],
+      [440, 760],
+      [400, 675],
+      [380, 630],
+      [330, 555],
+    ] as const),
+  par: (d) => byLevel(d, [16, 15, 14, 14, 14]),
   pad: () => ({
     left: [btn('ArrowLeft', 'ccw', L('Tilt left', 'Pencher à gauche')), btn('ArrowRight', 'cw', L('Tilt right', 'Pencher à droite'))],
     right: [btn('ArrowUp', 'thrust', L('Engine', 'Moteur'))],
   }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s));
     const max = s.lives;
     const arena = new Arena(ctx.root, W, H, () => draw());
     const keys = new Set<string>();
+    /** Shape of the far ridges, different at each site (from its ground, not the rng: scenery deals nothing). */
+    const scenery = (s.ground[0] + s.ground[7] * 3) % 6.28;
     let thrustOn = false;
     let pointer = -1;
     let pressX = 0;
@@ -161,21 +98,21 @@ export const lander: GameDef = {
       g.font = font(9);
       g.textAlign = 'left';
       g.fillStyle = c.muted;
-      g.fillText(label, x, 13);
-      arena.box(g, x, 17, 80, 9, c.cellAlt, 4, false);
+      g.fillText(label, x, 11);
+      arena.box(g, x, 15, 80, 9, c.cellAlt, 4, false);
       g.fillStyle = fill;
       g.beginPath();
-      g.roundRect(x, 17, Math.max(4, 80 * Math.min(1, share)), 9, 4);
+      g.roundRect(x, 15, Math.max(4, 80 * Math.min(1, share)), 9, 4);
       g.fill();
       g.strokeStyle = c.ink;
       g.lineWidth = arena.lw * 0.7;
       g.beginPath();
-      g.roundRect(x, 17, 80, 9, 4);
+      g.roundRect(x, 15, 80, 9, 4);
       g.stroke();
       if (tick != null) {
         g.beginPath();
-        g.moveTo(x + 80 * tick, 14);
-        g.lineTo(x + 80 * tick, 29);
+        g.moveTo(x + 80 * tick, 12.5);
+        g.lineTo(x + 80 * tick, 26.5);
         g.stroke();
       }
     }
@@ -239,56 +176,17 @@ export const lander: GameDef = {
       }
     }
 
-    /** Crystals, fuel cans and drifting rocks. */
-    function drawSky(g: CanvasRenderingContext2D) {
-      const c = arena.colors;
-      for (const p of s.pickups) {
-        if (p.taken) continue;
-        const y = p.y + Math.sin(arena.time * 3 + p.x) * 2;
-        if (p.type === 'gem') {
-          g.fillStyle = c.p[4];
-          g.strokeStyle = c.ink;
-          g.lineWidth = arena.lw * 0.7;
-          g.beginPath();
-          g.moveTo(p.x, y - 7);
-          g.lineTo(p.x + 5, y);
-          g.lineTo(p.x, y + 7);
-          g.lineTo(p.x - 5, y);
-          g.closePath();
-          g.fill();
-          g.stroke();
-          g.fillStyle = arena.tone(c.p[4]).hi;
-          g.fillRect(p.x - 1.5, y - 3, 2, 3);
-        } else {
-          arena.block(g, p.x - 5, y - 7, 10, 14, c.good, 2);
-          g.fillStyle = c.coal;
-          g.font = font(8);
-          g.textAlign = 'center';
-          g.textBaseline = 'middle';
-          g.fillText('F', p.x, y + 1);
-          g.textBaseline = 'alphabetic';
-        }
-      }
-      for (const r of s.rocks) {
-        arena.ball(g, r.x, r.y, r.r, c.muted);
-        g.fillStyle = arena.tone(c.muted).lo;
-        g.beginPath();
-        g.arc(r.x - r.r * 0.3, r.y - r.r * 0.2, r.r * 0.28, 0, Math.PI * 2);
-        g.arc(r.x + r.r * 0.35, r.y + r.r * 0.3, r.r * 0.2, 0, Math.PI * 2);
-        g.fill();
-      }
-    }
-
     function draw() {
       const g = arena.begin();
       if (!g) return;
       const c = arena.colors;
+      drawSky(g, arena, scenery);
       // A few fixed stars, twinkling.
       g.fillStyle = c.muted;
       for (let i = 0; i < 28; i++) {
         g.globalAlpha = 0.5 + 0.4 * Math.sin(arena.time * (0.8 + (i % 5) * 0.35) + i * 1.7);
         g.beginPath();
-        g.arc((i * 97 + i * i * 31) % W, 40 + ((i * 61 + i * i * 17) % 190), i % 4 ? 0.8 : 1.3, 0, Math.PI * 2);
+        g.arc((i * 97 + i * i * 31) % W, HUD + 8 + ((i * 61 + i * i * 17) % 190), i % 4 ? 0.8 : 1.3, 0, Math.PI * 2);
         g.fill();
       }
       g.globalAlpha = 1;
@@ -335,6 +233,24 @@ export const lander: GameDef = {
       g.moveTo(0, s.ground[0]);
       ridge();
       g.stroke();
+      if (s.roof) {
+        // The cave roof: the same rock, hanging from the top.
+        const roof = s.roof;
+        const edge = () => roof.forEach((y, i) => g.lineTo((i * W) / (roof.length - 1), y));
+        g.save();
+        g.beginPath();
+        g.moveTo(0, -2);
+        edge();
+        g.lineTo(W, -2);
+        g.closePath();
+        g.clip();
+        arena.field(g, 0, 0, W, H, 14, 0, false);
+        g.restore();
+        g.beginPath();
+        g.moveTo(0, roof[0]);
+        edge();
+        g.stroke();
+      }
       // Where the ship would come down: a dashed drop line, in the pad's colour while over a pad.
       const under = s.phase === 'fly' ? s.pads.find((p) => s.x - FOOT_X >= p.x0 && s.x + FOOT_X <= p.x1) : undefined;
       if (s.phase === 'fly' && spawn > 0.3) {
@@ -367,10 +283,23 @@ export const lander: GameDef = {
         g.setLineDash([]);
         for (const x of [p.rail.lo, p.rail.hi + w]) g.fillRect(x - 1.5, p.y - 2, 3, 10);
       }
-      drawSky(g);
+      drawAir(g, arena, s);
+      const open = padsOpen(s);
       for (const p of s.pads) {
-        const fill = padColor(p.mult);
+        const up = padUp(s, p);
+        // A crumbling pad shakes in its last 3 seconds, then is gone (rubble); shut pads are greyed out.
+        const left = p.life == null ? Infinity : p.life - s.flight;
+        if (!up) {
+          g.fillStyle = c.muted;
+          for (let x = p.x0 + 3; x < p.x1 - 2; x += 7) g.fillRect(x, p.y - 2, 4, 3);
+          continue;
+        }
+        const fill = open ? padColor(p.mult) : c.muted;
         const mid = (p.x0 + p.x1) / 2;
+        if (left < 3) {
+          g.save();
+          g.translate(Math.sin(arena.time * 40) * (3 - left) * 0.6, 0);
+        }
         arena.block(g, p.x0, p.y - 3, p.x1 - p.x0, 7, fill, 2);
         // Landing lights at both ends: they blink fast while the ship is over this pad.
         const on = Math.sin(arena.time * (under === p ? 16 : 3) + p.x0) > 0;
@@ -383,19 +312,27 @@ export const lander: GameDef = {
         g.fillStyle = c.coal;
         g.fillText(`×${p.mult}`, mid, p.y + 17);
         g.textBaseline = 'alphabetic';
+        if (left < 3) g.restore();
       }
       if (s.phase === 'fly' || s.phase === 'landed') drawShip(g);
       // The touch zones, for the first seconds of the run.
       if (s.time < 5) {
-        g.globalAlpha = Math.min(1, 5 - s.time) * 0.8;
+        // Labels sit low in each third, on their own plates: clear of the ship, readable over rock.
+        g.globalAlpha = Math.min(1, 5 - s.time) * 0.95;
         g.font = font(9);
-        g.fillStyle = c.muted;
-        g.textAlign = 'left';
-        g.fillText(L('◀ tilt', '◀ pencher'), 10, 48);
-        g.textAlign = 'right';
-        g.fillText(L('tilt ▶', 'pencher ▶'), W - 10, 48);
         g.textAlign = 'center';
-        g.fillText(L('hold: engine', 'maintenir : moteur'), W / 2, 48);
+        g.textBaseline = 'middle';
+        for (const [x, label] of [
+          [W / 6, L('◀ tilt', '◀ pencher')],
+          [W / 2, L('hold: engine', 'maintenir : moteur')],
+          [(5 * W) / 6, L('tilt ▶', 'pencher ▶')],
+        ] as const) {
+          const w = g.measureText(label).width + 10;
+          arena.box(g, x - w / 2, HINT_Y - 8, w, 16, c.cell, 8, false);
+          g.fillStyle = c.fg;
+          g.fillText(label, x, HINT_Y + 0.5);
+        }
+        g.textBaseline = 'alphabetic';
         g.globalAlpha = 1;
         g.strokeStyle = c.muted;
         g.lineWidth = arena.lw * 0.5;
@@ -403,33 +340,38 @@ export const lander: GameDef = {
         g.globalAlpha = Math.min(1, 5 - s.time) * 0.4;
         g.beginPath();
         for (const x of [W / 3, (2 * W) / 3]) {
-          g.moveTo(x, 38);
-          g.lineTo(x, H * 0.55);
+          g.moveTo(x, HUD + 4);
+          g.lineTo(x, HINT_Y);
         }
         g.stroke();
         g.setLineDash([]);
         g.globalAlpha = 1;
       }
+      // The gauges' own strip, so nothing in the sky ever runs behind them.
+      g.fillStyle = c.cell;
+      g.fillRect(0, 0, W, HUD);
+      g.fillStyle = c.ink;
+      g.fillRect(0, HUD - arena.lw * 0.7, W, arena.lw * 0.7);
       // Gauges: fuel, and speed against the safe limit (the tick), green when slow enough.
       const speed = Math.max(Math.abs(s.vx) / SAFE_VX, Math.max(0, s.vy) / SAFE_VY);
       const safe = slowEnough(s) && Math.abs(s.angle) <= SAFE_TILT;
       gauge(g, 10, L('FUEL', 'CARBURANT'), s.fuel / s.fuelMax, s.fuel / s.fuelMax > 0.25 ? c.accent : c.bad);
       gauge(g, 104, L('SPEED', 'VITESSE'), speed / 2, slowEnough(s) ? c.good : c.bad, 0.5);
       // Touchdown light: speed and tilt both fine (a tick or a cross, not just its colour).
-      arena.disc(g, 200, 21, 7, safe ? c.good : c.bad);
+      arena.disc(g, 200, 16, 7, safe ? c.good : c.bad);
       g.strokeStyle = c.coal;
       g.lineWidth = 1.8;
       g.lineCap = 'round';
       g.beginPath();
       if (safe) {
-        g.moveTo(196.8, 21.2);
-        g.lineTo(199, 23.6);
-        g.lineTo(203.4, 18.4);
+        g.moveTo(196.8, 16.2);
+        g.lineTo(199, 18.6);
+        g.lineTo(203.4, 13.4);
       } else {
-        g.moveTo(197.4, 18.4);
-        g.lineTo(202.6, 23.6);
-        g.moveTo(202.6, 18.4);
-        g.lineTo(197.4, 23.6);
+        g.moveTo(197.4, 13.4);
+        g.lineTo(202.6, 18.6);
+        g.moveTo(202.6, 13.4);
+        g.lineTo(197.4, 18.6);
       }
       g.stroke();
       g.lineCap = 'butt';
@@ -442,29 +384,29 @@ export const lander: GameDef = {
         g.font = font(9);
         g.textAlign = 'center';
         g.fillStyle = c.muted;
-        g.fillText(L('WIND', 'VENT'), x, 13);
+        g.fillText(L('WIND', 'VENT'), x, 11);
         g.strokeStyle = c.fg;
         g.lineWidth = arena.lw;
         g.beginPath();
-        g.moveTo(x - (k * len) / 2, 22);
-        g.lineTo(x + (k * len) / 2, 22);
-        g.lineTo(x + (k * len) / 2 - k * 5, 18);
-        g.moveTo(x + (k * len) / 2, 22);
-        g.lineTo(x + (k * len) / 2 - k * 5, 26);
+        g.moveTo(x - (k * len) / 2, 20);
+        g.lineTo(x + (k * len) / 2, 20);
+        g.lineTo(x + (k * len) / 2 - k * 5, 16);
+        g.moveTo(x + (k * len) / 2, 20);
+        g.lineTo(x + (k * len) / 2 - k * 5, 24);
         g.stroke();
       }
       // Chain meter: drains until the chain of pickups runs out.
       if (s.chain > 0 && s.phase === 'fly') {
         g.fillStyle = c.p[4];
         g.globalAlpha = 0.85;
-        g.fillRect(0, 33, W * Math.max(0, s.chainLeft / CHAIN_WINDOW), 3);
+        g.fillRect(0, HUD, W * Math.max(0, s.chainLeft / CHAIN_WINDOW), 3);
         g.globalAlpha = 1;
       }
       // Slow motion: a tinted sky and a draining bar along the bottom.
       if (s.slow > 0) {
         g.fillStyle = c.p[4];
         g.globalAlpha = 0.08;
-        g.fillRect(0, 0, W, H);
+        g.fillRect(0, HUD, W, H - HUD);
         g.globalAlpha = 0.85;
         g.fillRect(0, H - 4, W * (s.slow / SLOW_S), 4);
         g.globalAlpha = 1;
@@ -559,6 +501,12 @@ export const lander: GameDef = {
           sfx('boom');
           haptic(30);
           ctx.lives(s.lives, max);
+        }
+        if (ev.ring) {
+          fx.ring(s.x, s.y, c.p[2], 8, 36, 0.4, arena.lw * 1.5);
+          sfx('coin', { pitch: padsOpen(s) ? 7 : 3 });
+          if (padsOpen(s)) fx.text(W / 2, 70, L('Pads open!', 'Plateformes ouvertes!'), c.good, 14, 1.2);
+          ctx.score(s.bonus);
         }
         for (const p of ev.picked) {
           const col = p.type === 'gem' ? c.p[4] : c.good;

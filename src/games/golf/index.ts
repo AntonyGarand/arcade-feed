@@ -5,58 +5,17 @@ import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { alpha, mix } from '../../kits/arena/color';
 import { outBack } from '../../kits/arena/ease';
-import { gestures, type Point } from '../../kits/gesture/gesture';
+import { gestures, LeftRight, type Point } from '../../kits/gesture/gesture';
 import { comboPop, comboTier } from '../../kits/combo/combo';
-import { drawExtras, drawPads } from './draw';
+import { drawExtras, drawPads, drawPortals, drawSlopes, drawSpinners, drawWind } from './draw';
+import { BOON_NAMES, KIND_NAMES, TWIST_BLURBS } from './names';
+import { HOLES } from './pack';
 import { sfx } from '../../kits/sound/sound';
-import {
-  BALL_R,
-  type Boon,
-  COIN_POINTS,
-  createLevel,
-  CUP_R,
-  H,
-  type KindId,
-  limitFor,
-  putt,
-  setAim,
-  type State,
-  step,
-  STROKE_POINTS,
-  TRICK_TIERS,
-  W,
-  WALL,
-} from './rules';
+import { BALL_R, COIN_POINTS, H, putt, setAim, type State, step, STROKE_POINTS, TRICK_TIERS, W, WALL } from './rules';
+import { createLevel, limitFor, parFor } from './course';
 
 /** Drag length (world units) for a full-power putt. */
 const PULL_MAX = 110;
-
-/** What each kind of hole is called on the start gate. */
-const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  classic: () => [
-    L('Classic hole', 'Trou classique'),
-    L('Walls, bumpers and hazards: the usual.', 'Murs, butoirs et obstacles : la base.'),
-  ],
-  pinball: () => [
-    L('Bumper alley', 'Allée des butoirs'),
-    L('Bumpers everywhere: bank off them for tricks.', 'Des butoirs partout : rebondissez pour des figures.'),
-  ],
-  gates: () => [
-    L('Moving gates', 'Barrières mobiles'),
-    L('Gates slide across every gap: time your putt.', 'Des barrières glissent dans chaque passage.'),
-  ],
-  speedway: () => [
-    L('Speedway', 'Piste rapide'),
-    L('Arrow pads kick the ball along: ride them.', 'Les flèches relancent la balle : profitez-en.'),
-  ],
-  lakes: () => [L('Lakeside', 'Bord du lac'), L('Ponds all over: keep the ball dry.', 'Des étangs partout : gardez la balle au sec.')],
-};
-
-const BOON_NAMES: Record<Boon, () => string> = {
-  guide: () => L('Full aim guide!', 'Visée complète!'),
-  magnet: () => L('Magnet cup!', 'Trou aimanté!'),
-  free: () => L('Free putt!', 'Coup gratuit!'),
-};
 
 export const golf: GameDef = {
   id: 'golf',
@@ -71,16 +30,16 @@ export const golf: GameDef = {
     goal: L('Get the ball into the cup before you run out of strokes.', 'Mettez la balle dans le trou avant d’avoir épuisé vos coups.'),
     steps: [
       L(
-        'The ball rolls, slows down and bounces off walls; round bumpers kick it back harder.',
-        'La balle roule, ralentit et rebondit sur les murs; les butoirs ronds la renvoient plus fort.',
+        'The ball bounces off walls (bumpers kick harder) and drops in only if slow enough over the cup. Sand slows it right down.',
+        'La balle rebondit sur les murs (les butoirs renvoient plus fort) et ne tombe que si elle passe lentement sur le trou. Le sable la freine net.',
       ),
       L(
-        'It drops in only if it’s rolling slowly enough over the cup. Sand slows it right down.',
-        'Elle ne tombe que si elle roule assez lentement sur le trou. Le sable la freine net.',
+        'Water costs a penalty stroke and puts the ball back where it was. Arrow pads kick the ball their way; gates and windmills sweep across gaps.',
+        'L’eau coûte un coup de pénalité et ramène la balle où elle était. Les flèches relancent la balle; barrières et moulins balaient les passages.',
       ),
       L(
-        'Water costs a penalty stroke and puts the ball back where it was. Arrow pads kick the ball their way; gates slide across gaps.',
-        'L’eau coûte un coup de pénalité et ramène la balle où elle était. Les flèches relancent la balle; des barrières glissent dans les passages.',
+        'Chevrons mark slopes that bend the ball; a portal sends it out of its twin. From Expert, wind, fog, fast greens or a tiny cup join in.',
+        'Les chevrons marquent des pentes qui dévient la balle; un portail la renvoie par son jumeau. Dès Expert : vent, brouillard, verts rapides ou petit trou.',
       ),
       L(
         `Tricks in one putt (bank shots, bumpers, coins, arrows): ${TRICK_TIERS[0]} unlock the full aim guide, ${TRICK_TIERS[1]} a magnet cup, ${TRICK_TIERS[2]} a free putt.`,
@@ -107,17 +66,21 @@ export const golf: GameDef = {
       L('Bank shots off the walls often beat going the long way around.', 'Un rebond sur un mur vaut souvent mieux qu’un long détour.'),
     ],
   }),
-  // Three stars for par (a hole in one on the easy level), two for one stroke more.
+  // Three stars for par plus coins (one on Easy, two at Hard, all three at Expert) or a birdie, which
+  // Master always asks for. Two for one stroke over par, or par itself at Expert and Master.
   stars: (d) => {
-    const three = byLevel(d, [1, 2, 3, 3, 4]);
-    return [STROKE_POINTS * (limitFor(d) - three), STROKE_POINTS * (limitFor(d) - three + 1)];
+    const three = parFor(d) - byLevel(d, [0, 0, 0, 0, 1]);
+    const two = parFor(d) + byLevel(d, [1, 1, 1, 0, 0]);
+    return [STROKE_POINTS * (limitFor(d) - two + 1), STROKE_POINTS * (limitFor(d) - three + 1) + COIN_POINTS * byLevel(d, [1, 0, 2, 3, 0])];
   },
-  par: (d) => byLevel(d, [20, 25, 35, 40, 50]),
+  par: (d) => byLevel(d, [12, 16, 20, 24, 28]),
   pad: () => ({ left: leftRight(), right: [...power('ArrowDown', 'ArrowUp'), btn(' ', 'fire', L('Putt', 'Frapper'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    const hole = HOLES.find((h) => h.id === s.hole);
+    ctx.variant({ id: s.kind, name: hole ? hole.name() : kindName, blurb: s.twist ? TWIST_BLURBS[s.twist]() : kindBlurb });
+    const lr = new LeftRight();
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     let drag: { from: Point; to: Point } | null = null;
@@ -170,20 +133,24 @@ export const golf: GameDef = {
     /** Roll a copy of the ball with the current aim and power: its path up to a little past the first bounce. */
     function plan() {
       // Moving gates change the path as time goes by, so it's replanned every frame on those holes.
-      const key = `${s.aim.toFixed(4)}|${s.power.toFixed(3)}|${s.bx}|${s.by}|${s.guide}|${s.gates.length ? s.t.toFixed(3) : ''}`;
+      const key = `${s.aim.toFixed(4)}|${s.power.toFixed(3)}|${s.bx}|${s.by}|${s.guide}|${s.gates.length || s.spinners.length ? s.t.toFixed(3) : ''}`;
       if (key === previewKey) return;
       previewKey = key;
       preview.length = 0;
       const sim: State = structuredClone({ ...s, turn: 0, pump: 0 });
       if (!putt(sim)) return;
       // The full guide (a trick reward) follows the whole roll.
-      const reach = s.guide ? Infinity : 40 + s.power * 150;
+      const reach = s.guide ? Infinity : s.fog ? 24 + s.power * 40 : 40 + s.power * 150;
       let run = 0;
       let after = -1;
       let lx = sim.bx;
       let ly = sim.by;
       preview.push({ x: lx, y: ly });
-      for (let i = 0; i < (s.guide ? 1800 : 240) && run < reach && (s.guide || after < 0 || run < after); i++) {
+      for (
+        let i = 0;
+        i < (s.guide ? 1800 : 240) && run < reach && (s.guide || ((after < 0 || run < after) && !(s.fog && after >= 0)));
+        i++
+      ) {
         const ev = step(sim, 1 / 120);
         if (ev.splash || ev.cleared) break;
         run += Math.hypot(sim.bx - lx, sim.by - ly);
@@ -297,7 +264,9 @@ export const golf: GameDef = {
         }
         g.globalAlpha = 1;
       }
+      drawSlopes(arena, g, s);
       drawPads(arena, g, s);
+      drawPortals(arena, g, s);
       // Frame: a wooden border with the stroke pips (filled: strokes left) set into the top rail.
       g.fillStyle = k.frame;
       g.fillRect(0, 0, W, WALL);
@@ -344,13 +313,15 @@ export const golf: GameDef = {
       g.fill();
       g.stroke();
       for (let i = 0; i < s.walls.length; i++) drawWall(g, i, k.rail);
+      drawSpinners(arena, g, s);
       drawExtras(arena, g, s, sunkAt < 0);
+      drawWind(arena, g, s);
       // Cup: a dark hole with a lit lip, and the flag (it lifts out once the ball drops).
       g.fillStyle = alpha(c.paper, 0.35);
       g.beginPath();
-      g.arc(s.cup.x, s.cup.y + 1, CUP_R + 2, 0, Math.PI * 2);
+      g.arc(s.cup.x, s.cup.y + 1, s.cupR + 2, 0, Math.PI * 2);
       g.fill();
-      arena.disc(g, s.cup.x, s.cup.y, CUP_R, c.coal);
+      arena.disc(g, s.cup.x, s.cup.y, s.cupR, c.coal);
       const lift = sunkAt < 0 ? 0 : outBack(Math.min(1, (arena.time - sunkAt) / 0.5));
       const top = s.cup.y - 34 - lift * 14;
       g.strokeStyle = c.coal;
@@ -527,6 +498,10 @@ export const golf: GameDef = {
           fx.burst(p.x, p.y, c.p[3], 10, 90, 2.5, 0.4, 'spark', 0);
           fx.text(p.x, p.y - 12, `+${COIN_POINTS}`, c.p[3], 12);
         }
+        for (const [i, p] of ev.warps.entries()) {
+          if (!i) sfx('power', { pitch: 5 });
+          fx.ring(p.x, p.y, c.p[5], 4, 24, 0.35, arena.lw);
+        }
         for (const p of ev.boosts) {
           sfx('jump', { pitch: 4 });
           fx.ring(p.x, p.y, c.p[4], 6, 26, 0.3, arena.lw);
@@ -538,7 +513,7 @@ export const golf: GameDef = {
         }
         if (ev.tier && ev.unlocked) {
           comboTier(fx, ev.tier, c.accent, BOON_NAMES[ev.unlocked]());
-          if (ev.unlocked === 'magnet') fx.ring(s.cup.x, s.cup.y, c.p[4], CUP_R, CUP_R + 40, 0.6, arena.lw * 1.4);
+          if (ev.unlocked === 'magnet') fx.ring(s.cup.x, s.cup.y, c.p[4], s.cupR, s.cupR + 40, 0.6, arena.lw * 1.4);
           else if (ev.unlocked === 'free') fx.ring(W / 2, WALL / 2, c.p[3], 4, 40, 0.5, arena.lw);
           status();
         }
@@ -560,13 +535,13 @@ export const golf: GameDef = {
         if (ev.stopped) {
           status();
           const miss = Math.hypot(s.bx - s.cup.x, s.by - s.cup.y);
-          if (!ev.over && !ev.splash && miss < CUP_R + 18) fx.text(s.bx, s.by - 14, L('So close!', 'Presque!'), c.fg, 11);
+          if (!ev.over && !ev.splash && miss < s.cupR + 18) fx.text(s.bx, s.by - 14, L('So close!', 'Presque!'), c.fg, 11);
         }
         if (ev.cleared) {
           ended = true;
           sunkAt = arena.time;
           sfx('power');
-          fx.ring(s.cup.x, s.cup.y, c.paper, CUP_R, CUP_R + 30, 0.5, arena.lw * 1.3);
+          fx.ring(s.cup.x, s.cup.y, c.paper, s.cupR, s.cupR + 30, 0.5, arena.lw * 1.3);
           for (let i = 0; i < 5; i++) fx.burst(s.cup.x, s.cup.y, c.p[i], 8, 170, 3.5, 0.9, 'square', 240);
           fx.text(s.cup.x < W / 2 ? s.cup.x + 30 : s.cup.x - 30, s.cup.y + 34, finishName(), c.p[3], 16, 1.5);
           fx.flash(c.good, 0.2, 0.45);
@@ -592,10 +567,8 @@ export const golf: GameDef = {
       onKey(e) {
         const k = e.key.toLowerCase();
         const down = e.type === 'keydown';
-        const turn = k === 'arrowright' || k === 'd' ? 1 : k === 'arrowleft' || k === 'a' ? -1 : 0;
-        if (turn) {
-          if (down) s.turn = turn;
-          else if (s.turn === turn) s.turn = 0;
+        if (lr.key(e)) {
+          s.turn = lr.dir;
           return true;
         }
         const pump = k === 'arrowup' || k === 'w' ? 1 : k === 'arrowdown' || k === 's' ? -1 : 0;

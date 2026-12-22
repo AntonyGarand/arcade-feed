@@ -89,7 +89,7 @@ export function drawMoles(g: CanvasRenderingContext2D, arena: Arena, s: State, s
   }
 }
 
-/** The flow combo: its count and a bar draining between arrivals, with the ×2 badge while it pays double. */
+/** The flow combo: its count and a bar draining between arrivals, with a badge while it pays more. */
 export function drawStreak(g: CanvasRenderingContext2D, arena: Arena, s: State) {
   if (!s.streak) return;
   const c = arena.colors;
@@ -99,23 +99,23 @@ export function drawStreak(g: CanvasRenderingContext2D, arena: Arena, s: State) 
   const next = STREAK_TIERS[s.tier] as number | undefined;
   const prev = s.tier ? STREAK_TIERS[s.tier - 1] : 0;
   arena.box(g, x, y, w, 22, c.cell, 4, false);
-  g.fillStyle = s.double ? c.p[3] : c.accent;
+  g.fillStyle = s.boost ? c.p[3] : c.accent;
   g.font = `800 11px ${arena.family}`;
   g.textAlign = 'left';
   g.textBaseline = 'middle';
   g.fillText(`${L('Flow', 'Flot')} ×${s.streak}`, x + 5, y + 8.5);
-  if (s.double) {
+  if (s.boost) {
     arena.disc(g, x + w - 11, y + 9, 8, c.p[3]);
     g.fillStyle = c.coal;
     g.font = `900 8px ${arena.family}`;
     g.textAlign = 'center';
-    g.fillText('×2', x + w - 11, y + 9.5);
+    g.fillText('+½', x + w - 11, y + 9.5);
   }
   // Progress to the next milestone, and the time before the flow counts as stopped.
   const f = next ? (s.streak - prev) / (next - prev) : 1;
   g.fillStyle = c.cellAlt;
   g.fillRect(x + 5, y + 16, w - 10, 2.5);
-  g.fillStyle = s.double ? c.p[3] : c.accent;
+  g.fillStyle = s.boost ? c.p[3] : c.accent;
   g.fillRect(x + 5, y + 16, (w - 10) * f, 2.5);
   g.fillStyle = c.fg;
   g.globalAlpha = 0.5;

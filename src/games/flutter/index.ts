@@ -1,74 +1,44 @@
 import './style.css';
 import { L, P } from '../../core/i18n';
 import { btn } from '../../core/pad';
-import type { GameDef } from '../../core/types';
+import { byLevel, type GameDef } from '../../core/types';
 import { Arena, type Trace } from '../../kits/arena/arena';
 import { glyphPath } from '../../kits/glyph/glyph';
-import { drawBird, drawCave, drawCoin, drawDrafts } from './draw';
+import { drawBird, drawCave, drawCoin, drawDrafts, drawRushes } from './draw';
+import { POWER_NAMES, variantOf } from './names';
 import { alpha, mix } from '../../kits/arena/color';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { haptic, sfx } from '../../kits/sound/sound';
 import {
   COIN_POINTS,
-  COL_W,
   COMBO_TIERS,
   createLevel,
   flap,
-  FLYER_R,
-  FX,
   GATE_POINTS,
-  gatesFor,
-  GROUND,
-  H,
   LIFE_BONUS,
-  livesFor,
   MAGNET_R,
   MAGNET_S,
   nextColumn,
   PICKUP_POINTS,
+  SLOW_S,
+  step,
+} from './rules';
+import {
+  COL_W,
+  FLYER_R,
+  FX,
+  gatesFor,
+  GROUND,
+  H,
+  livesFor,
+  openings,
   PICKUP_R,
   pickupsFor,
   spacingFor,
-  SLOW_S,
   speedFor,
-  step,
   TRAIL,
   W,
-  type KindId,
-  type Power,
-} from './rules';
-
-/** What each kind of flight is called on the start gate. */
-const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  meadow: () => [L('Open sky', 'Ciel dégagé'), L('Classic columns with bonus stars.', 'Des colonnes classiques et des étoiles bonus.')],
-  trails: () => [
-    L('Coin trails', 'Pistes de pièces'),
-    L('Coins curve between the gates: grab whole trails.', 'Des pièces serpentent entre les portes : prenez-les toutes.'),
-  ],
-  cave: () => [
-    L('Cave', 'Caverne'),
-    L('Rock walls between the gates, and the tunnel narrows.', 'Des parois de roc entre les portes; le tunnel rétrécit.'),
-  ],
-  sliding: () => [
-    L('Sliding gates', 'Portes mobiles'),
-    L('The gaps glide up and down: time your pass.', 'Les ouvertures montent et descendent : visez juste.'),
-  ],
-  windy: () => [
-    L('Gusty', 'Bourrasques'),
-    L('Updrafts lift you, downdrafts push you down.', 'Les courants d’air vous soulèvent ou vous rabattent.'),
-  ],
-  flock: () => [
-    L('Bird flock', 'Volée d’oiseaux'),
-    L('Birds bob between the columns: fly around them.', 'Des oiseaux flottent entre les colonnes : contournez-les.'),
-  ],
-};
-
-const POWER_NAMES: Record<Power, () => string> = {
-  shield: () => L('Shield!', 'Bouclier!'),
-  magnet: () => L('Star magnet!', 'Aimant à étoiles!'),
-  slow: () => L('Slow motion!', 'Ralenti!'),
-  super: () => L('Shield, magnet, slow-mo!', 'Bouclier, aimant, ralenti!'),
-};
+} from './course';
 
 /** Glyph used for bonus stars (a five-point star). */
 const STAR = 4;
@@ -102,6 +72,10 @@ export const flutter: GameDef = {
         'Chaque niveau a sa particularité : portes mobiles, caverne qui rétrécit, bourrasques (suivez les flèches), pistes de pièces ou volée d’oiseaux.',
       ),
       L(
+        'Harder ones fork gates in two, make gaps breathe open and shut, or rush you along on a tailwind. From Expert on, a twist joins in.',
+        'Les plus durs ont des portes doubles, des ouvertures qui s’ouvrent et se ferment, ou du vent arrière qui vous presse. Dès Expert, une variante s’ajoute.',
+      ),
+      L(
         'After a crash you reappear in the gap and blink: you’re safe for a moment.',
         'Après un choc, vous réapparaissez dans l’ouverture et clignotez : vous êtes à l’abri un instant.',
       ),
@@ -129,17 +103,17 @@ export const flutter: GameDef = {
     const base = gatesFor(d) * GATE_POINTS;
     const picks = pickupsFor(d);
     const lives = livesFor(d);
+    // ★★★: no heart lost and nearly every star (the higher the level, the fewer you may miss).
     return [
-      base + Math.floor(picks * 0.3) * PICKUP_POINTS + LIFE_BONUS,
-      base + (picks - Math.ceil(picks / 5)) * PICKUP_POINTS + lives * LIFE_BONUS,
+      base + Math.floor(picks * byLevel(d, [0.3, 0.35, 0.4, 0.45, 0.5])) * PICKUP_POINTS + LIFE_BONUS,
+      base + (picks - Math.ceil(picks / byLevel(d, [5, 6, 7, 8, 9]))) * PICKUP_POINTS + lives * LIFE_BONUS,
     ];
   },
   par: (d) => Math.round((gatesFor(d) * spacingFor(d)) / speedFor(d) + 3),
   pad: () => ({ right: [btn(' ', 'flap', L('Flap', 'Battre'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s));
     const max = s.lives;
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
@@ -388,6 +362,7 @@ export const flutter: GameDef = {
       }
       g.fill();
       drawDrafts(g, arena, s);
+      drawRushes(g, arena, s);
       const rock = mix(c.muted, c.cellAlt, 0.45);
       drawCave(g, arena, s, rock);
       const pipe = s.cave ? rock : c.p[2];
@@ -395,28 +370,49 @@ export const flutter: GameDef = {
       for (const col of s.cols) {
         const x = col.x - s.dist;
         if (x > W + 8 || x + COL_W < -10) continue;
-        const top = col.gy - col.gap / 2;
-        const bottom = col.gy + col.gap / 2;
+        const holes = openings(col);
+        const top = holes[0][0] - holes[0][1] / 2;
+        const bottom = holes[holes.length - 1][0] + holes[holes.length - 1][1] / 2;
         if (col === next && s.started && !ended && x > FX + FLYER_R) {
           // Chevrons in the gate to aim for, pulsing gently.
           g.strokeStyle = arena.dark ? c.accent : mix(c.accent, c.ink, 0.4);
           g.lineWidth = arena.lw;
           g.lineCap = 'round';
           g.lineJoin = 'round';
-          for (let i = 0; i < 2; i++) {
-            const cx = x + COL_W / 2 - 4 + i * 9;
-            g.globalAlpha = 0.25 + 0.35 * Math.max(0, Math.sin(arena.time * 6 - i * 1.2));
-            g.beginPath();
-            g.moveTo(cx - 3, col.gy - 6);
-            g.lineTo(cx + 3, col.gy);
-            g.lineTo(cx - 3, col.gy + 6);
-            g.stroke();
-          }
+          for (const [hy] of holes)
+            for (let i = 0; i < 2; i++) {
+              const cx = x + COL_W / 2 - 4 + i * 9;
+              g.globalAlpha = 0.25 + 0.35 * Math.max(0, Math.sin(arena.time * 6 - i * 1.2));
+              g.beginPath();
+              g.moveTo(cx - 3, hy - 6);
+              g.lineTo(cx + 3, hy);
+              g.lineTo(cx - 3, hy + 6);
+              g.stroke();
+            }
           g.globalAlpha = 1;
           g.lineCap = 'butt';
         }
         const done = x + COL_W < FX - FLYER_R;
-        drawColumn(g, x, top, bottom, done ? mix(pipe, c.cellAlt, 0.6) : pipe, col === last);
+        const fill = done ? mix(pipe, c.cellAlt, 0.6) : pipe;
+        drawColumn(g, x, top, bottom, fill, col === last);
+        if (col.fork) {
+          // A forked gate: a block with lips between its two openings.
+          const y0 = holes[0][0] + holes[0][1] / 2;
+          const y1 = holes[1][0] - holes[1][1] / 2;
+          arena.block(g, x, y0, COL_W, y1 - y0, fill, 3);
+          arena.block(g, x - 5, y0, COL_W + 10, 11, fill, 3);
+          arena.block(g, x - 5, y1 - 11, COL_W + 10, 11, fill, 3);
+        }
+        if (col.pulse && !done) {
+          // A breathing gate: red rims while it's narrow.
+          const shut = 1 - (col.h / col.gap - 0.75) / 0.3;
+          g.strokeStyle = c.bad;
+          g.globalAlpha = Math.max(0, Math.min(1, shut)) * 0.9;
+          g.lineWidth = arena.lw * 1.4;
+          g.strokeRect(x - 5, top - 13, COL_W + 10, 13);
+          g.strokeRect(x - 5, bottom, COL_W + 10, 13);
+          g.globalAlpha = 1;
+        }
         if (col.amp && !done) {
           // Sliding gate: little arrows on the lips, pointing the way it's heading.
           const dir = Math.cos(s.flight * 1.5 + col.phase) >= 0 ? 1 : -1;

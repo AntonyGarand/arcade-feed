@@ -1,20 +1,24 @@
 import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
 import { dealKind, type Kind } from '../../core/variety';
+import { PACK, PACK_COLS, packAt, type Layout, type Shape } from './pack';
 
 export const W = 280;
 export const H = 400;
 export const FLOOR = 390;
-/** Pieces resting above this line for OVERFLOW_S end the run. */
+/** Pieces resting above the line (this high, lower with the "low lid" twist) for a while end the run. */
 export const LINE = 96;
-export const DROP_Y = 48;
-export const OVERFLOW_S = 2;
+export const DROP_Y = 64;
+/** Seconds above the line before the jar overflows. */
+export const overflowFor = (d: Difficulty) => byLevel(d, [2.5, 2, 1.8, 1.6, 1.6]);
 /** Radius of each size; two pieces of size k merge into one of size k + 1. */
 export const RADII: readonly number[] = [10, 14, 18, 23, 29, 36, 44, 53];
 /** Points for making a piece of size k. */
 export const mergePoints = (k: number) => 5 * 2 ** k;
-/** Bonus per drop left of the level's budget when the target appears. */
-export const DROP_BONUS = 15;
+/** Bonus per piece left in the crate when the target appears: well over what an extra merge pays. */
+export const dropBonus = (d: Difficulty) => byLevel(d, [20, 45, 70, 100, 130]);
+/** Once the crate is empty, the run ends when nothing has merged for this long. */
+export const SETTLE_S = 2.5;
 
 const GRAVITY = 900;
 /** Physics runs at a fixed rate, so the same drops always settle the same way. */
@@ -50,7 +54,19 @@ export const CHAIN_TIERS = [3, 5, 8] as const;
 export type Power = 'wild' | 'tidy' | 'grow';
 const POWERS: readonly Power[] = ['wild', 'tidy', 'grow'];
 
-export type KindId = 'classic' | 'narrow' | 'rocks' | 'bombs' | 'rising' | 'rainbow';
+export type KindId =
+  | 'classic'
+  | 'narrow'
+  | 'rocks'
+  | 'bombs'
+  | 'rising'
+  | 'rainbow'
+  | 'pack'
+  | 'funnel'
+  | 'pegs'
+  | 'windy'
+  | 'rush'
+  | 'hourglass';
 export const KINDS: readonly (Kind & { id: KindId })[] = [
   { id: 'classic', weight: 1.2 },
   { id: 'narrow', min: 2 },
@@ -58,16 +74,45 @@ export const KINDS: readonly (Kind & { id: KindId })[] = [
   { id: 'bombs' },
   { id: 'rising', min: 3 },
   { id: 'rainbow' },
+  { id: 'pack', weight: 1.5 },
+  { id: 'funnel', min: 2 },
+  { id: 'pegs', min: 2 },
+  { id: 'windy', min: 3 },
+  { id: 'rush', min: 3 },
+  { id: 'hourglass', min: 4 },
 ];
 
-export const targetFor = (d: Difficulty) => byLevel(d, [4, 5, 5, 6, 6]);
-export const jarWidth = (d: Difficulty) => byLevel(d, [240, 250, 220, 250, 230]);
-/** Jar width for a kind (narrow and rainbow jars are slimmer). */
-const kindWidth = (d: Difficulty, kind: KindId) => jarWidth(d) - (kind === 'narrow' ? 40 : kind === 'rainbow' ? 24 : 0);
+/** A second modifier stacked on the kind at Expert and Master. */
+export type TwistId = 'windy' | 'rush' | 'blind' | 'lowLid' | 'rocks';
+export const TWISTS: readonly TwistId[] = ['windy', 'rush', 'blind', 'lowLid', 'rocks'];
+/** Twists that would repeat the kind. */
+export const twistsFor = (kind: KindId) => TWISTS.filter((t) => t !== kind);
+
+export const targetFor = (d: Difficulty) => byLevel(d, [4, 5, 6, 6, 7]);
+export const jarWidth = (d: Difficulty) => byLevel(d, [240, 240, 225, 215, 220]);
+/** Jar width for a kind (narrow and rainbow jars are slimmer, shaped jars start wider). */
+const WIDTH_BY_KIND: Partial<Record<KindId, number>> = { narrow: -35, rainbow: -24, funnel: 30, hourglass: 30 };
+const kindWidth = (d: Difficulty, kind: KindId) => jarWidth(d) + (WIDTH_BY_KIND[kind] ?? 0);
 /** Largest size that can be dropped (sizes 0…max, small ones likelier). */
 const dropMax = (d: Difficulty) => byLevel(d, [2, 2, 3, 3, 3]);
-/** Drops expected to make the target; fewer earns the bonus. */
-export const dropBudget = (d: Difficulty) => byLevel(d, [20, 36, 28, 46, 46]);
+/**
+ * Pieces in the crate: make the target before it runs out. Tight enough that where you drop matters
+ * (random drops waste space and fruit), with room for a few mistakes.
+ */
+const dropBudget = (d: Difficulty) => byLevel(d, [22, 20, 26, 22, 32]);
+/** A few more pieces where some are no use (rocks, bombs) or bounce off (pegs). */
+const BUDGET_BY_KIND: Partial<Record<KindId, number>> = { rocks: 3, bombs: 3, pegs: 3 };
+/** Rush levels: seconds to make the target. */
+export const rushFor = (d: Difficulty) => byLevel(d, [90, 80, 60, 50, 65]);
+/** Points per second left on a rush clock. */
+export const CLOCK_BONUS = 2;
+/** The "low lid" twist lowers the overflow line this far. */
+const LOW_LID = 26;
+/** Wind: sideways pull on falling pieces (units/s²), flipping direction every WIND_S seconds. */
+const WIND = 170;
+export const WIND_S = 5;
+/** Pegs: fixed round studs pieces bounce off. */
+export const PEG_R = 5;
 /** Odds that a dealt piece is a wildcard, a rock or a bomb, by kind. */
 const ODDS: Record<KindId, Partial<Record<PieceType, number>>> = {
   classic: { wild: 0.03 },
@@ -76,6 +121,12 @@ const ODDS: Record<KindId, Partial<Record<PieceType, number>>> = {
   bombs: { bomb: 0.07, wild: 0.03 },
   rising: { wild: 0.04 },
   rainbow: { wild: 0.13 },
+  pack: { wild: 0.04 },
+  funnel: { wild: 0.04 },
+  pegs: { wild: 0.04 },
+  windy: { wild: 0.05 },
+  rush: { wild: 0.05 },
+  hourglass: { wild: 0.05 },
 };
 
 interface Body {
@@ -89,11 +140,34 @@ interface Body {
   age: number;
 }
 
+interface Peg {
+  x: number;
+  y: number;
+}
+
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** The second modifier (Expert and Master), or null. */
+  twist: TwistId | null;
+  /** The hand-made jar of a pack level. */
+  layout: Layout | null;
   left: number;
   right: number;
+  /** How the walls run (shaped jars pull them in). */
+  shape: Shape;
+  pegs: Peg[];
+  /** Overflow line, and seconds above it that overflow the jar. */
+  line: number;
+  overflowS: number;
+  /** Wind pull (0: calm) and its direction (±1). */
+  wind: number;
+  windDir: number;
+  windT: number;
+  /** Seconds left to make the target (Infinity: no clock). */
+  clock: number;
+  /** The next piece is hidden. */
+  blind: boolean;
   bodies: Body[];
   /** Size and type in hand, and of the one after it. */
   current: number;
@@ -105,6 +179,9 @@ export interface State {
   dir: number;
   cooldown: number;
   drops: number;
+  /** Pieces in the crate, and seconds since the last drop or merge. */
+  budget: number;
+  idle: number;
   target: number;
   biggest: number;
   /** Seconds a piece has been resting above the line. */
@@ -125,8 +202,16 @@ export interface State {
 /** The jar's floor (it rises on rising levels). */
 export const floorOf = (s: State) => FLOOR - s.lift;
 
+/** How far each wall is pulled in at height y: funnels narrow towards the floor, hourglasses in the middle. */
+export function insetAt(s: State, y: number): number {
+  const f = Math.max(0, Math.min(1, (y - LINE) / (FLOOR - LINE)));
+  if (s.shape === 'funnel') return 36 * f;
+  if (s.shape === 'hourglass') return 44 * Math.max(0, 1 - Math.abs(f - 0.55) / 0.3);
+  return 0;
+}
+
 function deal(s: State): [number, PieceType] {
-  const odds = ODDS[s.kind];
+  const odds = s.twist === 'rocks' ? { rock: 0.08, ...ODDS[s.kind] } : ODDS[s.kind];
   let r = s.rng.next();
   for (const type of ['wild', 'rock', 'bomb'] as const) {
     const p = odds[type] ?? 0;
@@ -146,14 +231,63 @@ function advance(s: State) {
   [s.next, s.nextType] = deal(s);
 }
 
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
+export interface LevelOptions {
+  /** Force the twist (null: none); by default Expert and Master deal one. */
+  twist?: TwistId | null;
+  /** Force a pack layout by id (pack levels). */
+  layout?: string;
+}
+
+/** Pegs in a row across the jar, evenly spaced (studs on pegs levels). */
+function pegRows(s: State, rng: Rng) {
+  const rows = 2;
+  for (let j = 0; j < rows; j++) {
+    const y = 190 + j * 62 + rng.int(-6, 6);
+    const n = 3;
+    const off = rng.next() * 0.5 + (j % 2 ? 0.5 : 0);
+    for (let i = 0; i < n; i++) s.pegs.push({ x: s.left + ((i + off) / n) * (s.right - s.left), y });
+  }
+}
+
+/** Lay out a pack jar: pegs stay where they are drawn, fruit and rocks fall from there and settle. */
+function lay(s: State, layout: Layout) {
+  const n = layout.rows.length;
+  layout.rows.forEach((row, j) => {
+    const y = FLOOR - 12 - (n - 1 - j) * 40;
+    [...row].forEach((ch, i) => {
+      if (ch === '.') return;
+      const x = s.left + ((i + 0.5) / PACK_COLS) * (s.right - s.left);
+      if (ch === 'o') s.pegs.push({ x, y });
+      else {
+        const type: PieceType = ch === 'R' ? 'rock' : 'fruit';
+        const k = type === 'rock' ? SPECIAL_K.rock : Number(ch);
+        s.bodies.push({ x, y: y - RADII[k], px: x, py: y - RADII[k], k, type, age: GRACE_S });
+      }
+    });
+  });
+}
+
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, opts: LevelOptions = {}): State {
   const kind = kindId ?? dealKind(rng, d, KINDS).id;
-  const w = kindWidth(d, kind);
+  const layout = kind === 'pack' ? (PACK.find((p) => p.id === opts.layout) ?? rng.pick(packAt(d).length ? packAt(d) : PACK)) : null;
+  const twist = opts.twist !== undefined ? opts.twist : d >= 4 ? rng.pick(twistsFor(kind)) : null;
+  const w = layout?.width ?? kindWidth(d, kind);
   const s: State = {
     d,
     kind,
+    twist,
+    layout,
     left: (W - w) / 2,
     right: (W + w) / 2,
+    shape: layout?.shape ?? (kind === 'funnel' ? 'funnel' : kind === 'hourglass' ? 'hourglass' : 'straight'),
+    pegs: [],
+    line: LINE + (twist === 'lowLid' ? LOW_LID : 0),
+    overflowS: overflowFor(d),
+    wind: kind === 'windy' || twist === 'windy' ? WIND : 0,
+    windDir: rng.chance(0.5) ? 1 : -1,
+    windT: 0,
+    clock: kind === 'rush' || twist === 'rush' ? rushFor(d) : Infinity,
+    blind: twist === 'blind',
     bodies: [],
     current: 0,
     currentType: 'fruit',
@@ -163,6 +297,8 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     dir: 0,
     cooldown: 0,
     drops: 0,
+    budget: dropBudget(d) + (BUDGET_BY_KIND[kind] ?? 0) + (twist === 'rocks' ? 2 : 0),
+    idle: 0,
     target: targetFor(d),
     biggest: 0,
     over: 0,
@@ -176,14 +312,24 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     acc: 0,
     rng,
   };
+  if (kind === 'pegs') pegRows(s, rng);
+  if (layout) lay(s, layout);
   // Rock levels start with a couple of boulders on the floor.
-  if (kind === 'rocks')
+  if (kind === 'rocks' || twist === 'rocks')
     for (let i = 0; i < 2; i++) {
       const r = RADII[SPECIAL_K.rock];
       const x = s.left + r + rng.next() * (w - 2 * r);
       const y = FLOOR - r - i * 2 * r;
       s.bodies.push({ x, y, px: x, py: y, k: SPECIAL_K.rock, type: 'rock', age: GRACE_S });
     }
+  // Starting pieces settle (merging pairs that touch) before the level starts; that scores nothing.
+  if (s.bodies.length) {
+    const ev = none();
+    for (let i = 0; i < 360; i++) tick(s, ev);
+    s.score = s.chain = s.tier = s.bestChain = s.chainLeft = 0;
+    s.biggest = 0;
+    for (const b of s.bodies) b.age = GRACE_S;
+  }
   [s.current, s.currentType] = deal(s);
   [s.next, s.nextType] = deal(s);
   // The first piece is always a fruit.
@@ -197,12 +343,16 @@ export function aim(s: State, x: number) {
   s.aimX = Math.max(s.left + r, Math.min(s.right - r, x));
 }
 
-/** Drop the piece in hand at the aim. False while the last drop is still clearing the spout. */
+/** Pieces left to drop (the one in hand included). */
+export const dropsLeft = (s: State) => Math.max(0, s.budget - s.drops);
+
+/** Drop the piece in hand at the aim. False while the last drop is still clearing the spout, or with the crate empty. */
 export function drop(s: State): boolean {
-  if (s.cooldown > 0) return false;
+  if (s.cooldown > 0 || !dropsLeft(s)) return false;
   aim(s, s.aimX);
   s.bodies.push({ x: s.aimX, y: DROP_Y, px: s.aimX, py: DROP_Y, k: s.current, type: s.currentType, age: 0 });
   s.drops++;
+  s.idle = 0;
   advance(s);
   s.cooldown = COOLDOWN_S;
   aim(s, s.aimX);
@@ -219,7 +369,11 @@ export interface StepEvents {
   power: Power | null;
   won: boolean;
   lost: boolean;
+  /** Lost because the crate ran out (not an overflow or the clock). */
+  empty: boolean;
 }
+
+const none = (): StepEvents => ({ merged: false, blasts: [], crumbled: [], tier: 0, power: null, won: false, lost: false, empty: false });
 
 const merges = (a: Body, b: Body) =>
   (a.type === 'fruit' && b.type === 'fruit' && a.k === b.k) ||
@@ -231,6 +385,7 @@ function scored(s: State, k: number, ev: StepEvents) {
   s.score += mergePoints(k);
   s.biggest = Math.max(s.biggest, k);
   ev.merged = true;
+  s.idle = 0;
   if (k >= 3) s.lift = Math.max(0, s.lift - SINK * (k - 2));
   s.chain = s.chainLeft > 0 ? s.chain + 1 : 1;
   s.chainLeft = CHAIN_S;
@@ -272,13 +427,15 @@ export function grant(s: State, p: Power) {
 function tick(s: State, ev: StepEvents) {
   const power = ev.power;
   const g = GRAVITY * STEP * STEP;
+  const gust = s.wind * s.windDir * STEP * STEP;
   const floor = floorOf(s);
   for (const b of s.bodies) {
     const vx = (b.x - b.px) * DAMPING;
     const vy = (b.y - b.py) * DAMPING;
     b.px = b.x;
     b.py = b.y;
-    b.x += vx;
+    // Wind pushes pieces still falling from the spout.
+    b.x += vx + (b.age < GRACE_S ? gust : 0);
     b.y += vy + g;
     b.age += STEP;
   }
@@ -314,8 +471,21 @@ function tick(s: State, ev: StepEvents) {
     }
     for (const b of s.bodies) {
       const r = RADII[b.k];
-      if (b.x < s.left + r) b.x = s.left + r;
-      if (b.x > s.right - r) b.x = s.right - r;
+      for (const p of s.pegs) {
+        const dx = b.x - p.x;
+        const dy = b.y - p.y;
+        const min = r + PEG_R;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= min * min) continue;
+        const d = Math.sqrt(d2) || 0.001;
+        // Off-centre nudge so a piece never balances on top of a peg.
+        const nx = d2 ? dx / d : b.x < W / 2 ? -1 : 1;
+        b.x = p.x + nx * min + (Math.abs(dx) < 0.5 ? (p.x < W / 2 ? 0.3 : -0.3) : 0);
+        b.y = p.y + (d2 ? dy / d : 0) * min;
+      }
+      const inset = s.shape === 'straight' ? 0 : insetAt(s, b.y);
+      if (b.x < s.left + inset + r) b.x = s.left + inset + r;
+      if (b.x > s.right - inset - r) b.x = s.right - inset - r;
       if (b.y > floor - r) {
         b.y = floor - r;
         if (b.type === 'bomb') lit.add(b);
@@ -374,7 +544,11 @@ function tick(s: State, ev: StepEvents) {
 
 /** Advance by `dt` seconds (physics in fixed ticks), check the target and the overflow line. */
 export function step(s: State, dt: number): StepEvents {
-  const ev: StepEvents = { merged: false, blasts: [], crumbled: [], tier: 0, power: null, won: false, lost: false };
+  const ev = none();
+  if (s.wind && (s.windT += dt) >= WIND_S) {
+    s.windT -= WIND_S;
+    s.windDir = -s.windDir;
+  }
   if (s.dir) aim(s, s.aimX + s.dir * 220 * dt);
   s.cooldown = Math.max(0, s.cooldown - dt);
   if (s.chainLeft > 0) {
@@ -390,13 +564,20 @@ export function step(s: State, dt: number): StepEvents {
     s.acc -= STEP;
     tick(s, ev);
     if (s.biggest >= s.target) {
-      s.score += Math.max(0, dropBudget(s.d) - s.drops) * DROP_BONUS;
+      s.score += dropsLeft(s) * dropBonus(s.d);
+      if (Number.isFinite(s.clock)) s.score += Math.ceil(s.clock) * CLOCK_BONUS;
       ev.won = true;
       return ev;
     }
   }
-  const above = s.bodies.some((b) => b.age > GRACE_S && b.y - RADII[b.k] < LINE);
+  const above = s.bodies.some((b) => b.age > GRACE_S && b.y - RADII[b.k] < s.line);
   s.over = above ? s.over + dt : 0;
-  if (s.over >= OVERFLOW_S) ev.lost = true;
+  if (s.over >= s.overflowS) ev.lost = true;
+  s.idle += dt;
+  if (!dropsLeft(s) && s.idle >= SETTLE_S && !ev.lost) ev.lost = ev.empty = true;
+  if (Number.isFinite(s.clock) && (s.clock -= dt) <= 0) {
+    s.clock = 0;
+    ev.lost = true;
+  }
   return ev;
 }

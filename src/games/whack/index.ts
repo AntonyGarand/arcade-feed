@@ -2,12 +2,12 @@ import './style.css';
 import { L } from '../../core/i18n';
 import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
-import { mix } from '../../kits/arena/color';
-import { outBack } from '../../kits/arena/ease';
+import { alpha, mix } from '../../kits/arena/color';
 import { DX, DY, gestures, keyDir } from '../../kits/gesture/gesture';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { sfx } from '../../kits/sound/sound';
-import { glyphPath } from '../../kits/glyph/glyph';
+import { BONK_S, drawCritter, drawGarden, earthOf } from './draw';
+import { PACK } from './pack';
 import {
   bop,
   createLevel,
@@ -17,62 +17,102 @@ import {
   isUp,
   type KindId,
   LIFE_BONUS,
-  LIVES,
-  type Pop,
   type Power,
   POWER_S,
+  type State,
   step,
   STREAK_TIERS,
   TIME_POINTS,
   TOUGH_POINTS,
+  type TwistId,
 } from './rules';
 
 const SIZE = 300;
 const PAD = 10;
 /** Height of the timer strip under the holes. */
 const BAR = 12;
-/** Seconds a critter takes to spring out of its hole (and to sink back). */
-const RISE_S = 0.14;
-/** Seconds a whacked critter stays squashed on screen. */
-const BONK_S = 0.3;
 /** The mallet's swing down, and how long it stays before fading. */
 const SWING_S = 0.08;
 const MALLET_S = 0.24;
-/** Glyphs: a four-point spike for decoys, a star above golden critters. */
-const SPIKE = 7;
-const STAR = 4;
-/** Hole keys, row by row: numeric-keypad layout for 3×3, a 4×4 block of the keyboard otherwise. */
-const KEYS: Record<number, string[]> = {
-  3: ['7', '8', '9', '4', '5', '6', '1', '2', '3'],
-  4: ['1', '2', '3', '4', 'q', 'w', 'e', 'r', 'a', 's', 'd', 'f', 'z', 'x', 'c', 'v'],
-};
-/** Letter keys for 3×3 too, for keyboards without a keypad. */
+/** Hole keys for a 3×3 field: numeric-keypad layout, or letters for keyboards without a keypad. */
+const KEYPAD = ['7', '8', '9', '4', '5', '6', '1', '2', '3'];
 const KEYS3 = ['q', 'w', 'e', 'a', 's', 'd', 'z', 'x', 'c'];
+/** Hole keys for other fields, row by row: a block of the keyboard. */
+const ROW_KEYS = ['12345', 'qwert', 'asdfg', 'zxcvb'];
 
-/** What each kind of round is called on the start gate. */
-const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  classic: () => [L('Classic', 'Classique'), L('A bit of everything, at a steady pace.', 'Un peu de tout, à un rythme régulier.')],
+/** What each kind of round is called on the start gate: name, blurb, and a short blurb for twists. */
+const KIND_NAMES: Record<KindId, () => [name: string, blurb: string, short: string]> = {
+  classic: () => [
+    L('Classic', 'Classique'),
+    L('A bit of everything, at a steady pace.', 'Un peu de tout, à un rythme régulier.'),
+    L('A bit of everything.', 'Un peu de tout.'),
+  ],
   goldrush: () => [
     L('Gold rush', 'Ruée vers l’or'),
     L('Golden critters everywhere: grab them!', 'Des bestioles dorées partout : attrapez-les!'),
+    L('Golden critters galore.', 'Des dorées partout.'),
   ],
   spiky: () => [
     L('Spiky swarm', 'Nuée piquante'),
     L('Twice the spiky decoys. Look before you hit!', 'Deux fois plus de piquantes. Regardez avant de taper!'),
+    L('Twice the decoys.', 'Deux fois plus de piquantes.'),
   ],
   helmets: () => [
     L('Hard hats', 'Bestioles casquées'),
     L('Helmeted critters take two hits.', 'Les bestioles casquées demandent deux coups.'),
+    L('Hard hats take two hits.', 'Casquées : deux coups.'),
   ],
   hoppers: () => [
     L('Hoppers', 'Sauteuses'),
     L('Purple critters hop to another hole.', 'Les bestioles mauves sautent d’un trou à l’autre.'),
+    L('Hoppers change holes.', 'Les sauteuses déménagent.'),
+  ],
+  twins: () => [
+    L('Twins', 'Jumelles'),
+    L('Twins pop in pairs: hit one and the other ducks fast.', 'Les jumelles sortent à deux : l’une tapée, l’autre file.'),
+    L('Twins duck in pairs.', 'Les jumelles filent à deux.'),
   ],
   waves: () => [
     L('Waves', 'Vagues'),
     L('Critters burst out in bunches, then a lull.', 'Les bestioles surgissent en groupes, puis un répit.'),
+    L('Critters come in bursts.', 'Elles surgissent en groupes.'),
+  ],
+  turncoats: () => [
+    L('Turncoats', 'Traîtresses'),
+    L('Dark ones turn spiky: hit them before they do!', 'Les foncées deviennent piquantes : tapez-les avant!'),
+    L('Some turn spiky.', 'Certaines deviennent piquantes.'),
+  ],
+  thieves: () => [
+    L('Thieves', 'Voleuses'),
+    L('A masked thief that gets away steals a heart.', 'Une voleuse masquée qui s’échappe vole un cœur.'),
+    L('Thieves steal hearts.', 'Les voleuses volent des cœurs.'),
+  ],
+  countoff: () => [
+    L('Count-off', 'Décompte'),
+    L('Numbered critters: hit them 1, 2, 3 in order.', 'Bestioles numérotées : tapez 1, 2, 3 dans l’ordre.'),
+    L('Hit 1, 2, 3 in order.', 'Tapez 1, 2, 3 dans l’ordre.'),
   ],
 };
+
+/** The second modifier stacked at Expert and Master, as it reads after the kind's short blurb. */
+const TWIST_BLURBS: Record<TwistId, () => string> = {
+  swift: () => L('+ Quicker critters!', '+ Bestioles plus vives!'),
+  spikes: () => L('+ More spikes!', '+ Plus de piquantes!'),
+  thief: () => L('+ Thieves sneak in!', '+ Des voleuses s’en mêlent!'),
+  turn: () => L('+ Some turn spiky!', '+ Certaines virent piquantes!'),
+  heavy: () => L('+ Heavy mallet on a miss!', '+ Coup raté : maillet lourd!'),
+};
+
+/** The start gate's name and blurb for a dealt level. */
+export function variantOf(s: State): { id: string; name: string; blurb: string } {
+  const [name, blurb, short] = KIND_NAMES[s.kind]();
+  const field = PACK.find((f) => f.id === s.layout);
+  return {
+    id: s.twist ? `${s.kind}+${s.twist}` : s.kind,
+    name: field && s.kind === 'classic' ? field.name() : name,
+    blurb: s.twist ? `${short} ${TWIST_BLURBS[s.twist]()}` : blurb,
+  };
+}
 
 /** What each streak milestone unlocks (the banner's second line). */
 const POWER_NAMES: Record<Power, () => string> = {
@@ -109,10 +149,13 @@ export const whack: GameDef = {
         'Helmeted critters take two hits. Purple hoppers jump to another hole if you’re too slow.',
         'Les bestioles casquées demandent deux coups. Les sauteuses mauves changent de trou si vous tardez.',
       ),
-      L('Tap a critter to hit it.', 'Touchez une bestiole pour la taper.'),
       L(
-        'Keyboard: keypad 7 8 9 / 4 5 6 / 1 2 3 (or Q W E / A S D / Z X C; 1-4, Q-R, A-F, Z-V on 4×4), or arrows and Space; P to pause.',
-        'Clavier : pavé 7 8 9 / 4 5 6 / 1 2 3 (ou Q W E / A S D / Z X C; 1-4, Q-R, A-F, Z-V en 4×4), ou flèches et Espace; P pour la pause.',
+        'Some rounds bring masked thieves (one that escapes costs a heart), turncoats that grow spikes, twins, and numbered critters to hit in order.',
+        'Certaines manches amènent des voleuses masquées (une qui s’échappe coûte un cœur), des traîtresses qui deviennent piquantes, des jumelles et des bestioles numérotées à taper dans l’ordre.',
+      ),
+      L(
+        'Tap a critter to hit it. Keyboard: keypad 7 8 9 / 4 5 6 / 1 2 3 on 3×3, else rows 1-5, Q-T, A-G, Z-B; or arrows and Space; P to pause.',
+        'Touchez une bestiole pour la taper. Clavier : pavé 7 8 9 / 4 5 6 / 1 2 3 en 3×3, sinon rangées 1-5, Q-T, A-G, Z-B; ou flèches et Espace; P pour la pause.',
       ),
     ],
     tips: [
@@ -124,7 +167,10 @@ export const whack: GameDef = {
         `Hits in a row unlock powers: ${STREAK_TIERS[0]} for slow motion, ${STREAK_TIERS[1]} for a frenzy of harmless critters, ${STREAK_TIERS[2]} for a golden mallet (every hit counts as golden).`,
         `Les coups d’affilée débloquent des pouvoirs : ${STREAK_TIERS[0]} pour le ralenti, ${STREAK_TIERS[1]} pour une frénésie de bestioles inoffensives, ${STREAK_TIERS[2]} pour un maillet doré (chaque coup compte comme doré).`,
       ),
-      L(`Helmets and hoppers are worth ${TOUGH_POINTS}.`, `Les casquées et les sauteuses valent ${TOUGH_POINTS}.`),
+      L(
+        `Helmets, hoppers and thieves are worth ${TOUGH_POINTS}; both twins or a full count-off pay a bonus.`,
+        `Les casquées, les sauteuses et les voleuses valent ${TOUGH_POINTS}; les deux jumelles ou un décompte complet rapportent un bonus.`,
+      ),
       L(
         `Finishing early pays ${TIME_POINTS} per second left, and each heart left ${LIFE_BONUS}.`,
         `Finir tôt rapporte ${TIME_POINTS} par seconde restante, et chaque cœur restant ${LIFE_BONUS}.`,
@@ -133,22 +179,25 @@ export const whack: GameDef = {
   }),
   stars: (d) =>
     byLevel(d, [
-      [560, 870],
-      [680, 1020],
-      [880, 1280],
-      [1100, 1650],
-      [1200, 2000],
+      [600, 900],
+      [800, 1180],
+      [1050, 1550],
+      [1250, 1800],
+      [1450, 2100],
     ] as const),
-  par: (d) => Math.round(durationFor(d) * 0.65),
+  par: (d) => Math.round(durationFor(d) * 0.7),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
-    const n = s.n;
-    const cell = (SIZE - 2 * PAD) / n;
+    ctx.variant(variantOf(s));
+    const { cols, rows } = s;
+    const cell = (SIZE - 2 * PAD) / Math.max(cols, rows);
+    const ox = PAD + (SIZE - 2 * PAD - cols * cell) / 2;
+    const oy = PAD + (SIZE - 2 * PAD - rows * cell) / 2;
     const arena = new Arena(ctx.root, SIZE, SIZE + BAR, () => draw());
     const fx = arena.fx;
-    const keys = KEYS[n];
+    const square3 = cols === 3 && rows === 3;
+    const keyOf = (h: number) => (square3 ? KEYPAD[h] : ROW_KEYS[Math.floor(h / cols)][h % cols]);
+    const keys = [...Array(cols * rows).keys()].map(keyOf);
     let cursor = -1;
     let keyboard = false;
     /** The last swing: which hole, when (arena time) and whether it hit a critter. */
@@ -170,143 +219,11 @@ export const whack: GameDef = {
       if (text !== shown) ctx.status((shown = text));
     };
 
-    const centre = (h: number) => ({ x: PAD + (h % n) * cell + cell / 2, y: PAD + Math.floor(h / n) * cell + cell / 2 });
+    const centre = (h: number) => ({ x: ox + (h % cols) * cell + cell / 2, y: oy + Math.floor(h / cols) * cell + cell / 2 });
     /** The hole's mouth sits below the cell's centre; critters rise above it. */
     const mouthY = (h: number) => centre(h).y + cell * 0.24;
     const holeW = cell * 0.36;
     const holeH = cell * 0.12;
-
-    function drawCritter(g: CanvasRenderingContext2D, p: Pop) {
-      const c = arena.colors;
-      const { x } = centre(p.hole);
-      const my = mouthY(p.hole);
-      const r = cell * 0.3;
-      // How far out of the hole: springing up, up, sinking; squashed for a moment once hit.
-      const since = s.time - p.t;
-      const left = p.t + p.dur - s.time;
-      const bonk = p.hit >= 0 ? Math.min(1, (s.time - p.hit) / BONK_S) : 0;
-      const out = p.hit >= 0 ? 1 - bonk * bonk : Math.min(outBack(Math.min(1, since / RISE_S), 2.2), left / RISE_S);
-      if (out <= 0) return;
-      const y = my - out * r * 1.25;
-      const squash = p.hit >= 0 ? 1 - Math.min(1, bonk * 3) * 0.45 : 1;
-      g.save();
-      g.beginPath();
-      g.rect(x - cell / 2, my - cell * 1.2, cell, cell * 1.2);
-      g.clip();
-      g.translate(x, y + r * (1 - squash));
-      g.scale(1 + (1 - squash) * 0.7, squash);
-      if (p.kind === 'decoy') {
-        // A spiky dark ball that quivers, with angry red eyes.
-        const body = arena.dark ? mix(c.coal, c.muted, 0.3) : c.coal;
-        g.rotate(Math.sin(s.time * 18 + p.hole) * 0.08);
-        g.fillStyle = body;
-        g.strokeStyle = arena.dark ? c.ink : arena.tone(body).edge;
-        g.lineWidth = arena.lw * 0.8;
-        glyphPath(g, SPIKE, 0, 0, r * 1.3);
-        g.fill();
-        g.stroke();
-        arena.ball(g, 0, 0, r * 0.66, body, false);
-        for (const k of [-1, 1]) {
-          g.fillStyle = c.bad;
-          g.beginPath();
-          g.arc(k * r * 0.24, 0, r * 0.1, 0, Math.PI * 2);
-          g.fill();
-          g.strokeStyle = c.bad;
-          g.lineWidth = arena.lw * 1.1;
-          g.beginPath();
-          g.moveTo(k * r * 0.48, -r * 0.3);
-          g.lineTo(k * r * 0.1, -r * 0.14);
-          g.stroke();
-        }
-      } else {
-        // Gold critters (and every critter under the golden mallet) in yellow, hoppers in purple.
-        const body = p.kind === 'gold' || s.golden > 0 ? c.p[3] : p.kind === 'hopper' ? c.p[4] : c.accent;
-        if (p.kind === 'hopper') {
-          // Long springy ears that bob, and speed lines: it won't stay put.
-          const bob = Math.sin(s.time * 16 + p.hole) * r * 0.08;
-          for (const k of [-1, 1]) {
-            g.save();
-            g.translate(k * r * 0.42, -r * 0.9 + bob);
-            g.rotate(k * 0.28);
-            arena.ball(g, 0, 0, r * 0.2, body, false);
-            g.fillStyle = body;
-            g.strokeStyle = c.ink;
-            g.lineWidth = arena.lw * 0.7;
-            g.beginPath();
-            g.ellipse(0, -r * 0.2, r * 0.18, r * 0.5, 0, 0, Math.PI * 2);
-            g.fill();
-            g.stroke();
-            g.restore();
-          }
-          g.strokeStyle = c.p[4];
-          g.lineWidth = arena.lw * 0.9;
-          for (const k of [-1, 1])
-            for (const dy of [-0.2, 0.15]) {
-              g.beginPath();
-              g.moveTo(k * r * 1.15, r * dy);
-              g.lineTo(k * r * 1.45, r * (dy + 0.05));
-              g.stroke();
-            }
-        } else for (const k of [-1, 1]) arena.ball(g, k * r * 0.64, -r * 0.76, r * 0.3, body, false);
-        arena.ball(g, 0, 0, r, body);
-        // Muzzle, eyes (squeezed shut once hit) and nose.
-        g.fillStyle = arena.tone(body).hi;
-        g.beginPath();
-        g.ellipse(0, r * 0.32, r * 0.42, r * 0.28, 0, 0, Math.PI * 2);
-        g.fill();
-        for (const k of [-1, 1]) {
-          if (p.hit >= 0) {
-            g.strokeStyle = c.coal;
-            g.lineWidth = arena.lw * 0.8;
-            g.beginPath();
-            g.moveTo(k * r * 0.5, -r * 0.26);
-            g.lineTo(k * r * 0.26, -r * 0.13);
-            g.lineTo(k * r * 0.5, 0);
-            g.stroke();
-          } else {
-            arena.disc(g, k * r * 0.36, -r * 0.14, r * 0.2, c.paper);
-            g.fillStyle = c.coal;
-            g.beginPath();
-            g.arc(k * r * 0.36, -r * 0.1, r * 0.1, 0, Math.PI * 2);
-            g.fill();
-          }
-        }
-        g.fillStyle = c.coal;
-        g.beginPath();
-        g.ellipse(0, r * 0.2, r * 0.12, r * 0.08, 0, 0, Math.PI * 2);
-        g.fill();
-        if (p.armor > 0) {
-          // A grey hard hat with a brim and a rivet: the first hit knocks it off.
-          const hat = c.muted;
-          g.fillStyle = hat;
-          g.strokeStyle = c.ink;
-          g.lineWidth = arena.lw * 0.8;
-          g.beginPath();
-          g.arc(0, -r * 0.3, r * 0.98, Math.PI, 0);
-          g.closePath();
-          g.fill();
-          g.stroke();
-          g.beginPath();
-          g.roundRect(-r * 1.15, -r * 0.38, r * 2.3, r * 0.2, r * 0.1);
-          g.fill();
-          g.stroke();
-          g.fillStyle = arena.tone(hat).hi;
-          g.beginPath();
-          g.ellipse(-r * 0.35, -r * 0.85, r * 0.22, r * 0.1, -0.5, 0, Math.PI * 2);
-          g.fill();
-          arena.disc(g, 0, -r * 0.62, r * 0.09, arena.tone(hat).edge);
-        }
-        if (p.kind === 'gold') {
-          g.fillStyle = c.p[3];
-          g.strokeStyle = c.ink;
-          g.lineWidth = arena.lw * 0.7;
-          glyphPath(g, STAR, 0, -r * 1.42, r * 0.42 * (1 + 0.12 * Math.sin(s.time * 12)));
-          g.fill();
-          g.stroke();
-        }
-      }
-      g.restore();
-    }
 
     /** The mallet: swings down onto the tapped hole, then fades away. */
     function drawMallet(g: CanvasRenderingContext2D) {
@@ -324,20 +241,50 @@ export const whack: GameDef = {
       g.restore();
     }
 
+    /** Twins up together are tied by a dotted line, so the pair reads at a glance. */
+    function drawTethers(g: CanvasRenderingContext2D) {
+      const c = arena.colors;
+      const seen = new Set<number>();
+      for (const p of s.pops) {
+        if (p.group < 0 || p.num !== 0 || seen.has(p.group) || !isUp(p, s.time)) continue;
+        seen.add(p.group);
+        const q = s.pops.find((o) => o.group === p.group && o !== p && isUp(o, s.time));
+        if (!q) continue;
+        const a = centre(p.hole);
+        const b = centre(q.hole);
+        g.strokeStyle = c.p[5];
+        g.globalAlpha = 0.7;
+        g.lineWidth = arena.lw * 1.2;
+        g.setLineDash([3, 5]);
+        g.beginPath();
+        g.moveTo(a.x, a.y - cell * 0.2);
+        g.lineTo(b.x, b.y - cell * 0.2);
+        g.stroke();
+        g.setLineDash([]);
+        g.globalAlpha = 1;
+      }
+    }
+
     function draw() {
       const g = arena.begin();
       if (!g) return;
       const c = arena.colors;
-      arena.field(g, 0, 0, SIZE, SIZE + BAR, 20, 0, false);
+      drawGarden(arena, g, SIZE, SIZE + BAR);
       /** Inside of a hole: dark in both themes; a mound of earth around it. */
-      const pit = mix(c.coal, c.cellAlt, arena.dark ? 0.15 : 0.3);
-      const mound = arena.tone(c.cellAlt).lo;
+      const earth = earthOf(arena);
+      const pit = mix(earth, '#000000', 0.78);
+      const mound = earth;
+      const crumbs = arena.tone(earth).hi;
       /** Where the mound outline meets the mouth line: the front lip runs below it. */
       const lipA = Math.asin(0.3 / 1.9);
-      for (let h = 0; h < n * n; h++) {
-        const { x, y } = centre(h);
-        arena.box(g, x - cell / 2 + 3, y - cell / 2 + 3, cell - 6, cell - 6, c.cell, 8, false);
+      for (const h of s.holes) {
+        const { x } = centre(h);
         const my = mouthY(h);
+        // Trampled ground around the hole (wider around the busy ones).
+        g.fillStyle = alpha(earth, arena.dark ? 0.35 : 0.28);
+        g.beginPath();
+        g.ellipse(x, my + holeH * 0.4, holeW * (s.weight[h] > 1 ? 1.42 : 1.28), holeH * (s.weight[h] > 1 ? 2.9 : 2.3), 0, 0, Math.PI * 2);
+        g.fill();
         g.fillStyle = mound;
         g.strokeStyle = c.ink;
         g.lineWidth = arena.lw * 0.7;
@@ -351,12 +298,13 @@ export const whack: GameDef = {
         g.fill();
         g.stroke();
       }
+      drawTethers(g);
       for (const p of s.pops) {
         const visible = isUp(p, s.time) || (p.hit >= 0 && s.time - p.hit < BONK_S);
-        if (visible) drawCritter(g, p);
+        if (visible) drawCritter(arena, g, s, p, centre(p.hole).x, mouthY(p.hole), cell);
       }
       // Front of the mound over the critters' bottoms, so they come out of the hole.
-      for (let h = 0; h < n * n; h++) {
+      for (const h of s.holes) {
         const { x } = centre(h);
         const my = mouthY(h);
         g.fillStyle = mound;
@@ -367,6 +315,17 @@ export const whack: GameDef = {
         g.ellipse(x, my + holeH * 0.3, holeW * 1.18, holeH * 1.9, 0, Math.PI + lipA, -lipA, true);
         g.closePath();
         g.fill();
+        // A few clods on the front lip.
+        g.fillStyle = crumbs;
+        for (const [dx, dy] of [
+          [-0.6, 1.25],
+          [0.1, 1.6],
+          [0.7, 1.2],
+        ]) {
+          g.beginPath();
+          g.arc(x + dx * holeW, my + dy * holeH, cell * 0.018, 0, Math.PI * 2);
+          g.fill();
+        }
         g.beginPath();
         g.ellipse(x, my, holeW, holeH, 0, 0, Math.PI);
         g.stroke();
@@ -374,7 +333,7 @@ export const whack: GameDef = {
         g.ellipse(x, my + holeH * 0.3, holeW * 1.18, holeH * 1.9, 0, Math.PI + lipA, -lipA, true);
         g.stroke();
         if (keyboard) {
-          g.fillStyle = c.fg;
+          g.fillStyle = c.paper;
           g.font = `700 ${Math.round(cell * 0.13)}px ${arena.family}`;
           g.textAlign = 'center';
           g.textBaseline = 'middle';
@@ -455,7 +414,7 @@ export const whack: GameDef = {
       const c = arena.colors;
       const col = POWER_COLOR[p]();
       comboTier(fx, tier, col, POWER_NAMES[p]());
-      for (let h = 0; h < n * n; h++) {
+      for (const h of s.holes) {
         const { x, y } = centre(h);
         if (p === 'frenzy') {
           // Every spiky decoy loses its spikes.
@@ -471,12 +430,17 @@ export const whack: GameDef = {
       const c = arena.colors;
       const { x } = centre(h);
       const my = mouthY(h) - cell * 0.3;
-      swing = { hole: h, at: arena.time, hit: r.out !== 'whiff' };
+      swing = { hole: h, at: arena.time, hit: r.out !== 'whiff' && r.out !== 'wrong' };
       if (r.out === 'whiff') {
         sfx('tick');
         fx.burst(x, mouthY(h), c.muted, 6, 50, 3, 0.35, 'dot', -40, -Math.PI / 2, Math.PI);
+      } else if (r.out === 'wrong') {
+        // Out of turn in a count-off: it shrugs the mallet off.
+        sfx('error');
+        fx.text(x, my - cell * 0.3, L('In order!', 'Dans l’ordre!'), c.bad, 13, 0.7);
+        fx.shake(2, 0.15);
       } else if (r.out === 'decoy' || r.out === 'lose') {
-        ctx.lives(s.lives, LIVES);
+        ctx.lives(s.lives, s.maxLives);
         fx.burst(x, my, c.bad, 12, 150, 3.5, 0.5, 'spark', 0);
         fx.ring(x, my, c.bad, cell * 0.2, cell * 0.6, 0.35, arena.lw * 1.5);
         fx.text(x, my - cell * 0.2, '✕', c.bad, 24);
@@ -491,11 +455,16 @@ export const whack: GameDef = {
         fx.text(x, my - cell * 0.3, L('Clank!', 'Bing!'), c.muted, 13, 0.6);
       } else {
         const gold = r.pop?.kind === 'gold' || r.out === 'gold';
-        const col = gold ? c.p[3] : r.pop?.kind === 'hopper' ? c.p[4] : c.accent;
+        const kind = r.pop?.kind;
+        const col = gold ? c.p[3] : kind === 'hopper' ? c.p[4] : kind === 'thief' ? c.p[2] : c.accent;
         fx.burst(x, my, col, gold ? 16 : 10, 140, 3.5, 0.5, 'square', 200);
         fx.burst(x, my, c.paper, 5, 110, 2.5, 0.3, 'spark', 0);
         fx.ring(x, my, col, cell * 0.15, cell * (gold ? 0.7 : 0.5), 0.3, arena.lw * 1.2);
         fx.text(x, my - cell * 0.15, `+${r.points}`, gold ? c.p[3] : c.fg, gold ? 18 : 14);
+        if (r.set) {
+          fx.text(x, my - cell * 0.45, L('Set!', 'Série!'), c.good, 14, 0.7);
+          sfx('coin');
+        }
         if (r.out !== 'win') comboPop(fx, x, my - cell * 0.4, s.streak, c.accent);
         if (gold) {
           fx.shake(2.5, 0.2);
@@ -515,14 +484,34 @@ export const whack: GameDef = {
       toWorld: (e) => arena.toWorld(e),
       slop: cell * 0.4,
       onDown(p) {
-        const c = Math.floor((p.x - PAD) / cell);
-        const r = Math.floor((p.y - PAD) / cell);
-        if (c >= 0 && r >= 0 && c < n && r < n) hit(r * n + c);
+        const cc = Math.floor((p.x - ox) / cell);
+        const rr = Math.floor((p.y - oy) / cell);
+        if (cc >= 0 && rr >= 0 && cc < cols && rr < rows) hit(rr * cols + cc);
       },
     });
 
+    /** Move the keyboard cursor one hole in direction `dir`, skipping bare ground. */
+    function moveCursor(dir: number) {
+      if (cursor < 0) {
+        const mid = Math.floor(rows / 2) * cols + Math.floor(cols / 2);
+        cursor = s.holes.reduce((best, h) => (Math.abs(h - mid) < Math.abs(best - mid) ? h : best), s.holes[0]);
+        return;
+      }
+      let cc = cursor % cols;
+      let rr = Math.floor(cursor / cols);
+      for (;;) {
+        cc += DX[dir];
+        rr += DY[dir];
+        if (cc < 0 || rr < 0 || cc >= cols || rr >= rows) return;
+        if (s.weight[rr * cols + cc]) {
+          cursor = rr * cols + cc;
+          return;
+        }
+      }
+    }
+
     ctx.score(0);
-    ctx.lives(s.lives, LIVES);
+    ctx.lives(s.lives, s.maxLives);
     status();
     return {
       draw,
@@ -541,32 +530,34 @@ export const whack: GameDef = {
           }
           if (ev.hopped) sfx('jump', { vol: 0.5 });
         }
+        for (const p of ev.stolen) {
+          // A thief got away with a heart.
+          const { x } = centre(p.hole);
+          fx.text(x, mouthY(p.hole) - cell * 0.5, L('Stolen!', 'Volé!'), c.bad, 14, 0.8);
+          fx.flash(c.bad, 0.2, 0.3);
+          fx.shake(4, 0.3);
+          sfx('error');
+        }
+        if (ev.stolen.length) ctx.lives(s.lives, s.maxLives);
         // Frenzy critters spring up with a little green ring.
         for (const p of ev.spawned) fx.ring(centre(p.hole).x, mouthY(p.hole), c.good, holeW * 0.5, holeW * 1.3, 0.3, arena.lw);
         status();
-        if (ev.over) end(false);
+        if (ev.over || ev.lost) end(false);
         draw();
-        if (ev.over) ctx.lose();
+        if (ev.over || ev.lost) ctx.lose();
       },
       onKey(e) {
         const k = e.key.toLowerCase();
         let h = keys.indexOf(k);
-        if (h < 0 && n === 3) h = KEYS3.indexOf(k);
+        if (h < 0 && square3) h = KEYS3.indexOf(k);
         const dir = h < 0 ? keyDir(e.key) : -1;
         const swingKey = e.key === ' ' || e.key === 'Enter';
         if (h < 0 && dir === -1 && !swingKey) return false;
         if (e.type !== 'keydown' || e.repeat) return true;
         keyboard = true;
         if (h >= 0) hit(h);
-        else if (dir !== -1) {
-          const mid = Math.floor(n / 2) * (n + 1);
-          if (cursor < 0) cursor = mid;
-          else {
-            const cc = (cursor % n) + DX[dir];
-            const rr = Math.floor(cursor / n) + DY[dir];
-            if (cc >= 0 && rr >= 0 && cc < n && rr < n) cursor = rr * n + cc;
-          }
-        } else if (cursor < 0) cursor = Math.floor(n / 2) * (n + 1);
+        else if (dir !== -1) moveCursor(dir);
+        else if (cursor < 0) moveCursor(0);
         else hit(cursor);
         draw();
         return true;

@@ -3,19 +3,26 @@ import { L, localeTag } from './core/i18n';
 import '@fontsource-variable/space-grotesk';
 import './styles/index.css';
 import { Feed } from './app/feed';
-import { dayStreak, getProfile, onChange } from './core/store';
+import { resolveChallenge } from './core/challenge';
+import { reportErrors } from './core/errors';
+import { checkGoals } from './core/goals';
+import { dayKey, dayStreak, getProfile, onChange } from './core/store';
 import { cogIcon, h, s } from './ui/dom';
-import { PlayView } from './pages/play';
+import { toast } from './ui/toast';
+import { renderDaily } from './pages/daily';
+import { PlayView, renderProblem } from './pages/play';
 import { renderGames } from './pages/games';
 import { renderSettings } from './pages/settings';
 import { renderStats } from './pages/stats';
 import { GAMES } from './games';
 import { setupUpdates } from './app/update';
+import { setupRotate } from './app/rotate';
 import { closeSheet } from './ui/sheet';
 import { onNavigate } from './app/nav';
 import { isReload, sessionGet, sessionSet } from './core/session';
 
 const app = document.getElementById('app')!;
+reportErrors();
 telemetry.track('app.open', {
   'app.installed': matchMedia('(display-mode: standalone)').matches,
   'player.age_days': Math.floor((Date.now() - getProfile().created) / 86_400_000),
@@ -27,6 +34,7 @@ const icon = (...paths: string[]) =>
   s('svg', { viewBox: '0 0 24 24', class: 'tab-icon', 'aria-hidden': 'true' }, ...paths.map((d) => s('path', { d })));
 const ICONS = {
   feed: () => icon('M5 4h14v7H5z', 'M5 15h14v5H5z'),
+  daily: () => icon('M4 6h16v14H4z', 'M4 10.5h16', 'M8.5 3.5v4', 'M15.5 3.5v4', 'M9 15.2l2 2 4-4'),
   games: () => icon('M6 9h12a4 4 0 0 1 0 8H6a4 4 0 0 1 0-8z', 'M8 11v4', 'M6 13h4', 'M15.5 12.5h.01', 'M17.5 14.5h.01'),
   stats: () => icon('M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M4 21c1-4 4-6 8-6s7 2 8 6'),
   settings: () => cogIcon('tab-icon'),
@@ -43,6 +51,7 @@ const tab = (key: keyof typeof ICONS, href: string, label: string) =>
   h('a', { href, class: 'tab', 'data-tab': key, title: label }, ICONS[key](), h('span', null, label));
 const tabs = {
   feed: tab('feed', '/', L('Feed', 'Fil')),
+  daily: tab('daily', '/daily', L('Daily', 'Du jour')),
   games: tab('games', '/games', L('Games', 'Jeux')),
   stats: tab('stats', '/stats', L('Profile', 'Profil')),
   settings: tab('settings', '/settings', L('Settings', 'Réglages')),
@@ -66,7 +75,7 @@ const header = h(
 const feed = new Feed(GAMES);
 const play = new PlayView();
 const page = h('div', { class: 'page-wrap' });
-app.append(header, feed.el, play.el, page);
+app.replaceChildren(header, feed.el, play.el, page); // instead of the skeleton in index.html
 
 function applyTheme() {
   const t = getProfile().theme;
@@ -89,14 +98,38 @@ function updateStreak() {
   streak.replaceChildren(...(n > 1 ? [flame(), h('span', null, L(`${n} day streak`, `${n} jours de suite`))] : []));
 }
 
-type View = 'feed' | 'games' | 'game' | 'stats' | 'settings';
-let gameOpen: string | null = null;
+type View = 'feed' | 'daily' | 'games' | 'game' | 'problem' | 'stats' | 'settings';
+/** What the single-card view holds, so navigating to it again doesn't deal it anew. */
+let cardOpen: string | null = null;
 
 function route() {
   const [r = 'feed', arg] = location.pathname.split('/').filter(Boolean);
   const def = GAMES.find((p) => p.id === arg);
-  let view: View = r === 'stats' || r === 'settings' || r === 'games' ? r : 'feed';
-  if (r === 'game' && def) view = 'game';
+  let view: View = r === 'stats' || r === 'settings' || r === 'games' || r === 'daily' ? r : 'feed';
+  // One card on its own: a game, one of today's runs, or a challenge link.
+  let key: string | null = null;
+  let open = () => {};
+  let tabOf: keyof typeof tabs = 'games';
+  if (r === 'game' && def) {
+    key = def.id;
+    open = () => play.open(def);
+  } else if (r === 'daily' && /^[1-3]$/.test(arg ?? '')) {
+    const date = dayKey();
+    key = `daily ${date} ${arg}`;
+    tabOf = 'daily';
+    open = () => {
+      if (!play.openDaily(date, Number(arg) - 1, GAMES)) key = null;
+    };
+  } else if (r === 'c') {
+    const found = resolveChallenge(arg ?? '', GAMES);
+    if ('error' in found) {
+      view = 'problem';
+      renderProblem(page, found.error, found.def);
+    } else {
+      key = `c ${arg}`;
+      open = () => play.openChallenge(found.def, found.challenge);
+    }
+  }
 
   // /play/<id>: a feed of that game only.
   const only = r === 'play' && def ? def.id : null;
@@ -109,15 +142,12 @@ function route() {
       h('span', { class: 'practice-x', 'aria-hidden': 'true' }, '✕'),
     );
 
-  if (view === 'game' && def) {
-    if (gameOpen !== def.id) play.open(def);
-    gameOpen = def.id;
-  } else if (gameOpen) {
-    play.close();
-    gameOpen = null;
-  }
+  if (key && key !== cardOpen) open(); // a run missing from this version leaves the key empty
+  if (key) view = 'game';
+  else if (cardOpen) play.close();
+  cardOpen = key;
 
-  const activeTab = view === 'game' ? 'games' : view;
+  const activeTab = view === 'game' ? tabOf : view;
   for (const [k, a] of Object.entries(tabs)) a.classList.toggle('on', k === activeTab && !(k === 'feed' && only));
 
   feed.el.hidden = view !== 'feed';
@@ -125,6 +155,7 @@ function route() {
   page.hidden = view === 'feed' || view === 'game';
   feed.setShown(view === 'feed');
   play.setShown(view === 'game');
+  if (view === 'daily') showDaily();
   if (view === 'games') renderGames(page, GAMES);
   if (view === 'stats') renderStats(page, GAMES);
   if (view === 'settings') renderSettings(page, GAMES);
@@ -133,10 +164,25 @@ function route() {
   sessionSet('route', location.pathname);
 }
 
+/** The day on the Daily page, while it shows. */
+let dailyShown = '';
+function showDaily() {
+  dailyShown = dayKey();
+  renderDaily(page, GAMES);
+}
+// The app stayed open overnight: show the new day's runs, not yesterday's list over them.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !page.hidden && location.pathname === '/daily' && dailyShown !== dayKey()) showDaily();
+});
+
 onChange((kind) => {
   if (kind === 'profile') applyTheme();
+  if (kind === 'record')
+    for (const g of checkGoals(GAMES))
+      toast(L('Goal reached', 'Objectif atteint'), `${g.name()} · ${g.desc()}`, { icon: '🏆', href: '/stats' });
   updateStreak();
 });
+checkGoals(GAMES, true); // goals added by an update, or already earned
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 onNavigate(route);
 // The system back button (installed app) closes an open sheet first.
@@ -146,4 +192,5 @@ applyTheme();
 const storedRoute = isReload && location.pathname === '/' ? sessionGet('route') : undefined;
 if (typeof storedRoute === 'string' && storedRoute !== '/') history.replaceState(null, '', storedRoute);
 route();
+setupRotate();
 setupUpdates();

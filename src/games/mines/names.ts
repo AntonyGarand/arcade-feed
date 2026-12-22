@@ -1,5 +1,5 @@
 import { L } from '../../core/i18n';
-import type { KindId, Power } from './rules';
+import type { KindId, Power, TwistId } from './rules';
 
 /** What each kind of board is called on the start gate. */
 export const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
@@ -18,6 +18,24 @@ export const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
     L('Sprint', 'Sprint'),
     L('Half the clock: every cell opened adds time.', 'Moitié du temps : chaque case ouverte en ajoute.'),
   ],
+  pack: () => [L('Shaped field', 'Champ façonné'), L('A hand-made field shape.', 'Un champ à la forme faite à la main.')],
+  fuse: () => [
+    L('Fuses', 'Mèches'),
+    L('Open the lit cells before they burn the clock.', 'Ouvrez les cases allumées avant qu’elles brûlent.'),
+  ],
+  fading: () => [
+    L('Fading ink', 'Encre pâle'),
+    L('Numbers fade: tap an open cell to see it again.', 'Les chiffres pâlissent : touchez pour les revoir.'),
+  ],
+  dense: () => [L('Minefield', 'Champ miné'), L('A smaller field packed with mines.', 'Un champ plus petit, bourré de mines.')],
+};
+
+/** The twist stacked on the kind at Expert and Master, as the gate's blurb. */
+export const TWIST_BLURBS: Record<TwistId, () => string> = {
+  fading: () => L('Twist: numbers fade after a moment.', 'En plus : les chiffres pâlissent vite.'),
+  fuse: () => L('Twist: lit fuses to open in time.', 'En plus : des mèches à ouvrir à temps.'),
+  tight: () => L('Twist: a tighter clock.', 'En plus : un chrono plus serré.'),
+  denser: () => L('Twist: more mines.', 'En plus : plus de mines.'),
 };
 
 /** What each streak milestone unlocks, shown under its banner. */

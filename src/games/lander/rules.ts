@@ -1,10 +1,13 @@
 import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
 import { dealKind, type Kind } from '../../core/variety';
+import { PACK, type Layout } from './pack';
 
 /** Playfield in world units (the canvas scales it to the card). */
 export const W = 300;
 export const H = 400;
+/** The gauges' strip along the top: the ship never flies up under it. */
+export const HUD = 31;
 /** Terrain is a polyline with a point every `STEP` units. */
 const STEP = 10;
 const POINTS = W / STEP + 1;
@@ -27,16 +30,18 @@ export const SAFE_TILT = 0.27;
 /** Seconds the wreck shows before the next attempt. */
 const BOOM_S = 1.1;
 
-export const LIFE_BONUS = 50;
+const LIFE_BONUS = 50;
 
-export const gravityFor = (d: Difficulty) => byLevel(d, [24, 28, 32, 36, 40]);
+export const gravityFor = (d: Difficulty) => byLevel(d, [24, 30, 37, 41, 45]);
 /** Seconds of thrust in the tank. */
-export const fuelFor = (d: Difficulty) => byLevel(d, [13, 11.5, 10, 9, 8]);
+export const fuelFor = (d: Difficulty) => byLevel(d, [13, 11, 9.2, 8.4, 7.8]);
 /** Roughness of the ground: most a point rises or falls from the last. */
-export const roughFor = (d: Difficulty) => byLevel(d, [10, 14, 18, 22, 26]);
+export const roughFor = (d: Difficulty) => byLevel(d, [10, 16, 24, 28, 32]);
 /** Steady push of the wind (its side comes from the seed; it gusts a little). */
-export const windFor = (d: Difficulty) => byLevel(d, [0, 0, 3, 6, 9]);
-export const livesFor = (d: Difficulty) => byLevel(d, [3, 3, 3, 2, 2]);
+export const windFor = (d: Difficulty) => byLevel(d, [0, 2, 7, 10, 12]);
+export const livesFor = (d: Difficulty) => byLevel(d, [3, 3, 2, 2, 1]);
+/** Sideways drift at the start, at most. */
+const driftFor = (d: Difficulty) => byLevel(d, [10, 16, 22, 28, 34]);
 /** Pads on offer: their score multipliers (narrower pads pay more). */
 const padsFor = (d: Difficulty) =>
   byLevel<number[]>(d, [
@@ -52,8 +57,8 @@ const padSteps = (d: Difficulty, mult: number) =>
     [6, 5, 4],
     [5, 4, 3],
     [5, 4, 3],
-    [5, 4, 3],
-    [5, 4, 3],
+    [4, 4, 3],
+    [4, 4, 3],
   ])[mult - 1];
 
 export interface Pad {
@@ -66,9 +71,11 @@ export interface Pad {
    * `ph` is its phase, `rate` how fast it turns (radians/s), `v` its speed right now.
    */
   rail?: { lo: number; hi: number; ph: number; rate: number; v: number };
+  /** Crumbling pad: seconds into each attempt before it falls apart. */
+  life?: number;
 }
 
-/** The kinds of level: a twist on the ground, the sky or the physics. */
+/** The kinds of level: a twist on the ground, the sky or the physics, or a hand-made site. */
 export const KINDS = [
   { id: 'classic', weight: 2 },
   { id: 'canyon', min: 2 },
@@ -76,8 +83,32 @@ export const KINDS = [
   { id: 'moon' },
   { id: 'storm', min: 3 },
   { id: 'asteroids', min: 2 },
+  { id: 'rings', min: 2 },
+  { id: 'cave', min: 3 },
+  { id: 'crumble', min: 3 },
+  { id: 'mines', min: 4 },
+  { id: 'pack', weight: 2 },
 ] as const satisfies readonly Kind[];
 export type KindId = (typeof KINDS)[number]['id'];
+
+/**
+ * A second modifier stacked on the kind at Expert and Master, so runs at the top rarely repeat. Each
+ * kind skips the twists that clash with it (no extra rocks in a cave, no gusts in a storm).
+ */
+export const TWISTS = ['gusty', 'heavy', 'thirsty', 'fast', 'tiny', 'rocky'] as const;
+export type TwistId = (typeof TWISTS)[number];
+const CLASH: Partial<Record<KindId, readonly TwistId[]>> = {
+  storm: ['gusty'],
+  canyon: ['rocky'],
+  moon: ['thirsty'],
+  asteroids: ['rocky'],
+  mines: ['rocky'],
+  cave: ['rocky', 'fast'],
+  pack: ['rocky'],
+};
+export const twistsFor = (kind: KindId): TwistId[] => TWISTS.filter((t) => !CLASH[kind]?.includes(t));
+/** The level from which a twist is stacked on the kind. */
+export const TWIST_FROM: Difficulty = 4;
 
 /** A crystal (points) or a fuel can (a quarter tank) floating in the sky. */
 interface Pickup {
@@ -87,13 +118,24 @@ interface Pickup {
   taken: boolean;
 }
 
-/** A drifting rock: touching it is a crash. */
+/** A drifting rock, or a mine bobbing up and down around `y0` (`bob` set): touching it is a crash. */
 interface Rock {
   x: number;
   y: number;
   vx: number;
   r: number;
+  bob?: { y0: number; amp: number; rate: number; ph: number };
 }
+
+/** A ring to fly through: the pads only open once every ring is passed. */
+interface Ring {
+  x: number;
+  y: number;
+  passed: boolean;
+}
+export const RING_R = 17;
+/** Points for each ring passed. */
+const RING_PTS = 15;
 
 /** Radius within which the ship grabs a pickup. */
 const PICK_R = 14;
@@ -114,13 +156,21 @@ type Phase = 'fly' | 'boom' | 'landed' | 'over';
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** The stacked modifier (Expert and Master), and the hand-made site (pack kind). */
+  twist: TwistId | null;
+  layout: Layout | null;
   /** Terrain heights (screen y) at x = i * STEP. */
   ground: number[];
+  /** Cave roof heights at the same points (null: open sky). */
+  roof: number[] | null;
   pads: Pad[];
+  rings: Ring[];
   gravity: number;
   wind: number;
   /** Storm: the wind swings from one side to the other. */
   swing: boolean;
+  /** Share of the wind that comes and goes in gusts (more, and quicker, with the gusty twist). */
+  gust: number;
   start: { x: number; y: number; vx: number };
   x: number;
   y: number;
@@ -139,6 +189,8 @@ export interface State {
   boom: number;
   lives: number;
   time: number;
+  /** Seconds into this attempt (crumbling pads count from it). */
+  flight: number;
   score: number;
   /** The pad landed on. */
   pad: Pad | null;
@@ -152,25 +204,32 @@ export interface State {
   shield: boolean;
   /** Seconds of slow motion left. */
   slow: number;
-  /** Points from pickups, added to the landing score. */
+  /** Points from pickups and rings, added to the landing score. */
   bonus: number;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-/** Deal a level: its kind, jagged ground with flat pads, pickups, start drift and wind, all from the seed. */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
-  const kind = kindId ?? dealKind(rng, d, KINDS).id;
+/** Hand-made sites dealt at level `d`. */
+export const packAt = (d: Difficulty) => PACK.filter((p) => d >= p.min && d <= p.max);
+
+/** Options for tests: force the twist (null: none) or the hand-made site. */
+interface Deal {
+  twist?: TwistId | null | undefined;
+  layout?: string;
+}
+
+/** Jagged ground with flat pads, left to right in a seeded order. */
+function generate(d: Difficulty, rng: Rng, rough: number, tiny: boolean) {
   const ground: number[] = [];
   let y = rng.int(280, 350);
   for (let i = 0; i < POINTS; i++) {
-    y = clamp(y + rng.int(-roughFor(d), roughFor(d)), 230, 385);
+    y = clamp(y + rng.int(-rough, rough), 230, 385);
     ground.push(y);
   }
-  // Pads left to right in a seeded order, with seeded room between them (at least two steps of rough
-  // ground, and one from each edge).
+  // Seeded room between the pads (at least two steps of rough ground, and one from each edge).
   const order = rng.shuffle([...padsFor(d)]);
-  const spans = order.map((m) => padSteps(d, m));
+  const spans = order.map((m) => Math.max(3, padSteps(d, m) - (tiny ? 1 : 0)));
   const slack = POINTS - 1 - spans.reduce((a, b) => a + b, 0) - 2 * order.length;
   const weights = order.map(() => 0.2 + rng.next());
   const total = weights.reduce((a, b) => a + b, 0) + 0.2 + rng.next();
@@ -184,21 +243,71 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     pads.push({ x0: i * STEP, x1: (i + n) * STEP, y: py, mult });
     i += n;
   });
+  return { ground, pads };
+}
+
+/** Straight lines through control points [index, y], one value per terrain point. */
+function trace(pts: readonly [number, number][]): number[] {
+  return Array.from({ length: POINTS }, (_, i) => {
+    const k = Math.max(
+      0,
+      pts.findIndex(([j]) => j >= i),
+    );
+    const [j1, y1] = pts[k];
+    const [j0, y0] = pts[Math.max(0, k - 1)];
+    return j1 === j0 ? y1 : Math.round(y0 + ((y1 - y0) * (i - j0)) / (j1 - j0));
+  });
+}
+
+/** Build a hand-made site: its ground, pads (a step narrower when tiny) and roof. */
+function build(lay: Layout, tiny: boolean) {
+  const ground = trace(lay.ground);
+  const pads: Pad[] = lay.pads.map(([i, n, mult, y]) => {
+    for (let j = i; j <= i + n; j++) ground[j] = y;
+    const w = tiny && n > 3 ? n - 1 : n;
+    return { x0: i * STEP, x1: (i + w) * STEP, y, mult };
+  });
+  return { ground, pads, roof: lay.roof ? trace(lay.roof) : null };
+}
+
+/** Deal a level: its kind (and twist), the ground with flat pads, pickups, start drift and wind, all from the seed. */
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, deal: Deal = {}): State {
+  const kind = kindId ?? dealKind(rng, d, KINDS).id;
+  const sites = packAt(d);
+  const layout = kind === 'pack' ? (PACK.find((p) => p.id === deal.layout) ?? (sites.length ? rng.pick(sites) : PACK[0])) : null;
+  const twist = deal.twist !== undefined ? deal.twist : d >= TWIST_FROM ? rng.pick(twistsFor(kind)) : null;
+  const tiny = twist === 'tiny';
+  const site = layout ? build(layout, tiny) : { ...generate(d, rng, roughFor(d) * (kind === 'cave' ? 0.6 : 1), tiny), roof: null };
+  const { ground, pads } = site;
+  let roof = site.roof;
   if (kind === 'canyon') carveCanyon(ground, pads, rng);
   if (kind === 'moving') laySlider(ground, pads, d, rng);
+  if (kind === 'classic' && d >= 3) guard(ground, pads, rng);
   const moon = kind === 'moon';
-  const drift = byLevel(d, [10, 14, 18, 22, 26]) * (moon ? 1.5 : 1);
-  const start = { x: rng.int(40, W - 40), y: 46, vx: rng.int(-drift, drift) };
-  const fuel = fuelFor(d) * (moon ? 0.55 : 1);
-  const wind = (kind === 'storm' ? windFor(d) + 8 : moon ? 0 : windFor(d)) * (rng.chance(0.5) ? -1 : 1);
+  const drift = driftFor(d) * (moon ? 1.5 : 1) * (twist === 'fast' ? 2 : 1);
+  const sx = layout ? layout.start : rng.int(40, W - 40);
+  // Caves start still, in the middle of their shaft.
+  const still = kind === 'cave' || !!layout?.roof;
+  const start = { x: sx, y: 46, vx: still ? 0 : rng.int(Math.round(drift / 2), Math.round(drift)) * (rng.chance(0.5) ? -1 : 1) };
+  if (kind === 'cave') roof = carveRoof(ground, start.x, d, rng);
+  // Kinds and sites with a longer trip (rings, a chase after a sliding pad) get a bigger tank.
+  const trip = layout?.fuel ?? (kind === 'rings' ? 1.5 : kind === 'moving' ? 1.15 : 1);
+  const fuel = fuelFor(d) * (moon ? 0.6 : 1) * (twist === 'thirsty' ? 0.82 : 1) * trip;
+  const gust = twist === 'gusty' ? 3 : 0;
+  const wind = (kind === 'storm' ? windFor(d) + 6 : moon ? gust : windFor(d) + gust) * (rng.chance(0.5) ? -1 : 1);
   const s: State = {
     d,
     kind,
+    twist,
+    layout,
     ground,
+    roof,
     pads,
-    gravity: gravityFor(d) * (moon ? 0.5 : 1),
+    rings: [],
+    gravity: gravityFor(d) * (moon ? 0.5 : 1) * (twist === 'heavy' ? 1.12 : 1),
     wind,
     swing: kind === 'storm',
+    gust: twist === 'gusty' ? 0.7 : 0.25,
     start,
     x: start.x,
     y: start.y,
@@ -214,6 +323,7 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     boom: 0,
     lives: livesFor(d),
     time: 0,
+    flight: 0,
     score: 0,
     pad: null,
     pickups: [],
@@ -225,8 +335,17 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     slow: 0,
     bonus: 0,
   };
+  if (kind === 'rings') s.rings = dealRings(s, rng);
+  if (kind === 'crumble') crumble(s);
+  if (layout) {
+    s.rings = (layout.rings ?? []).map(([x, y]) => ({ x, y, passed: false }));
+    s.rocks = (layout.rocks ?? []).map(([x, y, vx]) => ({ x, y, vx: vx * (rng.chance(0.5) ? -1 : 1), r: 11 }));
+    s.rocks.push(...(layout.mines ?? []).map(([x, y, amp]) => mine(x, y, amp, d, rng)));
+  }
   s.pickups = dealPickups(s, rng);
-  if (kind === 'asteroids') s.rocks = dealRocks(s, rng);
+  if (kind === 'asteroids') s.rocks = dealRocks(s, rng, byLevel(d, [2, 2, 3, 4, 4]));
+  if (kind === 'mines') s.rocks = dealMines(s, rng);
+  if (twist === 'rocky') s.rocks.push(...dealRocks(s, rng, 2));
   return s;
 }
 
@@ -245,6 +364,39 @@ function carveCanyon(ground: number[], pads: Pad[], rng: Rng) {
   }
 }
 
+/**
+ * Guard (classic, Hard and up): a rock spire rises next to the best pad on one side, so the pad that
+ * pays most has to be approached from the other side or from high up (learned from the hand-made sites).
+ */
+function guard(ground: number[], pads: Pad[], rng: Rng) {
+  const best = pads.reduce((a, p) => (p.mult > a.mult ? p : a));
+  const i0 = best.x0 / STEP;
+  const i1 = best.x1 / STEP;
+  const free = (j: number) => j >= 0 && j < POINTS && !pads.some((p) => j >= p.x0 / STEP && j <= p.x1 / STEP);
+  const sides = [i0 - 2, i1 + 2].filter((j) => free(j) && free(j - 1) && free(j + 1));
+  if (!sides.length) return;
+  const m = rng.pick(sides);
+  const top = best.y - rng.int(60, 90);
+  for (let j = m - 1; j <= m + 1; j++) ground[j] = Math.min(ground[j], Math.max(150, top + Math.abs(j - m) * 45));
+}
+
+/**
+ * Cave: a roof hangs a ship's comfortable height over the highest ground around each point, with an
+ * open shaft above the start. The gap narrows with the level.
+ */
+function carveRoof(ground: number[], sx: number, d: Difficulty, rng: Rng): number[] {
+  const gap = byLevel(d, [130, 125, 118, 110, 104]);
+  const roof = ground.map((_, i) => {
+    let top = Infinity;
+    for (let j = Math.max(0, i - 6); j <= Math.min(POINTS - 1, i + 6); j++) top = Math.min(top, ground[j]);
+    return Math.max(70, top - gap - rng.int(0, 14));
+  });
+  roof.forEach((_, i) => {
+    if (Math.abs(i * STEP - sx) <= 40) roof[i] = 10;
+  });
+  return roof;
+}
+
 /** Moving pad: the best pad (a step wider, as it's harder to hit) slides along a flat rail around it. */
 function laySlider(ground: number[], pads: Pad[], d: Difficulty, rng: Rng) {
   const k = pads.reduce((a, p, j) => (p.mult > pads[a].mult ? j : a), 0);
@@ -256,9 +408,9 @@ function laySlider(ground: number[], pads: Pad[], d: Difficulty, rng: Rng) {
   const w = Math.min(to - from, p.x1 - p.x0 + STEP);
   for (let j = from / STEP; j <= to / STEP; j++) ground[j] = p.y;
   // Top speed at the middle of the rail, capped so a short rail doesn't shuttle frantically.
-  const top = byLevel(d, [9, 10, 12, 13, 14]);
+  const top = byLevel(d, [9, 11, 12, 13, 13]);
   const amp = (to - w - from) / 2;
-  const rate = Math.min(0.7, top / Math.max(1, amp));
+  const rate = Math.min(0.8, top / Math.max(1, amp));
   p.rail = { lo: from, hi: to - w, ph: rng.next() * Math.PI * 2, rate, v: 0 };
   slide(p, 0);
 }
@@ -273,6 +425,52 @@ function slide(p: Pad, dt: number) {
   p.x0 = r.lo + amp * (1 - Math.cos(r.ph));
   p.x1 = p.x0 + w;
   r.v = amp * r.rate * Math.sin(r.ph);
+}
+
+/**
+ * Rings: one or two hoops slaloming down from the start towards a pad (picked from the seed, not
+ * always the best one), each swung off the straight line so the route has to bend.
+ */
+function dealRings(s: State, rng: Rng): Ring[] {
+  const n = byLevel(s.d, [1, 1, 2, 2, 2]);
+  const pad = rng.pick(s.pads);
+  const tx = (pad.x0 + pad.x1) / 2;
+  const out: Ring[] = [];
+  for (let k = 1; k <= n; k++) {
+    const side = (k % 2 ? 1 : -1) * (rng.chance(0.5) ? 1 : -1);
+    const x = clamp(Math.round(s.start.x + ((tx - s.start.x) * k) / (n + 1) + side * rng.int(30, 55)), 30, W - 30);
+    const y = clamp(110 + Math.round((k * 90) / n) + rng.int(-15, 15), 110, Math.max(110, skyAt(s, x) - 60));
+    out.push({ x, y, passed: false });
+  }
+  return out;
+}
+
+/** Crumble: each pad falls apart a while into every attempt, the best one first. */
+function crumble(s: State) {
+  const first = byLevel(s.d, [20, 18, 16, 14.5, 13]);
+  [...s.pads].sort((a, b) => b.mult - a.mult).forEach((p, k) => (p.life = first + k * 5));
+}
+
+/** A mine bobbing up and down around `y`. */
+const mine = (x: number, y: number, amp: number, d: Difficulty, rng: Rng): Rock => ({
+  x,
+  y,
+  vx: 0,
+  r: 8,
+  bob: { y0: y, amp, rate: byLevel(d, [1, 1.1, 1.2, 1.35, 1.5]) * (0.8 + rng.next() * 0.4), ph: rng.next() * Math.PI * 2 },
+});
+
+/** Mines: a row of bobbing mines across the sky, never right over a pad or the start. */
+function dealMines(s: State, rng: Rng): Rock[] {
+  const n = byLevel(s.d, [2, 2, 3, 4, 5]);
+  const out: Rock[] = [];
+  for (let k = 0; k < n; k++) {
+    const x = Math.round(((k + 0.5) * W) / n) + rng.int(-15, 15);
+    if (Math.abs(x - s.start.x) < 35 || s.pads.some((p) => x > p.x0 - 12 && x < p.x1 + 12)) continue;
+    const y = rng.int(150, Math.max(160, skyAt(s, x) - 80));
+    out.push(mine(x, y, rng.int(25, 45), s.d, rng));
+  }
+  return out;
 }
 
 /**
@@ -291,13 +489,14 @@ function dealPickups(s: State, rng: Rng): Pickup[] {
   const ph = rng.next() * Math.PI * 2;
   for (let k = 0; k < n; k++) {
     const px = clamp(x + Math.sin(ph + k * 0.9) * wob, 16, W - 16);
-    out.push({ x: px, y: Math.min(y, skyAt(s, px) - 40), type: 'gem', taken: false });
+    out.push({ x: px, y: Math.max(roofAt(s, px) + 24, Math.min(y, skyAt(s, px) - 40)), type: 'gem', taken: false });
     x += dx;
     y += 22;
   }
   for (let k = 0; k < byLevel(s.d, [1, 1, 2, 2, 2]); k++) {
     const px = rng.int(20, W - 20);
-    out.push({ x: px, y: rng.int(90, Math.max(100, skyAt(s, px) - 50)), type: 'fuel', taken: false });
+    const lo = Math.max(90, roofAt(s, px) + 24);
+    out.push({ x: px, y: rng.int(lo, Math.max(lo + 10, skyAt(s, px) - 50)), type: 'fuel', taken: false });
   }
   return out;
 }
@@ -306,27 +505,43 @@ function dealPickups(s: State, rng: Rng): Pickup[] {
 const skyAt = (s: State, x: number) => Math.min(...[-14, 0, 14].map((o) => groundAt(s, clamp(x + o, 0, W))));
 
 /** Asteroids: a few slow rocks drifting across the sky, clear of the start. */
-function dealRocks(s: State, rng: Rng): Rock[] {
+function dealRocks(s: State, rng: Rng, n: number): Rock[] {
   const top = Math.min(...s.ground);
-  const n = byLevel(s.d, [2, 2, 3, 3, 4]);
   return Array.from({ length: n }, (_, k) => {
     const y = 105 + ((top - 165) * (k + 0.5)) / n + rng.int(-6, 6);
     let x = rng.int(0, W);
     if (Math.abs(x - s.start.x) < 70) x = (x + W / 2) % W;
-    return { x, y, vx: rng.int(12, 24) * (rng.chance(0.5) ? -1 : 1), r: rng.int(9, 12) };
+    return { x, y, vx: rng.int(12, 18 + 2 * s.d) * (rng.chance(0.5) ? -1 : 1), r: rng.int(9, 12) };
   });
 }
 
-/** Ground height (screen y) at x. */
-export function groundAt(s: State, x: number): number {
+/** Height (screen y) of a terrain line at x. */
+function lineAt(line: readonly number[], x: number): number {
   const f = clamp(x, 0, W) / STEP;
   const i = Math.min(POINTS - 2, Math.floor(f));
-  return s.ground[i] + (s.ground[i + 1] - s.ground[i]) * (f - i);
+  return line[i] + (line[i + 1] - line[i]) * (f - i);
 }
 
-/** The wind's push right now: it gusts slowly around its steady value, or swings side to side in a storm. */
+/** Ground height (screen y) at x. */
+export const groundAt = (s: State, x: number) => lineAt(s.ground, x);
+
+/** Cave roof height at x (far above the sky when there's no roof). */
+export const roofAt = (s: State, x: number) => (s.roof ? lineAt(s.roof, x) : -100);
+
+/** Are the pads open (every ring passed)? */
+export const padsOpen = (s: State) => s.rings.every((r) => r.passed);
+
+/** Is this pad still standing in this attempt? */
+export const padUp = (s: State, p: Pad) => p.life == null || s.flight < p.life;
+
+/**
+ * The wind's push right now: it gusts around its steady value (lulls and blasts with the gusty twist),
+ * or swings side to side in a storm.
+ */
 export const windNow = (s: State) =>
-  s.swing ? s.wind * Math.sin(s.time * 0.45) * (0.85 + 0.15 * Math.sin(s.time * 1.7)) : s.wind * (0.75 + 0.25 * Math.sin(s.time * 0.9));
+  s.swing
+    ? s.wind * Math.sin(s.time * 0.45) * (0.85 + 0.15 * Math.sin(s.time * 1.7))
+    : s.wind * (1 - s.gust + s.gust * Math.sin(s.time * (s.gust > 0.5 ? 1.6 : 0.9)));
 
 /** Is the ship's speed slow enough for a touchdown? */
 export const slowEnough = (s: State) => Math.abs(sideSpeed(s)) <= SAFE_VX && s.vy <= SAFE_VY;
@@ -357,9 +572,11 @@ export interface StepEvents {
   reward: Reward | null;
   /** The shield took a hit instead of the ship. */
   shielded: boolean;
+  /** A ring was passed this step. */
+  ring: boolean;
 }
 
-/** Points for a touchdown on `pad`: its multiplier × (base + fuel left + softness), plus spare lives and pickups. */
+/** Points for a touchdown on `pad`: its multiplier × (base + fuel left + softness), plus spare lives, pickups and rings. */
 function landingScore(s: State, pad: Pad): number {
   const soft = 1 - Math.max(Math.abs(sideSpeed(s)) / SAFE_VX, Math.max(0, s.vy) / SAFE_VY);
 
@@ -375,6 +592,7 @@ function reset(s: State) {
   s.angle = 0;
   s.fuel = s.fuelMax;
   s.phase = 'fly';
+  s.flight = 0;
 }
 
 /** Give a chain reward: a full tank, a shield, or slow motion. */
@@ -400,9 +618,15 @@ function pick(s: State, ev: StepEvents) {
       grant(s, ev.reward);
     }
   }
+  for (const r of s.rings)
+    if (!r.passed && Math.hypot(r.x - s.x, r.y - s.y) < RING_R) {
+      r.passed = true;
+      s.bonus += RING_PTS;
+      ev.ring = true;
+    }
 }
 
-/** The ship hit something: the shield takes it (the ship bounces up), or it's a crash. */
+/** The ship hit something: the shield takes it (the ship bounces away), or it's a crash. */
 function hit(s: State, ev: StepEvents, ground: boolean) {
   if (s.shield) {
     s.shield = false;
@@ -423,7 +647,17 @@ function hit(s: State, ev: StepEvents, ground: boolean) {
 
 /** Advance the game by `dt` seconds. */
 export function step(s: State, frame: number): StepEvents {
-  const ev: StepEvents = { landed: false, crashed: false, retry: false, over: false, picked: [], tier: 0, reward: null, shielded: false };
+  const ev: StepEvents = {
+    landed: false,
+    crashed: false,
+    retry: false,
+    over: false,
+    picked: [],
+    tier: 0,
+    reward: null,
+    shielded: false,
+    ring: false,
+  };
   if (s.phase === 'landed' || s.phase === 'over') return ev;
   // Slow motion: the whole world (and the chain clock) runs slower.
   const dt = s.slow > 0 ? frame * SLOW_RATE : frame;
@@ -431,6 +665,10 @@ export function step(s: State, frame: number): StepEvents {
   s.time += dt;
 
   for (const r of s.rocks) {
+    if (r.bob) {
+      r.y = r.bob.y0 + r.bob.amp * Math.sin(r.bob.ph + s.time * r.bob.rate);
+      continue;
+    }
     r.x += r.vx * dt;
     if (r.x < -r.r) r.x += W + 2 * r.r;
     else if (r.x > W + r.r) r.x -= W + 2 * r.r;
@@ -450,6 +688,7 @@ export function step(s: State, frame: number): StepEvents {
     }
     return ev;
   }
+  s.flight += dt;
 
   // Turning: towards a drag's tilt, with the keys, or levelling itself when let go.
   if (s.tilt != null) {
@@ -474,8 +713,8 @@ export function step(s: State, frame: number): StepEvents {
     s.x = clamp(s.x, SHIP_R, W - SHIP_R);
     s.vx = 0;
   }
-  if (s.y < SHIP_R + 24) {
-    s.y = SHIP_R + 24;
+  if (s.y < HUD + SHIP_R) {
+    s.y = HUD + SHIP_R;
     s.vy = Math.max(0, s.vy);
   }
 
@@ -488,14 +727,26 @@ export function step(s: State, frame: number): StepEvents {
     return ev;
   }
 
-  // Touching the ground: feet or hull.
   const [a, b] = feet(s);
   const hull = Array.from({ length: 8 }, (_, k) => onShip(s, Math.cos((k * Math.PI) / 4) * SHIP_R, Math.sin((k * Math.PI) / 4) * SHIP_R));
+  // Scraping a cave roof: the shield pushes the ship back down, else a crash.
+  if (s.roof && hull.some((p) => p.y <= roofAt(s, p.x))) {
+    if (s.shield) {
+      s.shield = false;
+      ev.shielded = true;
+      s.vy = Math.max(30, Math.abs(s.vy) * 0.5);
+      s.y = roofAt(s, s.x) + SHIP_R + 4;
+      return ev;
+    }
+    hit(s, ev, false);
+    return ev;
+  }
+  // Touching the ground: feet or hull.
   const touching = [a, b, ...hull].some((p) => p.y >= groundAt(s, p.x));
   if (!touching) return ev;
-  const pad = s.pads.find((p) => a.x >= p.x0 && b.x <= p.x1 && Math.abs(groundAt(s, s.x) - p.y) < 1);
+  const pad = s.pads.find((p) => a.x >= p.x0 && b.x <= p.x1 && Math.abs(groundAt(s, s.x) - p.y) < 1 && padUp(s, p));
   const footDown = [a, b].some((p) => p.y >= groundAt(s, p.x)) && hull.every((p) => p.y < groundAt(s, p.x));
-  if (pad && footDown && slowEnough(s) && Math.abs(s.angle) <= SAFE_TILT) {
+  if (pad && padsOpen(s) && footDown && slowEnough(s) && Math.abs(s.angle) <= SAFE_TILT) {
     s.phase = 'landed';
     s.pad = pad;
     s.y = pad.y - FOOT_Y;

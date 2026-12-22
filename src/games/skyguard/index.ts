@@ -20,10 +20,10 @@ import {
   CITY_POINTS,
   CITY_W,
   CRATE_AMMO,
-  CRATE_R,
-  createLevel,
   fire,
   GROUND_Y,
+  citiesLeft,
+  holdFor,
   H,
   incoming,
   MISSILE_POINTS,
@@ -31,37 +31,88 @@ import {
   STREAK_TIERS,
   SUPPLY_AMMO,
   waveSize,
-  weave,
   step,
   W,
   type KindId,
-  type Missile,
   type Power,
+  type TwistId,
 } from './rules';
+import { drawBomber, drawCrate, drawFog, drawWind, traceWeave } from './draw';
+import { createLevel } from './level';
+import type { PackWave } from './pack';
 
 /** Glyph for a missile that will split (a diamond head). */
 const DIAMOND = 1;
 
-/** What each kind of wave is called on the start gate. */
-const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  barrage: () => [L('Barrage', 'Barrage'), L('Salvos rain down from all over the sky.', 'Des salves tombent de partout dans le ciel.')],
+/**
+ * What each kind of wave is called on the start gate: a name, a blurb, and a short tag for when a
+ * twist shares the blurb (≤ 30 characters).
+ */
+const KIND_NAMES: Record<Exclude<KindId, 'pack'>, () => [name: string, blurb: string, tag: string]> = {
+  barrage: () => [
+    L('Barrage', 'Barrage'),
+    L('Salvos rain down from all over the sky.', 'Des salves tombent de partout dans le ciel.'),
+    L('Salvos from all over', 'Des salves de partout'),
+  ],
   weavers: () => [
     L('Weavers', 'Zigzags'),
     L('Missiles swing side to side: lead them well.', 'Les missiles zigzaguent : visez bien devant.'),
+    L('Missiles that zigzag', 'Des missiles en zigzag'),
   ],
   swarm: () => [
     L('Swarm', 'Essaim'),
     L('Tight packs: one blast can take them all.', 'Des grappes serrées : une explosion peut tout prendre.'),
+    L('Tight packs to chain', 'Des grappes à enchaîner'),
+  ],
+  volley: () => [
+    L('Volleys', 'Volées'),
+    L('Wide fans fall all at once, then a lull.', 'De larges éventails tombent d’un coup, puis le calme.'),
+    L('Wide fans all at once', 'Des éventails d’un coup'),
+  ],
+  flank: () => [
+    L('Flankers', 'Flanc'),
+    L('Low raiders sneak in from the edges.', 'Des raids bas surgissent des côtés.'),
+    L('Raids from the edges', 'Des raids par les côtés'),
   ],
   heavy: () => [
     L('Heavy warheads', 'Ogives lourdes'),
     L('Armoured missiles take two blasts.', 'Les missiles blindés demandent deux explosions.'),
+    L('Armour takes two hits', 'Blindés : deux explosions'),
   ],
   mirv: () => [
     L('Cluster bombs', 'Fragmentation'),
     L('More missiles split: catch them high.', 'Plus de missiles se divisent : interceptez-les haut.'),
+    L('More splitting missiles', 'Plus de têtes multiples'),
+  ],
+  sprinters: () => [
+    L('Sprinters', 'Sprinteurs'),
+    L('Some crawl down, then sprint past their mark.', 'Certains descendent lentement, puis foncent.'),
+    L('Slow, then a sprint', 'Lents, puis ils foncent'),
+  ],
+  bombers: () => [
+    L('Bombers', 'Bombardiers'),
+    L('Bombers drop missiles as they cross: down them early.', 'Les bombardiers larguent en passant : abattez-les tôt.'),
+    L('Down the bombers early', 'Abattez les bombardiers'),
   ],
 };
+
+/** The twist stacked on top at Expert and Master: a name and a short tag (≤ 27 characters). */
+const TWIST_NAMES: Record<TwistId, () => string> = {
+  fog: () => L('fog hides the high sky', 'brouillard dans le haut'),
+  wind: () => L('wind drifts your blasts', 'le vent pousse vos tirs'),
+  rationed: () => L('less ammo, one more crate', 'moins de tirs, +1 caisse'),
+  overdrive: () => L('faster missiles', 'missiles plus rapides'),
+};
+
+/** The start gate's name and blurb for a dealt wave (its kind or hand-made wave, and its twist). */
+export function variantOf(s: { kind: KindId; pack: PackWave | null; twist: TwistId | null }) {
+  const [name, blurb, tag] = s.pack ? [s.pack.name(), s.pack.tag(), s.pack.tag()] : KIND_NAMES[s.kind as Exclude<KindId, 'pack'>]();
+  return {
+    id: [s.pack ? `pack-${s.pack.id}` : s.kind, s.twist].filter(Boolean).join('+'),
+    name,
+    blurb: s.twist ? `${tag} + ${TWIST_NAMES[s.twist]()}` : blurb,
+  };
+}
 
 const POWER_NAMES: Record<Power, () => string> = {
   big: () => L('Big blasts!', 'Grosses explosions!'),
@@ -81,8 +132,8 @@ export const skyguard: GameDef = {
   category: 'aim',
   help: () => ({
     goal: L(
-      'Stop the wave of missiles with at least one city still standing.',
-      'Arrêtez la vague de missiles avec au moins une ville encore debout.',
+      `Stop the wave of missiles with enough cities still standing: ${holdFor(1)} at Easy and Medium, ${holdFor(3)} at Hard, one above.`,
+      `Arrêtez la vague de missiles avec assez de villes encore debout : ${holdFor(1)} en Facile et Moyen, ${holdFor(3)} en Difficile, une au-delà.`,
     ),
     steps: [
       L(
@@ -94,8 +145,8 @@ export const skyguard: GameDef = {
         'Chaque intercepteur vole jusqu’au point choisi et éclate en une explosion qui grandit. Tout ce qui s’y trouve saute, et peut en faire sauter d’autres.',
       ),
       L(
-        'Ammo is limited per launcher. Diamond heads split on the way down, ringed heads are armoured and take two blasts, and some waves weave.',
-        'Les munitions sont limitées par lanceur. Les têtes en losange se divisent en descendant, les têtes cerclées sont blindées et demandent deux explosions, et certaines vagues zigzaguent.',
+        'Ammo is limited per launcher. Diamond heads split, ringed heads take two blasts, sprinters dive past their dotted mark, and bombers drop missiles as they cross. From Expert on, fog, wind, rationing or overdrive is added on top.',
+        'Les munitions sont limitées par lanceur. Les têtes en losange se divisent, les têtes cerclées demandent deux explosions, les sprinteurs foncent passé leur marque pointillée et les bombardiers larguent en passant. Dès Expert, brouillard, vent, rationnement ou surrégime s’ajoutent.',
       ),
       L(
         `Blast a parachute crate for ${CRATE_AMMO} interceptors. A clean streak (no wasted shot, nothing landing) brings big blasts at ${STREAK_TIERS[0]}, a resupply at ${STREAK_TIERS[1]}, slow motion at ${STREAK_TIERS[2]} and a rebuilt city at ${STREAK_TIERS[3]}.`,
@@ -123,19 +174,18 @@ export const skyguard: GameDef = {
     ],
   }),
   stars: (d) => {
-    // Two: most missiles and over half the cities. Three: every missile and city, with ammo to spare
-    // (a clean streak's resupplies and the supply crates add some).
+    // Two: nearly every missile and three cities in four. Three: every missile and city, with ammo
+    // to spare (only a clean streak's resupplies and the supply crates leave that much).
     const kills = waveSize(d) * MISSILE_POINTS;
     const cities = citiesFor(d);
-    const spare = Math.round(3 * ammoFor(d) * byLevel(d, [0.35, 0.3, 0.55, 0.62, 0.55]));
-    return [Math.round(kills * 0.9) + Math.ceil(cities * 0.6) * CITY_POINTS, kills + cities * CITY_POINTS + spare * AMMO_POINTS];
+    const spare = Math.round(3 * ammoFor(d) * byLevel(d, [0.5, 0.6, 0.65, 0.5, 0.3]));
+    return [Math.round(kills * 0.95) + Math.ceil(cities * 0.75) * CITY_POINTS, kills + cities * CITY_POINTS + spare * AMMO_POINTS];
   },
-  par: (d) => byLevel(d, [36, 39, 42, 45, 48]),
+  par: (d) => byLevel(d, [27, 30, 33, 36, 37]),
   pad: () => ({ left: 'dpad', right: [btn(' ', 'fire', L('Fire', 'Tirer'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s));
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     const held = new Set<string>();
@@ -151,6 +201,7 @@ export const skyguard: GameDef = {
       ctx.status(
         [
           P(incoming(s), ['missile left', 'missiles left'], ['missile restant', 'missiles restants']),
+          holdFor(s.d) > 1 ? L(`${citiesLeft(s)} cities, keep ${holdFor(s.d)}`, `${citiesLeft(s)} villes, gardez-en ${holdFor(s.d)}`) : '',
           P(ammoLeft(s), ['interceptor', 'interceptors'], ['intercepteur', 'intercepteurs']),
           s.streak > 1 ? L(`streak ${s.streak}`, `série ${s.streak}`) : '',
         ]
@@ -235,7 +286,29 @@ export const skyguard: GameDef = {
 
       // Missiles: a trail fading back to where they came in, a glowing head (a diamond if it will split).
       g.lineCap = 'round';
+      // Under fog, nothing shows above the cloud deck.
+      g.save();
+      if (s.fog) {
+        g.beginPath();
+        g.rect(0, s.fog, W, H - s.fog);
+        g.clip();
+      }
       for (const m of s.missiles) {
+        if (m.gap) {
+          drawBomber(arena, g, m);
+          continue;
+        }
+        if (m.boost) {
+          // A booster's sprint mark: a short dotted tick at the height where it will dive.
+          g.strokeStyle = alpha(c.bad, 0.55);
+          g.lineWidth = 1.2;
+          g.setLineDash([2, 3]);
+          g.beginPath();
+          g.moveTo(m.x - 9 + (m.tx - m.x) * ((m.boost - m.y) / (m.ty - m.y)), m.boost);
+          g.lineTo(m.x + 9 + (m.tx - m.x) * ((m.boost - m.y) / (m.ty - m.y)), m.boost);
+          g.stroke();
+          g.setLineDash([]);
+        }
         const tail = g.createLinearGradient(m.x0, m.y0, m.x, m.y);
         tail.addColorStop(0, alpha(c.bad, 0));
         tail.addColorStop(1, c.bad);
@@ -276,7 +349,10 @@ export const skyguard: GameDef = {
           g.stroke();
         }
       }
-      for (const cr of s.crates) if (cr.t <= s.clock) drawCrate(g, cr.x, cr.y);
+      g.restore();
+      if (s.fog) drawFog(arena, g, s.fog);
+      if (s.wind) drawWind(arena, g, s.wind);
+      for (const cr of s.crates) if (cr.t <= s.clock) drawCrate(arena, g, cr.x, cr.y);
       g.lineCap = 'butt';
       // Interceptors: a dashed trail and a mark where they'll burst.
       g.setLineDash([3, 3]);
@@ -348,47 +424,6 @@ export const skyguard: GameDef = {
       }
       drawStreak(g);
       arena.overlay(g);
-    }
-
-    /** A weaving missile's trail: its wavy path from where it came in. */
-    function traceWeave(g: CanvasRenderingContext2D, m: Missile) {
-      const n = 14;
-      for (let i = 1; i < n; i++) {
-        const py = m.y0 + (m.py - m.y0) * (i / n);
-        g.lineTo(m.x0 + (m.px - m.x0) * (i / n) + weave(m, (m.age * i) / n, py), py);
-      }
-    }
-
-    /** A supply crate under its parachute, swinging a little. */
-    function drawCrate(g: CanvasRenderingContext2D, x: number, y: number) {
-      const c = arena.colors;
-      g.save();
-      g.translate(x, y);
-      g.rotate(Math.sin(arena.time * 2.2 + x) * 0.15);
-      g.strokeStyle = c.fg;
-      g.lineWidth = 0.9;
-      g.beginPath();
-      g.moveTo(-CRATE_R + 1, -2);
-      g.lineTo(-13, -16);
-      g.moveTo(CRATE_R - 1, -2);
-      g.lineTo(13, -16);
-      g.stroke();
-      g.fillStyle = c.paper;
-      g.strokeStyle = c.ink;
-      g.lineWidth = arena.lw * 0.7;
-      g.beginPath();
-      g.arc(0, -16, 14, Math.PI, 0);
-      g.closePath();
-      g.fill();
-      g.stroke();
-      arena.box(g, -CRATE_R + 2, -CRATE_R / 2 - 1, (CRATE_R - 2) * 2, CRATE_R + 1, c.good, 2);
-      g.fillStyle = arena.tone(c.good).edge;
-      g.font = `900 9px ${arena.family}`;
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      g.fillText('+', 0, 0.5);
-      g.textBaseline = 'alphabetic';
-      g.restore();
     }
 
     /** Streak meter along the top (fills to the next milestone), and timers for the powers running. */
@@ -486,6 +521,10 @@ export const skyguard: GameDef = {
             if (b) comboPop(fx, b.x, b.y - 26, s.streak, c.accent);
           }
         }
+        for (const k of ev.drops) {
+          fx.burst(k.x, k.y + 6, c.muted, 3, 40, 2, 0.3, 'dot', 60);
+          sfx('shoot', { vol: 0.4, pitch: -4 });
+        }
         for (const k of ev.cracked) {
           fx.burst(k.x, k.y, c.muted, 8, 90, 2.5, 0.4, 'square', 120);
           fx.text(k.x, k.y - 14, L('Armour!', 'Blindé!'), c.muted, 10, 0.6);
@@ -521,14 +560,24 @@ export const skyguard: GameDef = {
         }
         if (ev.impacts.length) {
           sfx('boom');
-          if (ev.impacts.some((i) => i.wrecked)) haptic(30);
+          if (ev.impacts.some((i) => i.wrecked)) {
+            haptic(30);
+            if (!ev.over && holdFor(s.d) > 1 && citiesLeft(s) === holdFor(s.d))
+              fx.strip(
+                L('No city to spare!', 'Plus de ville en trop!'),
+                c.bad,
+                L('Lose one more and it’s over', 'Une de moins et c’est fini'),
+              );
+          }
         }
         if (ev.killed || ev.cleared) ctx.score(s.score);
         if (ev.killed || ev.impacts.length || ev.crates.length || ev.tier || ev.broke || incoming(s) !== before) status();
         if (ev.cleared || ev.over) {
           ended = true;
-          if (ev.cleared)
+          if (ev.cleared) {
             for (const ct of s.cities) if (ct.alive) fx.burst(ct.x, GROUND_Y - 30, c.p[(ct.x | 0) % 5], 8, 160, 3.5, 0.9, 'square', 200);
+          } else if (holdFor(s.d) > 1)
+            fx.banner(L('Too few cities!', 'Pas assez de villes!'), c.bad, L(`${holdFor(s.d)} needed`, `Il en fallait ${holdFor(s.d)}`));
           fx.flash(ev.cleared ? c.good : c.bad, 0.2, 0.5);
           arena.linger(1.4);
         }

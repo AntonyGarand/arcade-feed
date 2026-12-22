@@ -1,13 +1,14 @@
 import './style.css';
 import { L, P } from '../../core/i18n';
 import { btn, leftRight } from '../../core/pad';
-import type { GameDef } from '../../core/types';
+import { byLevel, type GameDef } from '../../core/types';
 import { Arena, type Trace } from '../../kits/arena/arena';
 import { mix } from '../../kits/arena/color';
-import { gestures } from '../../kits/gesture/gesture';
+import { gestures, LeftRight } from '../../kits/gesture/gesture';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { haptic, sfx } from '../../kits/sound/sound';
 import { glyphPath } from '../../kits/glyph/glyph';
+import { variantOf } from './names';
 import {
   BLOCK,
   BOSS_HH,
@@ -15,6 +16,7 @@ import {
   BOSS_Y,
   CANNON_HW,
   CANNON_Y,
+  COMBO_PAY,
   COMBO_TIERS,
   createLevel,
   CRITTER_R,
@@ -24,12 +26,14 @@ import {
   LAND_Y,
   LIFE_BONUS,
   leftCount,
-  LIVES,
+  livesFor,
+  MINI_R,
   parFor,
   RAPID_S,
   shieldCell,
   SHIELD_COLS,
   SHIELD_Y,
+  shieldUp,
   SHOT_HL,
   SHOT_HW,
   SPREAD_S,
@@ -37,33 +41,8 @@ import {
   TIME_POINTS,
   W,
   type Critter,
-  type KindId,
   type Power,
 } from './rules';
-
-/** What each kind of formation is called on the start gate. */
-const KIND_NAMES: Record<KindId, () => [name: string, blurb: string]> = {
-  block: () => [
-    L('Classic block', 'Bloc classique'),
-    L('Rows and rows of critters, marching in step.', 'Des rangées de bestioles qui marchent au pas.'),
-  ],
-  wedge: () => [
-    L('Wedge', 'Pointe de flèche'),
-    L('An arrowhead: its point lands first.', 'Une pointe de flèche : sa pointe atterrit en premier.'),
-  ],
-  armour: () => [
-    L('Armoured front', 'Front blindé'),
-    L('Helmeted critters take two hits.', 'Les bestioles casquées encaissent deux coups.'),
-  ],
-  swoop: () => [
-    L('Divers', 'Plongeurs'),
-    L('Winged critters swoop down at your cannon.', 'Des bestioles ailées plongent sur votre canon.'),
-  ],
-  mothership: () => [
-    L('Mothership', 'Vaisseau mère'),
-    L('A mothership guards the formation: shoot it down.', 'Un vaisseau mère garde la formation : abattez-le.'),
-  ],
-};
 
 const POWER_NAMES: Record<Power, () => string> = {
   rapid: () => L('Rapid fire!', 'Tir rapide!'),
@@ -96,12 +75,12 @@ export const formation: GameDef = {
         'Les bestioles ripostent. Un coup coûte un cœur; les abris bloquent les tirs des deux côtés jusqu’à s’effriter.',
       ),
       L(
-        'Each card deals a kind: a block, a wedge, an armoured front, divers or a mothership to shoot down too.',
-        'Chaque carte a son genre : un bloc, une pointe, un front blindé, des plongeurs ou un vaisseau mère à abattre aussi.',
+        'Each card deals a kind: a block, a wedge, a hand-made shape, armour, divers, splitters, a shield wall, snipers, reserves or a mothership. Expert and Master add a twist.',
+        'Chaque carte a son genre : un bloc, une pointe, une forme dessinée, des casques, des plongeurs, des scindeurs, un mur de boucliers, des tireurs, des renforts ou un vaisseau mère. Expert et Maître ajoutent une variante.',
       ),
       L(
-        'Helmeted critters take two hits. Winged ones swoop at the cannon: dodge them or shoot them for double points.',
-        'Les bestioles casquées encaissent deux coups. Les ailées plongent sur le canon : esquivez-les ou abattez-les pour le double des points.',
+        'Helmeted critters take two hits. Winged ones swoop at the cannon: dodge them or shoot them for double points. Split ones burst into two diving minis; shields turn shots away while lit.',
+        'Les bestioles casquées encaissent deux coups. Les ailées plongent sur le canon : esquivez-les ou abattez-les pour le double des points. Les fendues éclatent en deux petites plongeuses; les boucliers allumés renvoient vos tirs.',
       ),
       L(
         'Touch and drag anywhere to slide the cannon; it fires while your finger is down.',
@@ -118,6 +97,10 @@ export const formation: GameDef = {
         `Touchez ${COMBO_TIERS[0]}, ${COMBO_TIERS[1]}, ${COMBO_TIERS[2]} puis ${COMBO_TIERS[3]} fois coup sur coup, sans être touché, pour le tir rapide, le tir triple, un bouclier, puis une bombe intelligente.`,
       ),
       L(
+        `Each combo milestone also pays ${COMBO_PAY * 100}% more per critter; a shot on a lit shield is wasted.`,
+        `Chaque palier de combo paie aussi ${COMBO_PAY * 100} % de plus par bestiole; un tir sur un bouclier allumé est perdu.`,
+      ),
+      L(
         'Only a shot or two of yours can fly at once: make them count. Your shot cancels one of theirs.',
         'Seulement un ou deux de vos tirs volent à la fois : visez bien. Votre tir annule un des leurs.',
       ),
@@ -132,20 +115,21 @@ export const formation: GameDef = {
     ],
   }),
   stars: (d) => {
-    // Two: lose up to two hearts at a fair pace. Three: fast and without a scratch (one heart at Expert+).
+    // On top of every heart kept: two needs some combo pay and time to spare; three a fast run that holds
+    // the combo at its top milestones (about half of a perfect bot's runs).
     const base = formationPoints(d);
-    const par = parFor(d);
+    const hearts = livesFor(d) * LIFE_BONUS;
     return [
-      base + LIFE_BONUS + Math.round(par * 0.2) * TIME_POINTS,
-      base + (d >= 4 ? 2 : 3) * LIFE_BONUS + Math.round(par * 0.5) * TIME_POINTS,
+      Math.round(base * byLevel(d, [1.05, 1.2, 1.3, 1.3, 1.35])) + hearts,
+      Math.round(base * byLevel(d, [1.55, 1.7, 1.8, 1.8, 1.85])) + hearts,
     ];
   },
   par: (d) => parFor(d),
   pad: () => ({ left: leftRight(), right: [btn(' ', 'fire', L('Fire', 'Tirer'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s));
+    const lr = new LeftRight();
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     let offset = 0;
@@ -174,15 +158,61 @@ export const formation: GameDef = {
           .join(' · '),
       );
 
-    /** A critter: its glyph as a faceted body, antennae and legs that swap with each march tick, two eyes. */
-    function critter(g: CanvasRenderingContext2D, x: number, y0: number, kc: Critter) {
+    /** A critter, scaled down for a mini; then its extras: a split seam, a sniper's red eye, a raised shield. */
+    function critter(g: CanvasRenderingContext2D, x: number, y: number, kc: Critter) {
+      const c = arena.colors;
+      if (kc.type === 'mini') {
+        const k = MINI_R / CRITTER_R;
+        g.save();
+        g.translate(x, y);
+        g.scale(k, k);
+        body(g, 0, 0, kc);
+        g.restore();
+      } else body(g, x, y, kc);
+      if (kc.type === 'splitter') {
+        g.strokeStyle = c.coal;
+        g.lineWidth = arena.lw * 0.7;
+        g.setLineDash([2, 2]);
+        g.beginPath();
+        g.moveTo(x, y - CRITTER_R);
+        g.lineTo(x, y + CRITTER_R);
+        g.stroke();
+        g.setLineDash([]);
+      }
+      if (kc.type === 'sniper') {
+        // A scope over one eye.
+        g.strokeStyle = c.bad;
+        g.lineWidth = arena.lw * 0.7;
+        g.beginPath();
+        g.arc(x + 3.3, y - 0.5, 3.6, 0, Math.PI * 2);
+        g.moveTo(x + 3.3, y - 5);
+        g.lineTo(x + 3.3, y + 4);
+        g.stroke();
+      }
+      if (kc.type === 'shielded') {
+        const up = shieldUp(s, kc);
+        // Lit: a bright arc under it; down: a faint dashed one, about to come back.
+        g.strokeStyle = up ? c.p[4] : c.muted;
+        g.globalAlpha = up ? 0.95 : 0.45;
+        g.lineWidth = arena.lw * (up ? 1.4 : 0.6);
+        if (!up) g.setLineDash([2, 3]);
+        g.beginPath();
+        g.arc(x, y - 2, CRITTER_R + 3, Math.PI * 0.15, Math.PI * 0.85);
+        g.stroke();
+        g.setLineDash([]);
+        g.globalAlpha = 1;
+      }
+    }
+
+    /** A critter's body: its glyph as a faceted body, antennae and legs that swap with each march tick, two eyes. */
+    function body(g: CanvasRenderingContext2D, x: number, y0: number, kc: Critter) {
       const c = arena.colors;
       const k = kc.k;
       const fill = c.p[k];
       const t = arena.tone(fill);
       const hop = kc.dive ? 0 : s.pose ? -1 : 0;
       const y = y0 + hop;
-      if (kc.type === 'diver') {
+      if (kc.type === 'diver' || kc.type === 'mini') {
         // Wings: they flap while diving.
         const flap = kc.dive ? Math.sin(arena.time * 22) * 3 : 0;
         g.fillStyle = t.hi;
@@ -466,7 +496,7 @@ export const formation: GameDef = {
     });
 
     ctx.score(0);
-    ctx.lives(s.lives, LIVES);
+    ctx.lives(s.lives, s.maxLives);
     status();
     return {
       draw,
@@ -558,8 +588,10 @@ export const formation: GameDef = {
           fx.burst(s.px, CANNON_Y - 6, c.good, 10, 120, 2.5, 0.4, 'spark', 0);
         }
         if (ev.dove) sfx('jump', { vol: 0.35, pitch: -4 });
+        if (ev.split) sfx('pop', { pitch: 8 });
+        if (ev.reserve) sfx('jump', { vol: 0.3, pitch: 4 });
         if (ev.hurt) {
-          ctx.lives(s.lives, LIVES);
+          ctx.lives(s.lives, s.maxLives);
           fx.shake(5, 0.35);
           fx.flash(c.bad, 0.3, 0.35);
         }
@@ -590,11 +622,9 @@ export const formation: GameDef = {
       onKey(e) {
         const k = e.key.toLowerCase();
         const down = e.type === 'keydown';
-        const dir = k === 'arrowleft' || k === 'a' ? -1 : k === 'arrowright' || k === 'd' ? 1 : 0;
-        if (dir) {
+        if (lr.key(e)) {
           s.target = null;
-          if (down) s.kdir = dir;
-          else if (s.kdir === dir) s.kdir = 0;
+          s.kdir = lr.dir;
           return true;
         }
         if (k === ' ' || k === 'enter' || k === 'arrowup' || k === 'w') {

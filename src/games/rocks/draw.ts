@@ -2,7 +2,8 @@
 import { L } from '../../core/i18n';
 import type { Arena } from '../../kits/arena/arena';
 import { mix } from '../../kits/arena/color';
-import { COMBO_WINDOW, CORE_R, H, MINE_R, POWER_S, SHOT_R, type State, UFO_R, type Ufo, W } from './rules';
+import { CORE_R, H, JAM_S, MINE_R, POWER_S, SHIP_R, SHOT_R, type State, UFO_R, W } from './rules';
+import type { Ufo } from './state';
 
 /** Copies of a thing near an edge, so it shows on both sides while it wraps. */
 export function ghosts(x: number, y: number, r: number): [number, number][] {
@@ -154,13 +155,29 @@ export function drawShield(g: CanvasRenderingContext2D, arena: Arena, x: number,
   g.globalAlpha = 1;
 }
 
+/** Gun heat: an arc around the ship that fills up with every miss; a dashed ring while the gun is jammed. */
+export function drawHeat(g: CanvasRenderingContext2D, arena: Arena, s: State, x: number, y: number) {
+  if (s.heat < 0.15 && s.jam <= 0) return;
+  g.strokeStyle = arena.colors.bad;
+  g.lineWidth = arena.lw;
+  g.globalAlpha = 0.85;
+  g.beginPath();
+  if (s.jam > 0) {
+    g.setLineDash([4, 4]);
+    g.arc(x, y, SHIP_R * 2.6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (s.jam / JAM_S));
+  } else g.arc(x, y, SHIP_R * 2.6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, s.heat));
+  g.stroke();
+  g.setLineDash([]);
+  g.globalAlpha = 1;
+}
+
 /** Combo meter along the top (drains with the window), and the timers of the powers running. */
 export function drawHud(g: CanvasRenderingContext2D, arena: Arena, s: State) {
   const c = arena.colors;
   if (s.combo > 1) {
     g.globalAlpha = 0.85;
     g.fillStyle = c.accent;
-    g.fillRect(0, 0, W * Math.max(0, s.comboLeft / COMBO_WINDOW), 3.5);
+    g.fillRect(0, 0, W * Math.max(0, s.comboLeft / s.window), 3.5);
     g.globalAlpha = 1;
   }
   let y = 12;
@@ -173,16 +190,67 @@ export function drawHud(g: CanvasRenderingContext2D, arena: Arena, s: State) {
   ] as const;
   for (const [left, label, col] of timers) {
     if (left <= 0) continue;
-    g.fillStyle = col;
+    g.fillStyle = c.fg;
     g.fillText(label, 6, y);
     g.globalAlpha = 0.85;
+    g.fillStyle = col;
     g.fillRect(48, y - 2, 40 * (left / POWER_S), 4);
     g.globalAlpha = 1;
     y += 11;
   }
   if (s.shield) {
-    g.fillStyle = c.good;
+    g.fillStyle = c.fg;
     g.fillText(L('SHIELD', 'BOUCLIER'), 6, y);
   }
   g.textBaseline = 'alphabetic';
+}
+
+/** Crystal: stone with a cool glassy tint. */
+export const crystal = (arena: Arena) => mix(stone(arena), arena.colors.p[4], 0.55);
+/** Seeker: stone flushed with the warning colour. */
+export const seeker = (arena: Arena) => mix(stone(arena), arena.colors.bad, 0.45);
+
+/** Facets on a crystal rock already clipped to its outline: three cuts from the centre. */
+export function crystalMarks(g: CanvasRenderingContext2D, arena: Arena, x: number, y: number, rad: number, rot: number) {
+  g.strokeStyle = arena.tone(crystal(arena)).hi;
+  g.lineWidth = Math.max(1, rad * 0.08);
+  g.beginPath();
+  for (let i = 0; i < 3; i++) {
+    const a = rot + (i * Math.PI * 2) / 3;
+    g.moveTo(x, y);
+    g.lineTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad);
+  }
+  g.stroke();
+}
+
+/** A seeker's eye, looking at the ship. */
+export function seekerEye(g: CanvasRenderingContext2D, arena: Arena, x: number, y: number, rad: number, look: number) {
+  const c = arena.colors;
+  arena.disc(g, x, y, rad * 0.38, c.paper);
+  arena.disc(g, x + Math.sin(look) * rad * 0.16, y - Math.cos(look) * rad * 0.16, rad * 0.2, c.bad);
+}
+
+/** Pips over a many-hit rock for the hits it can still take. */
+export function hpPips(g: CanvasRenderingContext2D, arena: Arena, x: number, y: number, rad: number, hp: number, max: number) {
+  const c = arena.colors;
+  for (let i = 0; i < max; i++) {
+    g.fillStyle = i < hp ? c.bad : c.muted;
+    g.fillRect(x - max * 3 + i * 6, y - rad - 7, 4.5, 3);
+  }
+}
+
+/** Storm: a pulsing warning where the next rock is about to blow in. */
+export function drawIncoming(g: CanvasRenderingContext2D, arena: Arena, s: State) {
+  const next = s.incoming[0];
+  if (!next || next.t > 1.6) return;
+  const r = next.rock;
+  g.strokeStyle = arena.colors.bad;
+  g.lineWidth = arena.lw;
+  g.globalAlpha = 0.4 + 0.4 * Math.abs(Math.sin(arena.time * 9));
+  for (const [x, y] of ghosts(r.x, r.y, 40)) {
+    g.beginPath();
+    g.arc(x, y, 12 + next.t * 14, 0, Math.PI * 2);
+    g.stroke();
+  }
+  g.globalAlpha = 1;
 }

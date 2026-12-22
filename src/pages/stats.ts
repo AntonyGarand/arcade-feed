@@ -5,6 +5,7 @@ import { LEVELS, type GameDef } from '../core/types';
 import { btn, fmtTime, h, s } from '../ui/dom';
 import { levelTag, starRow } from '../ui/result';
 import { gameArt } from '../app/art';
+import { goalsPanel } from './goals';
 
 const DAYS = 14;
 
@@ -95,7 +96,10 @@ export function renderStats(el: HTMLElement, defs: GameDef[]) {
           h('strong', null, best ?? '—'),
           h(
             'small',
-            { class: 'row-total', title: L('Stars over all levels', 'Étoiles sur tous les niveaux') },
+            {
+              class: `row-total ${starsOf(x) === LEVELS.length * 3 ? 'full' : ''}`.trim(),
+              title: L('Stars over all levels', 'Étoiles sur tous les niveaux'),
+            },
             `★ ${starsOf(x)}/${LEVELS.length * 3}`,
           ),
         ),
@@ -166,6 +170,7 @@ export function renderStats(el: HTMLElement, defs: GameDef[]) {
           ...days,
         ),
       ),
+      goalsPanel(defs),
       h('h3', null, L('By game', 'Par jeu')),
       h('div', { class: 'game-rows' }, ...rows),
       h(

@@ -1,6 +1,5 @@
-import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
-import { dealKind, type Kind } from '../../core/variety';
+import type { Kind } from '../../core/variety';
 import { Combo } from '../../kits/combo/combo';
 
 /** Playfield in world units: anchors near the top, the critter waiting on the floor. */
@@ -27,12 +26,14 @@ const G = 640;
 const LIFT = 320;
 const AIR = 0.9995;
 const FLOAT_DAMP = 0.96;
+/** Speed (world units/s) one puff of the blower adds to the sweet. */
+const PUFF_V = 170;
+/** How close to the blower a tap must land. */
+export const PUFF_TAP = 38;
 export const STAR_PTS = 100;
 export const DELIVER_PTS = 50;
 /** A sprinkle's base worth (times the chain multiplier). */
 export const SPRINKLE_PTS = 10;
-/** Sprinkles dealt along the solution path. */
-const SPRINKLES = 5;
 /** Seconds between two pickups before the chain breaks. */
 export const CHAIN_S = 1.6;
 /**
@@ -40,14 +41,14 @@ export const CHAIN_S = 1.6;
  * (the delivery counts double), then a feast (the critter's mouth grows).
  */
 export const CHAIN_TIERS = [3, 5, 8] as const;
-/** Quick-clear bonus: full within the plan's time plus a grace, then 5 points less per second. */
-export const SPEED_PTS = 50;
-const GRACE_S = 3;
-
-export const ropesFor = (d: Difficulty) => byLevel(d, [2, 3, 3, 3, 4]);
-export const spikesFor = (d: Difficulty) => byLevel(d, [0, 0, 0, 2, 3]);
-/** Wind strength (world units/s²) in a breeze level. */
-const windFor = (d: Difficulty) => byLevel(d, [110, 140, 170, 190, 210]);
+/**
+ * Quick-clear bonus, timed from the first cut (reading the level is free): full within the plan's time plus
+ * a grace, then draining. It's what tells a sure hand (★★★) from a hesitant one with every star (★★).
+ */
+export const SPEED_PTS = 100;
+/** Seconds past the plan's time before the speed bonus starts to drain, and points it loses per second. */
+const graceFor = (d: Difficulty) => byLevel(d, [1.7, 1.6, 1.6, 1.6, 1.6]);
+const decayFor = (d: Difficulty) => byLevel(d, [30, 32, 35, 38, 40]);
 
 /** The kinds of level Snip deals. */
 export const KINDS = [
@@ -55,32 +56,43 @@ export const KINDS = [
   { id: 'bubble', min: 2 },
   { id: 'breeze' },
   { id: 'pacer' },
+  { id: 'puffer', min: 2 },
   { id: 'saws', min: 3 },
+  { id: 'rail', min: 3 },
+  { id: 'blink', min: 4 },
 ] as const satisfies readonly Kind[];
 export type KindId = (typeof KINDS)[number]['id'];
-/** Static spikes and moving saws a kind deals at a level. */
-const hazardsFor = (d: Difficulty, kind: KindId): [spikes: number, saws: number] =>
-  kind === 'saws' ? [Math.max(0, spikesFor(d) - 1), d >= 5 ? 3 : 2] : [spikesFor(d), 0];
-/** Timing slack (frames, either way) every action of the plan must tolerate. */
-export const tolFor = (d: Difficulty) => byLevel(d, [9, 7, 6, 5, 4]);
+
+/** A second modifier stacked on the kind at Expert and Master. */
+export const TWISTS = ['gust', 'restless', 'tiny', 'spikes', 'saw', 'zap'] as const;
+export type TwistId = (typeof TWISTS)[number];
 
 export interface Pt {
   x: number;
   y: number;
 }
 
-/** One step of a plan: wait `wait` frames after the previous action (or the start), then cut rope `rope` (−1: pop). */
+/** One step of a plan: wait `wait` frames after the previous action (or the start), then cut rope `rope` (−1: pop, −2: puff). */
 export interface Action {
   wait: number;
   rope: number;
 }
 
-interface Anchor extends Pt {
+/** An anchor sliding on a horizontal rail once the level is live: x = bx + amp·sin(w·clock + ph). */
+interface Rail {
+  bx: number;
+  amp: number;
+  w: number;
+  ph: number;
+}
+
+export interface Anchor extends Pt {
   len: number;
+  rail?: Rail;
 }
 
 /** A pacing critter: x = cx + amp·sin(w·clock + ph). */
-interface Pace {
+export interface Pace {
   cx: number;
   amp: number;
   w: number;
@@ -88,7 +100,7 @@ interface Pace {
 }
 
 /** A saw blade sliding along a track: (bx, by) + (dx, dy)·sin(w·clock + ph). */
-interface Saw extends Pt {
+export interface Saw extends Pt {
   bx: number;
   by: number;
   dx: number;
@@ -97,19 +109,45 @@ interface Saw extends Pt {
   ph: number;
 }
 
-const sawAt = (w: Saw, t: number): Pt => {
+/** A zapper: deadly while on, harmless while off (on when sin(w·clock + ph) > 0). */
+export interface Zap extends Pt {
+  w: number;
+  ph: number;
+  on: boolean;
+}
+
+/** A blower on a side wall: a tap pushes the sweet across (dir +1: to the right). */
+interface Puff {
+  y: number;
+  dir: 1 | -1;
+}
+
+export const sawAt = (w: Saw, t: number): Pt => {
   const k = Math.sin(w.w * t + w.ph);
   return { x: w.bx + w.dx * k, y: w.by + w.dy * k };
 };
+const zapOn = (z: Zap, t: number) => Math.sin(z.w * t + z.ph) > 0;
+const railX = (r: Rail, t: number) => r.bx + r.amp * Math.sin(r.w * t + r.ph);
+/** The wall the blower sits on. */
+export const puffX = (p: Puff) => (p.dir > 0 ? 0 : W);
 
 /** Everything a level is dealt from. */
-interface Layout {
+export interface Layout {
+  d: Difficulty;
   kind: KindId;
+  twist: TwistId | null;
+  /** Id of the hand-made puzzle ('' for a generated level). */
+  puzzle: string;
   anchors: Anchor[];
   /** Sideways push on the sweet (world units/s², + is right). */
   wind: number;
   pace: Pace | null;
   saws: Saw[];
+  zaps: Zap[];
+  puff: Puff | null;
+  puffs: number;
+  /** Catch radius factor (a tiny mouth is smaller). */
+  mouth: number;
   sprinkles: Pt[];
   /** The sweet at rest under its ropes. */
   start: Pt;
@@ -128,6 +166,7 @@ export interface Rope {
   cut: boolean;
   /** Link that was cut (the anchor keeps the links before it). */
   seg: number;
+  rail: Rail | null;
   /** Chain nodes (anchor first) and their previous positions. */
   nx: number[];
   ny: number[];
@@ -143,12 +182,19 @@ interface Bubble extends Pt {
 export interface State {
   d: Difficulty;
   kind: KindId;
+  twist: TwistId | null;
+  puzzle: string;
   ropes: Rope[];
   wind: number;
   pace: Pace | null;
   saws: Saw[];
+  zaps: Zap[];
+  puff: Puff | null;
+  /** Puffs left in the blower. */
+  puffs: number;
+  mouth: number;
   sprinkles: (Pt & { got: boolean })[];
-  /** Seconds since the first cut (pacing critters and saws run on it). */
+  /** Seconds since the first action (pacing critters, saws, rails and zappers run on it). */
   clock: number;
   live: boolean;
   /** Pickups (stars and sprinkles) in a row, each within `CHAIN_S` of the last. */
@@ -170,9 +216,11 @@ export interface State {
   acc: number;
   phase: 'play' | 'won' | 'lost';
   why: '' | 'spike' | 'out';
-  /** The generator's solution, and the time (s) a quick clear takes. */
+  /** The generator's solution, and the time (s) a quick clear takes from the first cut. */
   plan: Action[];
   par: number;
+  /** Speed bonus lost per second past `par`. */
+  decay: number;
   /** Simulate the drawn chains (off in the generator). */
   chains: boolean;
 }
@@ -191,7 +239,7 @@ export interface StepEvents {
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-function build(l: Layout, chains: boolean): State {
+export function build(l: Layout, chains: boolean): State {
   const ropes = l.anchors.map((a): Rope => {
     const nx: number[] = [];
     const ny: number[] = [];
@@ -199,15 +247,21 @@ function build(l: Layout, chains: boolean): State {
       nx.push(a.x + ((l.start.x - a.x) * i) / LINKS);
       ny.push(a.y + ((l.start.y - a.y) * i) / LINKS);
     }
-    return { ax: a.x, ay: a.y, len: a.len, cut: false, seg: -1, nx, ny, ox: nx.slice(), oy: ny.slice() };
+    return { ax: a.x, ay: a.y, len: a.len, cut: false, seg: -1, rail: a.rail ?? null, nx, ny, ox: nx.slice(), oy: ny.slice() };
   });
   const s: State = {
-    d: 1,
+    d: l.d,
     kind: l.kind,
+    twist: l.twist,
+    puzzle: l.puzzle,
     ropes,
     wind: l.wind,
     pace: l.pace && { ...l.pace },
     saws: l.saws.map((w) => ({ ...w, ...sawAt(w, 0) })),
+    zaps: l.zaps.map((z) => ({ ...z, on: zapOn(z, 0) })),
+    puff: l.puff,
+    puffs: l.puffs,
+    mouth: l.mouth,
     sprinkles: l.sprinkles.map((p) => ({ ...p, got: false })),
     clock: 0,
     live: false,
@@ -228,7 +282,8 @@ function build(l: Layout, chains: boolean): State {
     phase: 'play',
     why: '',
     plan: l.plan,
-    par: l.plan.reduce((t, a) => t + a.wait, 0) / FPS + GRACE_S,
+    par: l.plan.slice(1).reduce((t, a) => t + a.wait, 0) / FPS + graceFor(l.d),
+    decay: decayFor(l.d),
     chains,
   };
   // Let the chains sag into place before the first frame.
@@ -249,6 +304,20 @@ function constrain(s: State) {
         s.y = r.ay + (dy / d) * r.len;
       }
     }
+}
+
+/** Where the sweet comes to rest under its ropes (and the wind), damped. */
+export function restPoint(s: State): Pt {
+  for (let i = 0; i < 480; i++) {
+    const vx = (s.x - s.ox) * 0.9;
+    const vy = (s.y - s.oy) * 0.9;
+    s.ox = s.x;
+    s.oy = s.y;
+    s.x += vx + s.wind * SUB * SUB;
+    s.y += vy + G * SUB * SUB;
+    constrain(s);
+  }
+  return { x: s.x, y: s.y };
 }
 
 /** One Verlet step of the drawn chains: pinned to the anchor, and to the sweet until cut. */
@@ -319,8 +388,10 @@ function sub(s: State, ev: StepEvents) {
     s.clock += SUB;
     s.chain.update(SUB);
     if (s.pace && s.critter) s.critter.x = paceX(s.pace, s.clock);
+    for (const r of s.ropes) if (r.rail) r.ax = railX(r.rail, s.clock);
   }
   for (const w of s.saws) Object.assign(w, sawAt(w, s.clock));
+  for (const z of s.zaps) z.on = zapOn(z, s.clock);
   const b = s.bubble && !s.bubble.popped ? s.bubble : null;
   const floating = !!b?.held;
   const k = floating ? FLOAT_DAMP : AIR;
@@ -358,7 +429,7 @@ function sub(s: State, ev: StepEvents) {
       s.score += SPRINKLE_PTS * s.chain.mult;
       ev.sprinkles.push(i);
     }
-  for (const sp of [...s.spikes, ...s.saws])
+  for (const sp of [...s.spikes, ...s.saws, ...s.zaps.filter((z) => z.on)])
     if (Math.hypot(s.x - sp.x, s.y - sp.y) < SPIKE_R + SWEET_R - 2) {
       s.phase = 'lost';
       s.why = 'spike';
@@ -378,12 +449,12 @@ function sub(s: State, ev: StepEvents) {
   }
 }
 
-/** How close the sweet must come to the critter's mouth (wider after a feast). */
-export const catchR = (s: State) => CATCH * (s.power >= 3 ? FEAST : 1);
+/** How close the sweet must come to the critter's mouth (smaller for a tiny mouth, wider after a feast). */
+export const catchR = (s: State) => CATCH * s.mouth * (s.power >= 3 ? FEAST : 1);
 /** The delivery's worth (double with a golden sweet). */
 const deliverPts = (s: State) => DELIVER_PTS * (s.power >= 2 ? 2 : 1);
 
-const speedBonus = (s: State) => clamp(Math.round(SPEED_PTS - 5 * Math.max(0, s.time - s.par)), 0, SPEED_PTS);
+const speedBonus = (s: State) => clamp(Math.round(SPEED_PTS - s.decay * Math.max(0, s.clock - s.par)), 0, SPEED_PTS);
 
 /** Advance by `dt` seconds in fixed sub-steps (the same path at any frame rate). */
 export function step(s: State, dt: number): StepEvents {
@@ -424,7 +495,20 @@ export function popAt(s: State, x: number, y: number): boolean {
   return true;
 }
 
-export const act = (s: State, a: Action) => (a.rope < 0 ? pop(s) : cut(s, a.rope));
+/** Puff the blower: the sweet gets a push across the field. */
+export function puff(s: State): boolean {
+  if (!s.puff || s.puffs <= 0 || s.phase !== 'play') return false;
+  s.puffs--;
+  s.live = true;
+  s.ox -= PUFF_V * s.puff.dir * SUB;
+  return true;
+}
+
+/** Puff the blower if (x, y) is a tap on it. */
+export const puffAt = (s: State, x: number, y: number): boolean =>
+  !!s.puff && Math.hypot(x - puffX(s.puff), y - s.puff.y) <= PUFF_TAP && puff(s);
+
+export const act = (s: State, a: Action) => (a.rope === -1 ? pop(s) : a.rope === -2 ? puff(s) : cut(s, a.rope));
 
 const cross = (ax: number, ay: number, bx: number, by: number, cx: number, cy: number, dx: number, dy: number): number => {
   const den = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx);
@@ -449,264 +533,4 @@ export function swipe(s: State, x0: number, y0: number, x1: number, y1: number):
     }
   }
   return out;
-}
-
-/* ---------- Generator: deal a level, solve it, and build the level around the solution. ---------- */
-
-interface Run {
-  /** Sweet position after every frame, flattened (x, y). */
-  path: number[];
-  won: boolean;
-  /** Frame each action happened on, and the frame the bubble caught the sweet (−1: never). */
-  acts: number[];
-  capture: number;
-}
-
-/** Play `plan` on a fresh copy of the layout, a frame at a time. */
-function simulate(l: Layout, plan: Action[], max = 900): Run {
-  const s = build(l, false);
-  const run: Run = { path: [], won: false, acts: [], capture: -1 };
-  let i = 0;
-  let since = 0;
-  for (let f = 0; f < max && s.phase === 'play'; f++) {
-    while (i < plan.length && since >= plan[i].wait) {
-      act(s, plan[i++]);
-      run.acts.push(f);
-      since = 0;
-    }
-    const ev = step(s, 1 / FPS);
-    since++;
-    run.path.push(s.x, s.y);
-    if (ev.captured) run.capture = f;
-  }
-  run.won = s.phase === 'won';
-  return run;
-}
-
-const blank = (kind: KindId, anchors: Anchor[], start: Pt, wind: number): Layout => ({
-  kind,
-  anchors,
-  start,
-  wind,
-  pace: null,
-  saws: [],
-  sprinkles: [],
-  bubble: null,
-  critter: NaN,
-  stars: [],
-  spikes: [],
-  plan: [],
-});
-
-/** Let the sweet come to rest under its ropes (and the wind). */
-function settle(anchors: Anchor[], p: Pt, wind: number): Pt {
-  const s = build(blank('classic', anchors, p, wind), false);
-  for (let i = 0; i < 480; i++) {
-    const vx = (s.x - s.ox) * 0.9;
-    const vy = (s.y - s.oy) * 0.9;
-    s.ox = s.x;
-    s.oy = s.y;
-    s.x += vx + wind * SUB * SUB;
-    s.y += vy + G * SUB * SUB;
-    constrain(s);
-  }
-  return { x: s.x, y: s.y };
-}
-
-/** Anchors fanned out above a resting point, ropes nearly taut. */
-function randomLayout(d: Difficulty, rng: Rng, kind: KindId): Layout | null {
-  const n = ropesFor(d);
-  const p = { x: rng.int(100, 200), y: rng.int(115, 175) };
-  const wind = kind === 'breeze' ? windFor(d) * (rng.chance(0.5) ? 1 : -1) : 0;
-  const anchors: Anchor[] = [];
-  const span = 1.35;
-  for (let i = 0; i < n; i++) {
-    const a = -span + ((i + 0.15 + rng.next() * 0.7) * 2 * span) / n;
-    const dist = rng.int(55, 140);
-    const x = Math.round(p.x + Math.sin(a) * dist);
-    const y = Math.round(p.y - Math.cos(a) * dist);
-    const len = Math.hypot(x - p.x, y - p.y) * (1 + rng.next() * 0.04);
-    if (x < 14 || x > W - 14 || y < 14 || y + len > CRIT_Y - 50) return null;
-    if (anchors.some((o) => Math.hypot(o.x - x, o.y - y) < 26)) return null;
-    anchors.push({ x, y, len });
-  }
-  anchors.sort((a, b) => a.x - b.x);
-  return blank(kind, anchors, settle(anchors, p, wind), wind);
-}
-
-/** Where (x) and when (fractional frame) the sweet first falls through the critter's height after frame `from`. */
-function landing(run: Run, from: number): { x: number; f: number } | null {
-  for (let f = Math.max(1, from); f < run.path.length / 2; f++) {
-    const y0 = run.path[f * 2 - 1];
-    const y1 = run.path[f * 2 + 1];
-    if (y0 < CRIT_Y && y1 >= CRIT_Y) {
-      const x0 = run.path[f * 2 - 2];
-      const k = (CRIT_Y - y0) / (y1 - y0);
-      return { x: x0 + (run.path[f * 2] - x0) * k, f: f - 1 + k };
-    }
-  }
-  return null;
-}
-
-/** Up to `n` points along the path from frame `from` to `to`, well apart from each other and from `avoid`. */
-function alongPath(run: Run, from: number, to: number, n: number, avoid: Pt[]): Pt[] {
-  const pts: Pt[] = [];
-  const fracs = [0.3, 0.55, 0.8, 0.42, 0.68, 0.2, 0.9, 0.12];
-  for (const f of fracs) {
-    if (pts.length >= n) break;
-    const i = Math.round(from + (to - from) * f);
-    const p = { x: run.path[i * 2], y: run.path[i * 2 + 1] };
-    if (p.x < 14 || p.x > W - 14 || p.y < 14) continue;
-    if ([...pts, ...avoid].some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 34)) continue;
-    pts.push(p);
-  }
-  return pts.sort((a, b) => a.y - b.y);
-}
-
-/** Sprinkles spread evenly in time along the path, so a run that follows it chains them with the stars. */
-function placeSprinkles(run: Run, from: number, to: number, avoid: Pt[]): Pt[] {
-  // Every spot along the way that keeps clear of the others, then an even pick among them.
-  const spots: Pt[] = [];
-  for (let i = from; i <= to; i++) {
-    const p = { x: run.path[i * 2], y: run.path[i * 2 + 1] };
-    if (p.x < 12 || p.x > W - 12 || p.y < 12) continue;
-    if ([...spots, ...avoid].some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 20)) continue;
-    spots.push(p);
-  }
-  if (spots.length <= SPRINKLES) return spots;
-  return Array.from({ length: SPRINKLES }, (_, k) => spots[Math.floor(((k + 0.5) * spots.length) / SPRINKLES)]);
-}
-
-/** Seconds since the first cut after frame `f` of a run whose first action was on frame `first`. */
-const clockAt = (f: number, first: number) => Math.max(0, f - first + 1) / FPS;
-
-/**
- * Hazards off every tested path (so the solution clears them) but close enough to punish a wrong cut.
- * Saws slide along a track, so they're checked against the path frame by frame.
- */
-function placeHazards(rng: Rng, n: number, runs: Run[], avoid: Pt[], moving: boolean): Saw[] {
-  const out: Saw[] = [];
-  const clear = SPIKE_R + SWEET_R + 10;
-  const first = runs[0].acts[0];
-  for (let t = 0; t < 160 && out.length < n; t++) {
-    const p = { x: rng.int(24, W - 24), y: rng.int(70, CRIT_Y - 40) };
-    const w: Saw = { ...p, bx: p.x, by: p.y, dx: 0, dy: 0, w: 0, ph: 0 };
-    if (moving) {
-      const a = rng.next() * Math.PI;
-      const amp = rng.int(26, 48);
-      Object.assign(w, {
-        dx: Math.cos(a) * amp,
-        dy: Math.sin(a) * amp,
-        w: (2 * Math.PI) / (2 + rng.next() * 1.5),
-        ph: rng.next() * 2 * Math.PI,
-      });
-      if ([1, -1].some((k) => p.x + k * w.dx < 14 || p.x + k * w.dx > W - 14 || p.y + k * w.dy < 50 || p.y + k * w.dy > CRIT_Y - 30))
-        continue;
-    }
-    let near = Infinity;
-    let ok = true;
-    for (const [k, r] of runs.entries())
-      for (let i = 0; i < r.path.length && ok; i += 2) {
-        const q = moving ? sawAt(w, clockAt(i / 2, first)) : p;
-        const d = Math.hypot(r.path[i] - q.x, r.path[i + 1] - q.y);
-        if (d < clear) ok = false;
-        if (k === 0) near = Math.min(near, Math.hypot(r.path[i] - p.x, r.path[i + 1] - p.y));
-      }
-    if (!ok || near > (moving ? 90 : 70)) continue;
-    if ([...out, ...avoid].some((q) => Math.hypot(q.x - p.x, q.y - p.y) < (moving ? 60 : 40))) continue;
-    out.push({ ...w, ...sawAt(w, 0) });
-  }
-  return out;
-}
-
-/** The `k`-th timing variant the generator tries (action ⌈k/2⌉ early, then late, by `tol` frames). */
-function variant(plan: Action[], k: number, tol: number): Action[] {
-  const j = Math.ceil(k / 2);
-  const sign = k % 2 ? -1 : 1;
-  return plan.map((a, i) => (i === j ? { ...a, wait: Math.max(0, a.wait + sign * tol) } : a));
-}
-
-function generate(d: Difficulty, rng: Rng, kind: KindId): Layout {
-  const [spikes, saws] = hazardsFor(d, kind);
-  for (let attempt = 0; ; attempt++) {
-    const strict = attempt < 200;
-    const tol = attempt < 120 ? tolFor(d) : attempt < 180 ? Math.ceil(tolFor(d) / 2) : 0;
-    const l = randomLayout(d, rng, kind);
-    if (!l) continue;
-    const plan: Action[] = rng.shuffle(l.anchors.map((_, i) => i)).map((rope, i) => ({ rope, wait: i ? rng.int(12, 80) : 30 }));
-    let run = simulate(l, plan);
-    const last = run.acts.at(-1) ?? 0;
-    if (kind === 'bubble') {
-      const spots: number[] = [];
-      for (let f = last + 8; f < last + 40 && f < run.path.length / 2; f++) {
-        const x = run.path[f * 2];
-        const y = run.path[f * 2 + 1];
-        if (x > 50 && x < W - 50 && y > 110 && y < 260) spots.push(f);
-      }
-      if (!spots.length) continue;
-      const f = rng.pick(spots);
-      l.bubble = { x: Math.round(run.path[f * 2]), y: Math.round(run.path[f * 2 + 1]) };
-      run = simulate(l, plan);
-      if (run.capture < 0) continue;
-      plan.push({ rope: -1, wait: run.capture - last + rng.int(25, 60) });
-      run = simulate(l, plan);
-      const popped = run.acts.at(-1) ?? 0;
-      if (run.acts.length < plan.length || run.path[popped * 2 + 1] < 60) continue;
-    }
-    const land = landing(run, run.acts.at(-1) ?? 0);
-    if (!land || land.x < 40 || land.x > W - 40) continue;
-    const x = land.x;
-    l.critter = x;
-    if (kind === 'pacer') {
-      // The critter paces the floor once the first rope is cut, and reaches the landing spot just in time.
-      const amp = rng.int(24, 44);
-      const w = (2 * Math.PI) / (3 + rng.next());
-      const ph = rng.next() * 2 * Math.PI;
-      const cx = x - amp * Math.sin(w * clockAt(land.f, run.acts[0]) + ph);
-      if (cx - amp < 40 || cx + amp > W - 40) continue;
-      l.pace = { cx, amp, w, ph };
-    }
-    const runs = [simulate(l, plan)];
-    if (!runs[0].won) continue;
-    let ok = true;
-    if (tol)
-      for (let k = 1; k < plan.length * 2 - 1 && ok; k++) {
-        const r = simulate(l, variant(plan, k, tol));
-        runs.push(r);
-        if (!r.won) ok = false;
-      }
-    if (!ok) continue;
-    // Cutting everything at once must not work: the order and the timing matter.
-    if (
-      strict &&
-      simulate(
-        l,
-        plan.filter((a) => a.rope >= 0).map((a, i) => ({ rope: a.rope, wait: i ? 0 : 30 })),
-      ).won
-    )
-      continue;
-    const mouth = { x, y: CRIT_Y };
-    const end = runs[0].path.length / 2 - 1;
-    l.stars = alongPath(runs[0], runs[0].acts[0], end, 3, [mouth, l.start]);
-    if (l.stars.length < 3 && strict) continue;
-    l.sprinkles = placeSprinkles(runs[0], runs[0].acts[0] + 4, end - 6, [mouth, l.start, ...l.stars]);
-    if (l.sprinkles.length < 3 && strict) continue;
-    const avoid = [mouth, ...l.stars, ...l.sprinkles, ...l.anchors, ...(l.bubble ? [l.bubble] : [])];
-    l.spikes = placeHazards(rng, spikes, runs, avoid, false).map((h) => ({ x: h.x, y: h.y }));
-    if (l.spikes.length < spikes && strict) continue;
-    l.saws = placeHazards(rng, saws, runs, [...avoid, ...l.spikes], true);
-    if (l.saws.length < saws && strict) continue;
-    // Saws move: make sure the solution and its slack still get through them.
-    if (l.saws.length && runs.some((_, k) => !simulate(l, k ? variant(plan, k, tol) : plan).won)) continue;
-    l.plan = plan;
-    return l;
-  }
-}
-
-/** Deal a level: anchors and ropes, then a solution played out to place the critter, stars, bubble and hazards. */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
-  const kind = kindId ?? dealKind(rng, d, KINDS).id;
-  const s = build(generate(d, rng, kind), true);
-  s.d = d;
-  return s;
 }

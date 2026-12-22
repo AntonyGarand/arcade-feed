@@ -1,6 +1,21 @@
 import { L } from '../../core/i18n';
 import type { Arena } from '../../kits/arena/arena';
-import { COMBO_WINDOW, FRENZY_S, GUARD, GUARD_S, H, LANE_X, MID, SAUCER_R, SLING, STAR_R, type State, VORTEX_R } from './table';
+import {
+  ARC,
+  COMBO_WINDOW,
+  FRENZY_S,
+  GUARD,
+  GUARD_S,
+  H,
+  LANE_X,
+  MID,
+  SAUCER_R,
+  SLING,
+  STAR_R,
+  type State,
+  VORTEX_R,
+  WIND_W,
+} from './table';
 
 /** Palette slot for the slingshots. */
 export const SLING_P = 3;
@@ -152,5 +167,58 @@ export function drawPowers(arena: Arena, g: CanvasRenderingContext2D, s: State) 
     g.globalAlpha = 0.65 + 0.35 * Math.sin(t * 10);
     g.fillText(L('FRENZY ×2', 'FRÉNÉSIE ×2'), MID, 302);
     g.globalAlpha = 1;
+  }
+}
+
+/** Rubber pins (`pinK(i)` flashes a struck one), mines (faded while re-arming) and the sideways pull's arrow. */
+export function drawHazards(arena: Arena, g: CanvasRenderingContext2D, s: State, pinK: (i: number) => number, boomK: number) {
+  const c = arena.colors;
+  const t = arena.time;
+  for (let i = 0; i < s.pins.length; i++) {
+    const p = s.pins[i];
+    const k = pinK(i);
+    if (k > 0) arena.disc(g, p.x, p.y, p.r + 3 * k, arena.tone(c.accent).glow);
+    arena.disc(g, p.x, p.y, p.r, k > 0 ? c.accent : c.ink);
+  }
+  // Mines: a spiked red ball, faded while it re-arms and blinking just before.
+  for (const m of s.mines) {
+    const armed = m.cool <= 0;
+    g.globalAlpha = armed ? 1 : m.cool < 1.2 && Math.sin(t * 20) > 0 ? 0.7 : 0.25;
+    g.strokeStyle = c.bad;
+    g.lineWidth = 1.6;
+    g.lineCap = 'round';
+    g.beginPath();
+    for (let j = 0; j < 8; j++) {
+      const a = (j * Math.PI) / 4 + t * 0.6;
+      g.moveTo(m.x + Math.cos(a) * m.r * 0.6, m.y + Math.sin(a) * m.r * 0.6);
+      g.lineTo(m.x + Math.cos(a) * (m.r + 2.5), m.y + Math.sin(a) * (m.r + 2.5));
+    }
+    g.stroke();
+    g.lineCap = 'butt';
+    arena.ball(g, m.x, m.y, m.r * (0.8 + 0.3 * boomK), c.bad, false);
+    arena.disc(g, m.x - m.r * 0.25, m.y - m.r * 0.25, m.r * 0.22, c.paper);
+    g.globalAlpha = 1;
+  }
+  // Wind or tilt: chevrons at the top of the arch, pointing with the sideways pull (more as it grows).
+  const pull = s.tilt + s.wind * Math.sin(s.t * WIND_W + s.windPh);
+  const peak = Math.abs(s.tilt) || s.wind;
+  if (peak && Math.abs(pull) > peak * 0.1) {
+    const dir = Math.sign(pull);
+    const n = Math.min(3, 1 + Math.floor((Math.abs(pull) / peak) * 2.99));
+    g.strokeStyle = c.muted;
+    g.lineWidth = 2;
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    g.globalAlpha = 0.75;
+    for (let j = 0; j < n; j++) {
+      const x = ARC.x + dir * (j * 9 - 9);
+      g.beginPath();
+      g.moveTo(x - dir * 3, 16);
+      g.lineTo(x + dir * 2, 21);
+      g.lineTo(x - dir * 3, 26);
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+    g.lineCap = 'butt';
   }
 }

@@ -16,3 +16,13 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run build
+
+  # Real drawing and layout, in the Chrome that comes with the runner.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jdx/mise-action@v3
+      - run: npm ci
+      - run: npm run e2e:smoke
+      - run: npm run e2e:fit

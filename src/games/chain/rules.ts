@@ -1,6 +1,7 @@
 import type { Rng } from '../../core/rng';
 import { byLevel, type Difficulty } from '../../core/types';
 import { dealKind, type Kind } from '../../core/variety';
+import { PACK, type Layout } from './pack';
 
 /** Playfield in world units. */
 export const W = 300;
@@ -46,32 +47,58 @@ const COIN_SLOW = 4;
 export const STREAK_TIERS = [3, 6, 10, 15, 21] as const;
 const REWARDS = ['slow', 'bomb', 'back', 'wild', 'bomb'] as const;
 export type Power = (typeof REWARDS)[number];
-/** Slow-mo: seconds, and the chain's speed while it runs. */
+/** Slow-mo: seconds, and the chain's speed while it runs (weaker at the top levels). */
 export const SLOW_S = 6;
-const SLOW_K = 0.35;
-/** Push-back: seconds, and how fast the chain rolls back. */
+const slowFor = (d: Difficulty) => byLevel(d, [0.35, 0.35, 0.45, 0.55, 0.7]);
+/** Push-back: seconds, and how fast the chain rolls back (slower at the top levels). */
 export const BACK_S = 1.6;
-const BACK_SPEED = 70;
+const backFor = (d: Difficulty) => byLevel(d, [70, 70, 60, 50, 35]);
 /** Surging chains: period (seconds) and swing of their speed around the usual. */
 const SURGE_T = 8;
 const SURGE_K = 0.8;
 
-/** The kinds of level: a plain chain, stones in it, bombs in it, a surging push, coins to shoot. */
+/**
+ * The kinds of level: a plain chain, stones, bombs, a surging push, coins to shoot, tunnels that hide
+ * the chain, frozen marbles, an outward spiral, colour-changing marbles, or a hand-made track.
+ */
 export const KINDS = [
   { id: 'classic', weight: 2 },
   { id: 'powder' },
   { id: 'gold' },
   { id: 'stones', min: 2 },
   { id: 'surge', min: 2 },
+  { id: 'tunnel', min: 2 },
+  { id: 'frozen', min: 3 },
+  { id: 'outward', min: 3 },
+  { id: 'chameleon', min: 4 },
+  { id: 'pack', weight: 2 },
 ] as const satisfies readonly Kind[];
 export type KindId = (typeof KINDS)[number]['id'];
 
-export const countFor = (d: Difficulty) => byLevel(d, [22, 30, 38, 46, 54]);
-export const coloursFor = (d: Difficulty) => byLevel(d, [3, 4, 5, 5, 6]);
+/**
+ * A second modifier stacked on the kind at Expert and Master: a quicker push, a longer chain, stones,
+ * a tunnel, a surging push, or frozen marbles.
+ */
+export const TWISTS = ['quick', 'long', 'stony', 'tunnel', 'surging', 'icy'] as const;
+export type TwistId = (typeof TWISTS)[number];
+const CLASH: Partial<Record<KindId, readonly TwistId[]>> = {
+  stones: ['stony'],
+  surge: ['surging'],
+  tunnel: ['tunnel'],
+  frozen: ['icy'],
+};
+export const twistsFor = (kind: KindId): TwistId[] => TWISTS.filter((t) => !CLASH[kind]?.includes(t));
+/** The level from which a twist is stacked on the kind. */
+export const TWIST_FROM: Difficulty = 4;
+/** Chameleons: seconds between two colour changes. */
+export const CHAMELEON_S = 3;
+
+export const countFor = (d: Difficulty) => byLevel(d, [34, 42, 54, 72, 90]);
+export const coloursFor = (d: Difficulty) => byLevel(d, [3, 4, 5, 6, 6]);
 /** Steady push of the chain, world units per second. */
-export const speedFor = (d: Difficulty) => byLevel(d, [8, 10, 12.5, 15, 17.5]);
+export const speedFor = (d: Difficulty) => byLevel(d, [8, 12.5, 18, 28, 44]);
 /** Turns of the spiral: fewer is a shorter track. */
-export const turnsFor = (d: Difficulty) => byLevel(d, [2.05, 1.9, 1.75, 1.6, 1.45]);
+export const turnsFor = (d: Difficulty) => byLevel(d, [2.05, 1.85, 1.65, 1.48, 1.35]);
 /** Share of the track the chain rolls in quickly before slowing down. */
 const introFor = (d: Difficulty) => byLevel(d, [0.3, 0.29, 0.28, 0.27, 0.26]);
 
@@ -91,6 +118,10 @@ export interface Marble {
   k: number;
   /** A bomb: blows up its neighbours when it pops. */
   bomb?: boolean;
+  /** Frozen: it can't match until a shot hits it or a run next to it pops. */
+  ice?: boolean;
+  /** A chameleon: its colour moves on every few seconds (this is its phase). */
+  cham?: number;
   /** Distance along the track (negative: still inside the mouth). */
   p: number;
   id: number;
@@ -109,8 +140,17 @@ interface Shot {
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** The stacked modifier (Expert and Master), and the hand-made track (pack kind). */
+  twist: TwistId | null;
+  layout: Layout | null;
   colours: number;
   track: Track;
+  /** Stretches of the track [from, to] under a tunnel: marbles there can't be hit. */
+  tunnels: [number, number][];
+  /** The chain's usual push (world units per second). */
+  pace: number;
+  /** The push surges (speeds up and slows down). */
+  surge: boolean;
   /** Ordered from the tail (pushed from the mouth) to the head (nearest the hole). */
   chain: Marble[];
   speed: number;
@@ -148,25 +188,8 @@ export interface State {
   rng: Rng;
 }
 
-/** A seeded spiral from the outer mouth around the shooter to the hole near it, resampled evenly. */
-function buildTrack(d: Difficulty, rng: Rng): Track {
-  const turns = turnsFor(d) * Math.PI * 2;
-  const dir = rng.chance(0.5) ? 1 : -1;
-  const a0 = rng.next() * Math.PI * 2;
-  const lobes = rng.int(2, 3);
-  const amp = 3 + rng.next() * 5;
-  const phase = rng.next() * Math.PI * 2;
-  const ay = 1.24 + rng.next() * 0.08;
-  const raw: number[] = [];
-  const n = 2400;
-  for (let i = 0; i <= n; i++) {
-    const f = i / n;
-    const th = turns * f;
-    const r = R_OUT - (R_OUT - R_IN) * f + amp * Math.sin(lobes * th + phase);
-    const a = a0 + dir * th;
-    raw.push(SHOOTER.x + Math.cos(a) * r, SHOOTER.y + Math.sin(a) * r * ay);
-  }
-  // Resample at even arc lengths.
+/** Resample a raw polyline (x, y pairs) at even arc lengths. */
+function resample(raw: number[]): Track {
   const pts = [raw[0], raw[1]];
   let want = STEP;
   let run = 0;
@@ -182,6 +205,79 @@ function buildTrack(d: Difficulty, rng: Rng): Track {
     run += seg;
   }
   return { pts, length: (pts.length / 2 - 1) * STEP };
+}
+
+/**
+ * A seeded spiral around the shooter, resampled evenly: from the outer mouth in to the hole near it,
+ * or (outward) from a mouth by the shooter out to a hole on the outside.
+ */
+function buildTrack(d: Difficulty, rng: Rng, outward = false): Track {
+  const turns = turnsFor(d) * Math.PI * 2;
+  const dir = rng.chance(0.5) ? 1 : -1;
+  const a0 = rng.next() * Math.PI * 2;
+  const lobes = rng.int(2, 3);
+  const amp = 3 + rng.next() * 5;
+  const phase = rng.next() * Math.PI * 2;
+  const ay = 1.24 + rng.next() * 0.08;
+  const raw: number[] = [];
+  const n = 2400;
+  for (let i = 0; i <= n; i++) {
+    const f = outward ? 1 - i / n : i / n;
+    const th = turns * f;
+    const r = R_OUT - (R_OUT - R_IN) * f + amp * Math.sin(lobes * th + phase);
+    const a = a0 + dir * th;
+    raw.push(SHOOTER.x + Math.cos(a) * r, SHOOTER.y + Math.sin(a) * r * ay);
+  }
+  return resample(raw);
+}
+
+/** A hand-made track: its corner points joined by straight runs, each corner rounded off. */
+function pathTrack(path: readonly [number, number][]): Track {
+  const raw: number[] = [...path[0]];
+  const line = (x0: number, y0: number, x1: number, y1: number) => {
+    const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / STEP));
+    for (let k = 1; k <= n; k++) raw.push(x0 + ((x1 - x0) * k) / n, y0 + ((y1 - y0) * k) / n);
+  };
+  let [cx, cy] = path[0];
+  for (let i = 1; i < path.length; i++) {
+    const [x, y] = path[i];
+    if (i === path.length - 1) {
+      line(cx, cy, x, y);
+      break;
+    }
+    // Stop short of the corner, then curve round it to the same distance along the next run.
+    const [nx, ny] = path[i + 1];
+    const r = Math.min(18, Math.hypot(x - cx, y - cy) / 2, Math.hypot(nx - x, ny - y) / 2);
+    const a = { x: x - ((x - cx) * r) / Math.hypot(x - cx, y - cy), y: y - ((y - cy) * r) / Math.hypot(x - cx, y - cy) };
+    const b = { x: x + ((nx - x) * r) / Math.hypot(nx - x, ny - y), y: y + ((ny - y) * r) / Math.hypot(nx - x, ny - y) };
+    line(cx, cy, a.x, a.y);
+    for (let k = 1; k <= 8; k++) {
+      const t = k / 8;
+      raw.push((1 - t) ** 2 * a.x + 2 * (1 - t) * t * x + t * t * b.x, (1 - t) ** 2 * a.y + 2 * (1 - t) * t * y + t * t * b.y);
+    }
+    [cx, cy] = [b.x, b.y];
+  }
+  return resample(raw);
+}
+
+/** One or two tunnels over the middle stretch of the track, apart from each other. */
+function digTunnels(track: Track, n: number, rng: Rng): [number, number][] {
+  const out: [number, number][] = [];
+  const L0 = track.length;
+  for (let k = 0; k < n; k++) {
+    const from = L0 * (0.3 + (0.45 * k) / n) + rng.int(0, 40);
+    out.push([from, from + rng.int(80, 120)]);
+  }
+  return out;
+}
+
+/** Hand-made tracks dealt at level `d`. */
+export const packAt = (d: Difficulty) => PACK.filter((p) => d >= p.min && d <= p.max);
+
+/** Options for tests: force the twist (null: none) or the hand-made track. */
+interface Deal {
+  twist?: TwistId | null | undefined;
+  layout?: string;
 }
 
 /** The point `p` along the track (clamped to its ends). */
@@ -230,11 +326,14 @@ const pickColour = (s: State) => {
   return left.length ? s.rng.pick(left) : 0;
 };
 
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, deal: Deal = {}): State {
   const kind = kindId ?? dealKind(rng, d, KINDS).id;
+  const tracks = packAt(d);
+  const layout = kind === 'pack' ? (PACK.find((p) => p.id === deal.layout) ?? (tracks.length ? rng.pick(tracks) : PACK[0])) : null;
+  const twist = deal.twist !== undefined ? deal.twist : d >= TWIST_FROM ? rng.pick(twistsFor(kind)) : null;
   const colours = coloursFor(d);
-  const track = buildTrack(d, rng);
-  const n = countFor(d);
+  const track = layout ? pathTrack(layout.path) : buildTrack(d, rng, kind === 'outward');
+  const n = countFor(d) + (twist === 'long' ? 8 : 0);
   const kinds: number[] = [];
   let prev = -1;
   while (kinds.length < n) {
@@ -247,7 +346,7 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
   // The head starts at the mouth, the rest queued behind it.
   const chain: Marble[] = kinds.map((k, i) => ({ k, p: -(n - 1 - i) * D, id: i }));
   // Stones replace marbles here and there (never two side by side, never at the head).
-  const stones = kind === 'stones' ? Math.round(n / 7) : 0;
+  const stones = kind === 'stones' ? Math.round(n / 7) : twist === 'stony' ? Math.round(n / 10) : 0;
   for (let placed = 0, tries = 0; placed < stones && tries < 200; tries++) {
     const i = rng.int(1, n - 3);
     if ([i - 1, i, i + 1].some((j) => chain[j].k === STONE)) continue;
@@ -255,14 +354,27 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
     placed++;
   }
   // Bombs: lots in a powder keg, a couple from level 3 in a classic chain.
-  const bombs = kind === 'powder' ? Math.round(n / 6) : kind === 'classic' && d >= 3 ? 2 : 0;
+  const bombs = kind === 'powder' ? Math.round(n / 8) : kind === 'classic' && d >= 3 ? 2 : 0;
   const plain = rng.shuffle(chain.filter((m) => m.k !== STONE));
   for (let i = 0; i < bombs && plain.length; i++) plain.pop()!.bomb = true;
+  // Frozen marbles (never at the head) and chameleons, among the plain ones left.
+  const ice = kind === 'frozen' ? Math.round(n / 5) : twist === 'icy' ? Math.round(n / 9) : 0;
+  for (let i = 0; i < ice && plain.length; i++) {
+    const m = plain.pop()!;
+    if (m !== chain.at(-1)) m.ice = true;
+  }
+  const chams = kind === 'chameleon' ? Math.round(n / 7) : 0;
+  for (let i = 0; i < chams && plain.length; i++) plain.pop()!.cham = rng.next() * CHAMELEON_S;
   const s: State = {
     d,
     kind,
+    twist,
+    layout,
     colours,
     track,
+    tunnels: kind === 'tunnel' ? digTunnels(track, 2, rng) : twist === 'tunnel' ? digTunnels(track, 1, rng) : [],
+    pace: speedFor(d) * (twist === 'quick' ? 1.12 : 1),
+    surge: kind === 'surge' || twist === 'surging',
     chain,
     speed: speedFor(d),
     intro: track.length * introFor(d),
@@ -296,8 +408,8 @@ const head = (s: State) => s.chain.at(-1)?.p ?? 0;
 /** Share of the track the head has covered (0 at the mouth, 1 at the hole). */
 export const progress = (s: State) => Math.max(0, Math.min(1, head(s) / s.track.length));
 const touching = (a: Marble, b: Marble) => b.p - a.p <= TOUCH;
-/** On screen (out of the mouth, not yet in the hole): only these can be hit. */
-const visible = (s: State, m: Marble) => m.p >= 0 && m.p <= s.track.length;
+/** On screen (out of the mouth, not yet in the hole, not in a tunnel): only these can be hit. */
+export const visible = (s: State, m: Marble) => m.p >= 0 && m.p <= s.track.length && !s.tunnels.some(([a, b]) => m.p > a && m.p < b);
 
 /** Aim at a point (pointer). */
 export function aimAt(s: State, x: number, y: number) {
@@ -385,9 +497,10 @@ export function groupAt(chain: readonly Marble[], i: number): [number, number] {
   const k = chain[i].k;
   let lo = i;
   let hi = i;
-  if (k === STONE) return [lo, hi];
-  while (lo > 0 && chain[lo - 1].k === k && touching(chain[lo - 1], chain[lo])) lo--;
-  while (hi < chain.length - 1 && chain[hi + 1].k === k && touching(chain[hi], chain[hi + 1])) hi++;
+  if (k === STONE || chain[i].ice) return [lo, hi];
+  const same = (m: Marble) => m.k === k && !m.ice;
+  while (lo > 0 && same(chain[lo - 1]) && touching(chain[lo - 1], chain[lo])) lo--;
+  while (hi < chain.length - 1 && same(chain[hi + 1]) && touching(chain[hi], chain[hi + 1])) hi++;
   return [lo, hi];
 }
 
@@ -434,7 +547,9 @@ function remove(s: State, from: number, to: number, ev: Events, blasted: Point[]
         grew = true;
       }
   }
-  // Stones right next to the pop crumble.
+  // Frozen marbles right next to the pop thaw; stones crumble.
+  if (lo > 0 && touching(c[lo - 1], c[lo])) delete c[lo - 1].ice;
+  if (hi < c.length - 1 && touching(c[hi], c[hi + 1])) delete c[hi + 1].ice;
   if (lo > 0 && c[lo - 1].k === STONE && touching(c[lo - 1], c[lo])) lo--;
   if (hi < c.length - 1 && c[hi + 1].k === STONE && touching(c[hi], c[hi + 1])) hi++;
   const gone = c.splice(lo, hi - lo + 1);
@@ -466,7 +581,7 @@ export function grant(s: State, p: Power) {
   else if (p === 'back') {
     s.back = BACK_S;
     // Don't let the quick roll-in undo it.
-    s.intro = Math.min(s.intro, head(s) - BACK_S * BACK_SPEED - D);
+    s.intro = Math.min(s.intro, head(s) - BACK_S * backFor(s.d) - D);
   } else s.power = p;
 }
 
@@ -486,6 +601,8 @@ function wildColour(s: State, at: number): number {
 
 /** Settle a shot in the chain next to marble `j`, popping its run if it makes 3. */
 export function land(s: State, j: number, after: boolean, k: number, x: number, y: number, ev: Events, power: Shot['power'] = null) {
+  // A shot that hits a frozen marble cracks its ice.
+  delete s.chain[j].ice;
   const i = insert(s, j, after, k);
   ev.landed = { id: s.chain[i].id, x, y, k };
   s.combo = 0;
@@ -504,10 +621,10 @@ function roll(s: State, dt: number, ev: Events) {
   if (!c.length) return;
   // Fast while the head is short of the intro mark (at the start, or after a big clear), easing in.
   const short = s.intro - head(s);
-  let v = speedFor(s.d);
-  if (s.kind === 'surge') v *= 1 + SURGE_K * Math.sin((s.t / SURGE_T) * Math.PI * 2);
-  if (s.slow > 0) v *= SLOW_K;
-  s.speed = s.back > 0 ? -BACK_SPEED : short > 0 ? v + (INTRO_SPEED - v) * Math.max(0.12, Math.min(1, short / 90)) : v;
+  let v = s.pace;
+  if (s.surge) v *= 1 + SURGE_K * Math.sin((s.t / SURGE_T) * Math.PI * 2);
+  if (s.slow > 0) v *= slowFor(s.d);
+  s.speed = s.back > 0 ? -backFor(s.d) : short > 0 ? v + (INTRO_SPEED - v) * Math.max(0.12, Math.min(1, short / 90)) : v;
   const gaps = new Set<number>();
   for (let i = 0; i + 1 < c.length; i++) if (!touching(c[i], c[i + 1])) gaps.add(c[i].id);
   let i = 0;
@@ -545,6 +662,10 @@ function reload(s: State) {
 export function step(s: State, dt: number): Events {
   const ev: Events = { landed: null, missed: null, pops: [], coins: [], tier: 0, unlocked: null, won: false, lost: false, bonus: 0 };
   if (s.over) return ev;
+  // Chameleons move on to the next colour on their beat.
+  for (const m of s.chain)
+    if (m.cham != null && Math.floor((s.t + dt + m.cham) / CHAMELEON_S) > Math.floor((s.t + m.cham) / CHAMELEON_S))
+      m.k = (m.k + 1) % s.colours;
   s.t += dt;
   s.slow = Math.max(0, s.slow - dt);
   s.back = Math.max(0, s.back - dt);

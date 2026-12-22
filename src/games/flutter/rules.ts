@@ -1,34 +1,38 @@
 import type { Rng } from '../../core/rng';
-import { byLevel, type Difficulty } from '../../core/types';
-import { dealKind, type Kind } from '../../core/variety';
+import type { Difficulty } from '../../core/types';
+import { dealKind } from '../../core/variety';
+import {
+  BIRD_R,
+  type Bird,
+  breath,
+  buildCourse,
+  COIN_R,
+  COL_W,
+  type Column,
+  type Draft,
+  dealTwist,
+  FLAP,
+  FLYER_R,
+  FX,
+  GRAVITY,
+  GROUND,
+  KINDS,
+  type KindId,
+  livesFor,
+  MID,
+  openings,
+  PICKUP_R,
+  type Pickup,
+  RUSH_K,
+  type Span,
+  TRAIL,
+  type TwistId,
+} from './course';
 
-/** Playfield in world units (the canvas scales it to the card). */
-export const W = 300;
-export const H = 400;
-/** Top of the ground strip: touching it is a hit. */
-export const GROUND = H - 26;
-/** The flyer stays at this x; the columns scroll past it. */
-export const FX = 84;
-export const FLYER_R = 10;
-export const COL_W = 46;
-export const PICKUP_R = 8;
-export const COIN_R = 5;
-export const BIRD_R = 9;
-const GRAVITY = 900;
-/** Upward speed a flap sets. */
-const FLAP = 270;
-/** Slowest sustained climb we count on (a flap every ~0.2 s), for fair gap placement. */
-const CLIMB = 160;
 const INVULNERABLE_S = 1.6;
-/** Columns keep this far from the ceiling and the ground. */
-const EDGE = 34;
-/** The first column starts this far right of the flyer (a calm start). */
-const LEAD = 270;
 
 export const GATE_POINTS = 10;
 export const PICKUP_POINTS = 25;
-/** Coins in one trail; a whole trail is worth one star. */
-export const TRAIL = 5;
 export const COIN_POINTS = PICKUP_POINTS / TRAIL;
 export const LIFE_BONUS = 50;
 
@@ -46,87 +50,20 @@ const SLOW_K = 0.6;
 /** A pass this close to the gap's centre (fraction of the gap) is perfect and counts double. */
 const PERFECT = 0.16;
 
-/** Gates to pass. */
-export const gatesFor = (d: Difficulty) => byLevel(d, [12, 16, 20, 24, 28]);
-/** Opening height of each gap. */
-export const gapFor = (d: Difficulty) => byLevel(d, [150, 136, 122, 110, 100]);
-/** Scroll speed, world units per second. */
-export const speedFor = (d: Difficulty) => byLevel(d, [105, 115, 127, 139, 150]);
-/** Most a gap's centre moves from one column to the next. */
-export const swingFor = (d: Difficulty) => byLevel(d, [50, 80, 105, 125, 145]);
-/** Distance from one column to the next. */
-export const spacingFor = (d: Difficulty) => byLevel(d, [210, 200, 190, 182, 176]);
-export const livesFor = (d: Difficulty) => byLevel(d, [3, 3, 2, 2, 1]);
-/** Bonus stars (or coin trails) on offer (one in every third gap or so). */
-export const pickupsFor = (d: Difficulty) => Math.floor(gatesFor(d) / 3);
-
-/** The kinds of flight a level can deal. */
-export const KINDS = [
-  { id: 'meadow', weight: 2 },
-  { id: 'trails' },
-  { id: 'cave' },
-  { id: 'sliding', min: 2 },
-  { id: 'windy', min: 2 },
-  { id: 'flock', min: 3 },
-] as const satisfies readonly Kind[];
-export type KindId = (typeof KINDS)[number]['id'];
-
-interface Column {
-  /** Left edge, in track units (screen x = x - dist). */
-  x: number;
-  /** Centre of the opening right now. */
-  gy: number;
-  /** Centre it swings around (sliding gates), and how far / at what phase. */
-  gy0: number;
-  amp: number;
-  phase: number;
-  /** Opening height of this gap. */
-  gap: number;
-  /** Furthest the flyer strayed from the centre while inside (for a perfect pass). */
-  dev: number;
-}
-
-/** A star (one in a gap) or a coin (in a trail between gaps). */
-interface Pickup {
-  /** Centre, in track units. */
-  x: number;
-  y: number;
-  coin: boolean;
-  /** Column it rides with (sliding gates), or -1, at `off` from its centre. */
-  col: number;
-  off: number;
-  taken: boolean;
-  /** Pulled in by the magnet. */
-  pulled: boolean;
-}
-
-/** An updraft (force < 0) or a downdraft between two columns. */
-interface Draft {
-  x0: number;
-  x1: number;
-  force: number;
-}
-
-/** A bird hovering between columns, bobbing up and down. */
-interface Bird {
-  x: number;
-  y0: number;
-  y: number;
-  amp: number;
-  phase: number;
-  /** Struck and scattered. */
-  gone: boolean;
-}
-
 export interface State {
   d: Difficulty;
   kind: KindId;
+  /** The twist stacked on the kind (Expert and Master), and the hand-made sequences spliced in. */
+  twist: TwistId | null;
+  chunks: string[];
   gap: number;
   speed: number;
   cols: Column[];
   pickups: Pickup[];
   drafts: Draft[];
   birds: Bird[];
+  /** Rushes of tailwind: the scroll speeds up through them. */
+  rushes: Span[];
   /** Rock walls between the columns (cave). */
   cave: boolean;
   /** Track distance scrolled so far. */
@@ -146,6 +83,8 @@ export interface State {
   got: number;
   coins: number;
   score: number;
+  /** Gates passed right through the middle. */
+  perfects: number;
   /** Clean flight in a row: gates (perfect ones count 2) and pickups since the last crash. */
   combo: number;
   best: number;
@@ -158,114 +97,31 @@ export interface State {
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-/** Deal a level: its kind, every column's gap, pickups, drafts and birds, all from the seed. */
-export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId): State {
+/** Deal a level: its kind (and twist from Expert up), then the course, all from the seed. Tests can force both. */
+export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, twistId?: TwistId | null): State {
   const kind = kindId ?? dealKind(rng, d, KINDS).id;
-  const goal = gatesFor(d);
-  const gap = gapFor(d);
-  const speed = speedFor(d);
-  const spacing = spacingFor(d);
-  const cave = kind === 'cave';
-  const sliding = kind === 'sliding';
-  // The cave's tunnel winds gently; sliding gates move, so their resting spots swing less.
-  const swing = swingFor(d) * (cave ? 0.5 : sliding ? 0.6 : 1);
-  // Time between leaving one column and entering the next: what bounds a fair change of height.
-  const free = (spacing - COL_W - 2 * FLYER_R) / speed;
-  const up = Math.min(swing, CLIMB * free + gap * 0.15);
-  const down = Math.min(swing, 0.5 * GRAVITY * free * free + gap * 0.15);
-  const cols: Column[] = [];
-  const mid = (EDGE + GROUND) / 2;
-  let gy = mid + rng.int(-20, 20);
-  for (let i = 0; i < goal; i++) {
-    // The cave narrows from roomy to tight; other kinds keep one gap height.
-    const g = cave ? Math.round(gap * (1.2 - (0.3 * i) / Math.max(1, goal - 1))) : gap;
-    const amp = sliding && i ? Math.round(g * (0.2 + rng.next() * 0.08)) : 0;
-    const lo = EDGE + g / 2 + amp;
-    const hi = GROUND - EDGE - g / 2 - amp;
-    if (i) {
-      // Swing up or down by a seeded amount; bounce off the limits so it keeps varying.
-      const go = rng.chance(0.5) ? -rng.next() * up : rng.next() * down;
-      const next = gy + go;
-      gy = next < lo || next > hi ? clamp(gy + clamp(-go * 0.6, -up, down), lo, hi) : next;
-    }
-    gy = clamp(gy, lo, hi);
-    const phase = rng.next() * Math.PI * 2;
-    cols.push({ x: FX + LEAD + i * spacing, gy: gy + amp * Math.sin(phase), gy0: gy, amp, phase, gap: g, dev: 0 });
-  }
-  const pickups: Pickup[] = [];
-  // Stars (or coin trails leading into the gap) in a seeded choice of gaps, never the first.
-  const slots = rng.shuffle(cols.slice(1).map((_, i) => i + 1)).slice(0, pickupsFor(d));
-  for (const i of slots) {
-    const c = cols[i];
-    const side = rng.chance(0.5) ? -1 : 1;
-    if (kind === 'trails') {
-      // An arc of coins from the previous gap to this one, bowed off the straight path.
-      const p = cols[i - 1];
-      const x0 = p.x + COL_W + FLYER_R;
-      const x1 = c.x + COL_W / 2;
-      const bow = side * Math.min(p.gap, c.gap) * (0.28 + rng.next() * 0.08);
-      for (let k = 0; k < TRAIL; k++) {
-        const f = (k + 0.5) / TRAIL;
-        const y = p.gy0 + (c.gy0 - p.gy0) * f + bow * Math.sin(Math.PI * f) * (k === TRAIL - 1 ? 1.6 : 1);
-        pickups.push({ x: x0 + (x1 - x0) * f, y: clamp(y, EDGE, GROUND - EDGE), coin: true, col: -1, off: 0, taken: false, pulled: false });
-      }
-    } else {
-      // Off-centre, to tempt a risk.
-      const off = side * c.gap * (0.24 + rng.next() * 0.1);
-      pickups.push({ x: c.x + COL_W / 2, y: c.gy + off, coin: false, col: i, off, taken: false, pulled: false });
-    }
-  }
-  // Windy: drafts in about two free spans out of three, lifting before a higher gap, pushing down before a lower one.
-  const drafts: Draft[] = [];
-  if (kind === 'windy')
-    for (let i = 1; i < goal; i++) {
-      if (!rng.chance(0.65)) continue;
-      const rise = cols[i].gy0 - cols[i - 1].gy0;
-      const upward = Math.abs(rise) < 15 ? rng.chance(0.5) : rise < 0;
-      const force = upward ? -(280 + rng.int(0, 100)) : 200 + rng.int(0, 100);
-      drafts.push({ x0: cols[i - 1].x + COL_W, x1: cols[i].x, force });
-    }
-  // Birds: a flock between the columns, each just off the line from one gap to the next, bobbing into it.
-  const birds: Bird[] = [];
-  if (kind === 'flock') {
-    const spans = rng.shuffle(cols.slice(2).map((_, i) => i + 2)).slice(0, Math.floor(goal / 4));
-    for (const i of spans) {
-      const a = cols[i - 1];
-      const b = cols[i];
-      const g = Math.min(a.gap, b.gap);
-      const amp = Math.round(g * 0.22);
-      const above = Math.min(a.gy0, b.gy0) - g * 0.32;
-      const below = Math.max(a.gy0, b.gy0) + g * 0.32;
-      const room = EDGE + amp + BIRD_R;
-      const y0 = above - room > GROUND - room - below ? above : below;
-      if (y0 < room || y0 > GROUND - room) continue;
-      const phase = rng.next() * Math.PI * 2;
-      birds.push({ x: (a.x + COL_W + b.x) / 2, y0, y: y0 + amp * Math.sin(phase), amp, phase, gone: false });
-    }
-  }
+  const twist = twistId !== undefined ? twistId : dealTwist(d, rng, kind);
+  const course = buildCourse(d, rng, kind, twist);
   return {
     d,
     kind,
-    gap,
-    speed,
-    cols,
-    pickups,
-    drafts,
-    birds,
-    cave,
+    twist,
+    ...course,
+    cave: kind === 'cave',
     dist: 0,
-    y: mid,
+    y: MID,
     vy: 0,
     started: false,
     time: 0,
     flight: 0,
     passed: 0,
-    goal,
+    goal: course.cols.length,
     lives: livesFor(d),
     invulnerable: 0,
     got: 0,
     coins: 0,
     score: 0,
+    perfects: 0,
     combo: 0,
     best: 0,
     tier: 0,
@@ -294,8 +150,11 @@ function hitsColumn(s: State, c: Column, y: number): boolean {
   const nx = clamp(FX, left, left + COL_W);
   if (Math.abs(nx - FX) >= FLYER_R) return false;
   const r = Math.sqrt(FLYER_R * FLYER_R - (nx - FX) ** 2) - 1;
-  return y - r < c.gy - c.gap / 2 || y + r > c.gy + c.gap / 2;
+  return !openings(c).some(([m, h]) => y - r >= m - h / 2 && y + r <= m + h / 2);
 }
+
+/** How far off the middle of the nearest opening height `y` is, as a share of its height. */
+const offCentre = (c: Column, y: number) => Math.min(...openings(c).map(([m, h]) => Math.abs(y - m) / h));
 
 /** Extra room the cave walls leave above and below the gaps between two columns. */
 const caveSlack = (c: Column) => 24 + c.gap * 0.15;
@@ -391,26 +250,32 @@ export function step(s: State, dt: number): StepEvents {
   s.time += dt;
   if (!s.started) {
     // Hover gently until the first flap.
-    s.y = (EDGE + GROUND) / 2 + Math.sin(s.time * 4) * 6;
+    s.y = MID + Math.sin(s.time * 4) * 6;
     return ev;
   }
   s.flight += dt;
   s.invulnerable = Math.max(0, s.invulnerable - dt);
   s.magnet = Math.max(0, s.magnet - dt);
   s.slow = Math.max(0, s.slow - dt);
-  s.dist += s.speed * (s.slow > 0 ? SLOW_K : 1) * dt;
+  const rush = s.rushes.some((r) => s.dist + FX >= r.x0 && s.dist + FX <= r.x1);
+  s.dist += s.speed * (s.slow > 0 ? SLOW_K : 1) * (rush ? RUSH_K : 1) * dt;
   let g = GRAVITY;
   const at = s.dist + FX;
   for (const w of s.drafts) if (at >= w.x0 && at <= w.x1) g += w.force;
+  // The mean of the speeds before and after: a flap climbs the same at any frame rate.
+  const vy = s.vy;
   s.vy = clamp(s.vy + g * dt, -FLAP * 1.2, 420);
-  s.y += s.vy * dt;
+  s.y += ((vy + s.vy) / 2) * dt;
   if (s.y < FLYER_R) {
     s.y = FLYER_R;
     s.vy = Math.max(0, s.vy);
   }
 
   // Sliding gates glide up and down; their stars ride along.
-  for (const c of s.cols) if (c.amp) c.gy = c.gy0 + c.amp * Math.sin(s.flight * 1.5 + c.phase);
+  for (const c of s.cols) {
+    if (c.amp) c.gy = c.gy0 + c.amp * Math.sin(s.flight * 1.5 + c.phase);
+    if (c.pulse) c.h = breath(c, s.flight);
+  }
   for (const b of s.birds) if (!b.gone) b.y = b.y0 + b.amp * Math.sin(s.flight * 2.6 + b.phase);
 
   for (const p of s.pickups) {
@@ -451,7 +316,7 @@ export function step(s: State, dt: number): StepEvents {
   // How far from the centre the flyer flies through each gap it's in.
   for (const c of s.cols) {
     const left = c.x - s.dist;
-    if (left < FX + FLYER_R && left + COL_W > FX - FLYER_R) c.dev = Math.max(c.dev, Math.abs(s.y - c.gy) / c.gap);
+    if (left < FX + FLYER_R && left + COL_W > FX - FLYER_R) c.dev = Math.max(c.dev, offCentre(c, s.y));
   }
 
   let hit = s.y + FLYER_R >= GROUND;
@@ -481,7 +346,8 @@ export function step(s: State, dt: number): StepEvents {
     }
     // Back into the nearest gap, safe for a moment.
     s.invulnerable = INVULNERABLE_S;
-    s.y = nextColumn(s)?.gy ?? s.y;
+    const c = nextColumn(s);
+    s.y = c ? openings(c)[0][0] : s.y;
     s.vy = -FLAP * 0.5;
   } else if (hit && s.y + FLYER_R >= GROUND) {
     // Blinking: the ground bounces you back up.
@@ -494,6 +360,7 @@ export function step(s: State, dt: number): StepEvents {
     for (let i = s.passed; i < passed; i++) {
       const perfect = s.cols[i].dev <= PERFECT;
       ev.perfect ||= perfect;
+      if (perfect && !ev.hurt) s.perfects++;
       if (!ev.hurt) addCombo(s, perfect ? 2 : 1, ev);
     }
     s.score += (passed - s.passed) * GATE_POINTS;

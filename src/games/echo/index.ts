@@ -7,19 +7,20 @@ import { gestures } from '../../kits/gesture/gesture';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { glyphPath } from '../../kits/glyph/glyph';
 import { haptic, sfx } from '../../kits/sound/sound';
-import { KIND_NAMES, POWER_NAMES } from './names';
+import { POWER_NAMES, variantOf } from './names';
 import {
   beatIndex,
   COMBO_TIERS,
   createLevel,
   ghost,
   GOLD_POINTS,
-  IDLE_S,
+  firstShown,
+  has,
+  seqOf,
   lenOf,
   lit,
   livesFor,
   maxScore,
-  multOf,
   PERFECT_POINTS,
   playback,
   press,
@@ -48,7 +49,7 @@ const TAP_S = 0.22;
 export const echo: GameDef = {
   id: 'echo',
   get name() {
-    return L('Echo', 'Écho');
+    return L('Copycat', 'À répéter');
   },
   get rules() {
     return L('Watch the pads light up, then repeat the sequence.', 'Regardez les pastilles s’allumer, puis répétez la suite.');
@@ -69,16 +70,16 @@ export const echo: GameDef = {
         'Touchez-les ensuite dans le même ordre. Chaque ronde ajoute une étape.',
       ),
       L(
-        `A wrong pad (or waiting over ${IDLE_S} s) costs a heart, and the round plays again.`,
-        `Une mauvaise pastille (ou plus de ${IDLE_S} s d’attente) coûte un cœur, et la ronde rejoue.`,
+        `A wrong pad (or waiting too long) costs a heart, and the round plays again.`,
+        `Une mauvaise pastille (ou une attente trop longue) coûte un cœur, et la ronde rejoue.`,
       ),
       L(
-        'Levels vary: quicker playbacks, answering backwards, pads that trade places, grey decoy flashes to ignore.',
-        'Les niveaux varient : lectures plus rapides, réponse à rebours, pastilles qui changent de place, leurres gris à ignorer.',
+        'Levels vary: quicker playbacks, answering backwards, pads that trade places, grey decoys to ignore, a new sequence each round, only the new step played, or the pad across the ring to tap.',
+        'Les niveaux varient : lectures plus rapides, réponse à rebours, pastilles qui changent de place, leurres gris à ignorer, nouvelle suite à chaque ronde, seule la nouvelle étape jouée, ou la pastille d’en face à toucher.',
       ),
       L(
-        `Right taps in a row unlock rewards: ${COMBO_TIERS[0]} a shield, ${COMBO_TIERS[1]} points ×2, ${COMBO_TIERS[2]} hints, ${COMBO_TIERS[3]} a slow replay, ${COMBO_TIERS[4]} a heart.`,
-        `Les bonnes touches d’affilée débloquent des primes : ${COMBO_TIERS[0]} un bouclier, ${COMBO_TIERS[1]} points ×2, ${COMBO_TIERS[2]} des indices, ${COMBO_TIERS[3]} une lecture lente, ${COMBO_TIERS[4]} un cœur.`,
+        `Right taps in a row unlock rewards: ${COMBO_TIERS[0]} a shield, ${COMBO_TIERS[1]} bonus points, ${COMBO_TIERS[2]} hints, ${COMBO_TIERS[3]} a slow replay, ${COMBO_TIERS[4]} a heart.`,
+        `Les bonnes touches d’affilée débloquent des primes : ${COMBO_TIERS[0]} un bouclier, ${COMBO_TIERS[1]} des points en prime, ${COMBO_TIERS[2]} des indices, ${COMBO_TIERS[3]} une lecture lente, ${COMBO_TIERS[4]} un cœur.`,
       ),
       L(
         'Tap a pad to press it. Keyboard: number keys 1 to 8 press the numbered pads, P to pause.',
@@ -105,8 +106,7 @@ export const echo: GameDef = {
   par: (d) => Math.round(runSeconds(d)),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
-    const [kindName, kindBlurb] = KIND_NAMES[s.kind]();
-    ctx.variant({ id: s.kind, name: kindName, blurb: kindBlurb });
+    ctx.variant(variantOf(s.kind, s.twist));
     const n = s.n;
     const max = livesFor(ctx.difficulty);
     const arena = new Arena(ctx.root, W, H, () => draw());
@@ -255,7 +255,14 @@ export const echo: GameDef = {
       if (end === 'lose') return [L('Out of hearts', 'Plus de cœurs'), c.bad];
       switch (s.phase) {
         case 'input':
-          return [s.kind === 'reverse' ? L('Your turn: backwards!', 'À vous : à rebours!') : L('Your turn!', 'À vous!'), c.fg];
+          return [
+            has(s, 'reverse')
+              ? L('Your turn: backwards!', 'À vous : à rebours!')
+              : s.kind === 'opposite'
+                ? L('Your turn: across!', 'À vous : en face!')
+                : L('Your turn!', 'À vous!'),
+            c.fg,
+          ];
         case 'good':
           return [perfect ? L('Perfect!', 'Parfait!') : L('Got it!', 'Réussi!'), c.good];
         case 'bad':
@@ -268,8 +275,8 @@ export const echo: GameDef = {
       }
     }
 
-    /** Combo rewards around the hub: a shield bubble, the ×2 badge (rounds left), the combo meter. */
-    function drawRewards(g: CanvasRenderingContext2D, good: boolean) {
+    /** Combo rewards around the hub: a shield bubble and the combo meter. */
+    function drawRewards(g: CanvasRenderingContext2D) {
       const c = arena.colors;
       if (s.shield) {
         g.strokeStyle = c.p[5];
@@ -280,24 +287,13 @@ export const echo: GameDef = {
         g.stroke();
         g.globalAlpha = 1;
       }
-      if (s.dbl > 0 && !good) {
-        const bx = MID + hubR * 0.85;
-        const by = CY - hubR * 0.85;
-        arena.disc(g, bx, by, 11, c.p[3]);
-        g.fillStyle = c.coal;
-        g.font = `900 11px ${arena.family}`;
-        g.textAlign = 'center';
-        g.textBaseline = 'middle';
-        g.fillText('×2', bx, by + 0.5);
-        for (let i = 0; i < s.dbl; i++) arena.disc(g, bx - 4 + i * 8, by + 15, 2.2, c.p[3]);
-      }
       // Combo meter: a thin bar under the prompt, filling towards the next milestone.
       const next = COMBO_TIERS[s.tier] as number | undefined;
       if (s.combo > 0 && next) {
         const prev = s.tier ? COMBO_TIERS[s.tier - 1] : 0;
         g.fillStyle = c.cellAlt;
         g.fillRect(MID - 50, 44, 100, 4);
-        g.fillStyle = multOf(s) > 1 ? c.p[3] : c.accent;
+        g.fillStyle = c.accent;
         g.fillRect(MID - 50, 44, (100 * (s.combo - prev)) / (next - prev), 4);
       }
     }
@@ -336,7 +332,7 @@ export const echo: GameDef = {
       g.fillText(`/${s.rounds}`, MID, CY + hubR * 0.5);
       g.globalAlpha = 1;
       if (s.phase === 'input' && s.t > IDLE_WARN) {
-        const left = Math.max(0, 1 - (s.t - IDLE_WARN) / (IDLE_S - IDLE_WARN));
+        const left = Math.max(0, 1 - (s.t - IDLE_WARN) / (s.idle - IDLE_WARN));
         g.strokeStyle = left < 0.4 ? c.bad : c.fg;
         g.lineWidth = arena.lw * 1.4;
         g.lineCap = 'round';
@@ -345,7 +341,7 @@ export const echo: GameDef = {
         g.stroke();
         g.lineCap = 'butt';
       }
-      drawRewards(g, good);
+      drawRewards(g);
 
       // After a slip, ring the pad you should have tapped and cross the one you did.
       if (s.phase === 'bad' && s.want >= 0) {
@@ -402,12 +398,13 @@ export const echo: GameDef = {
       const x0 = MID - ((len - 1) * gap) / 2;
       const py = H - 20;
       const bi = beatIndex(s);
-      const played = bi < 0 ? -1 : playback(s).filter((b, j) => j <= bi && !b.fake).length - 1;
-      const back = s.kind === 'reverse';
+      const first = firstShown(s);
+      const played = bi < 0 ? -1 : first + playback(s).filter((b, j) => j <= bi && !b.fake).length - 1;
+      const back = has(s, 'reverse');
       for (let i = 0; i < len; i++) {
         const x = x0 + i * gap;
         const done = good || (s.phase === 'input' && (back ? i >= len - s.pos : i < s.pos));
-        if (done) arena.ball(g, x, py, pr, c.p[TONE[taps[i] ?? s.seq[i]]], false);
+        if (done) arena.ball(g, x, py, pr, c.p[TONE[taps[i] ?? seqOf(s)[i]]], false);
         else if (i <= played) arena.ball(g, x, py, pr, c.muted, false);
         else {
           g.strokeStyle = c.muted;
@@ -491,8 +488,8 @@ export const echo: GameDef = {
       if (out === 'slip' || out === 'lose' || out === 'shield') sfx('error');
       else {
         const tone = arena.colors.p[TONE[k]];
-        taps[s.kind === 'reverse' ? lenOf(s) - at - 1 : at] = k;
-        comboPop(fx, pads[k].x, pads[k].y - padR * 0.6, s.combo, multOf(s) > 1 ? arena.colors.p[3] : arena.colors.accent);
+        taps[has(s, 'reverse') ? lenOf(s) - at - 1 : at] = k;
+        comboPop(fx, pads[k].x, pads[k].y - padR * 0.6, s.combo, arena.colors.accent);
         sfx('combo', { step: k + 1 });
         fx.ring(pads[k].x, pads[k].y, tone, padR * 0.8, padR * 1.3, 0.3, arena.lw * 1.2);
         fx.burst(pads[k].x, pads[k].y, arena.tone(tone).hi, 6, 90, 2.5, 0.35, 'dot', 0);
@@ -550,7 +547,7 @@ export const echo: GameDef = {
         } else heard = -1;
         // The last seconds of the idle clock tick.
         if (s.phase === 'input') {
-          const left = Math.ceil(IDLE_S - s.t);
+          const left = Math.ceil(s.idle - s.t);
           if (left <= 3 && left !== ticked) sfx('tick', { vol: 0.5, pitch: 4 - left });
           ticked = left;
         } else ticked = -1;
