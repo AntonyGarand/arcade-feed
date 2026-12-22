@@ -353,7 +353,7 @@ export class Fx {
     const out = f > 0.75 ? (f - 0.75) / 0.25 : 0;
     const gap = b.sub ? 0.45 : 0;
     // One line of text, shrunk if the title and what it unlocked don't fit the width.
-    let size = Math.min(w, h) * 0.05;
+    let size = Math.min(w, h) * 0.044;
     const font = (px: number, weight: number) => `${weight} ${px.toFixed(1)}px ${host.family}`;
     g.font = font(size, 900);
     let w1 = g.measureText(b.str).width;
@@ -368,7 +368,7 @@ export class Fx {
     const ph = size * 1.45;
     // Hangs from the top edge: drops in, slips back out (reduced motion: fades in place).
     const y = this.calm ? 0 : -ph * Math.max((1 - inn) ** 2, out ** 2);
-    g.globalAlpha = 0.94 * (this.calm ? inn * (1 - out) : 1);
+    g.globalAlpha = 0.9 * (this.calm ? inn * (1 - out) : 1);
     g.beginPath();
     g.roundRect((w - pw) / 2, y - size, pw, ph + size, size * 0.4);
     g.fillStyle = host.colors.cell;

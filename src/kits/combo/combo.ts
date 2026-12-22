@@ -105,7 +105,7 @@ export function comboPop(fx: Fx, x: number, y: number, count: number, color: str
  * `fx.banner` is for breaks in play (a new wave, a boss).
  */
 export function comboTier(fx: Fx, tier: number, color: string, sub = '', title = tierWord(tier)) {
-  fx.strip(title, color, sub, 1.3 + Math.min(0.6, tier * 0.1));
+  fx.strip(title, color, sub, 1.1 + Math.min(0.3, tier * 0.05));
   fx.flash(color, 0.06 + Math.min(0.06, tier * 0.015), 0.3);
   if (tier >= 4) fx.shake(2, 0.2);
   sfx('power', { pitch: Math.min(7, (tier - 1) * 2) });
