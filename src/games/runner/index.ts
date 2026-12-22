@@ -11,6 +11,7 @@ import {
   DASH_S,
   MAGNET_R,
   MAGNET_S,
+  CLOSE_POINTS,
   COIN_POINTS,
   createLevel,
   duck,
@@ -43,8 +44,8 @@ export const runner: GameDef = {
         'Vous courez tout seul, un peu plus vite à mesure. La barre du haut montre le chemin qui reste.',
       ),
       L(
-        'Jump over crates and holes; later, duck under the hanging bars. Each bump costs a heart.',
-        'Sautez par-dessus les caisses et les trous; plus loin, penchez-vous sous les barres suspendues. Chaque choc coûte un cœur.',
+        'Jump over crates and holes, and duck under the hanging bars. Each bump costs a heart.',
+        'Sautez par-dessus les caisses et les trous, et penchez-vous sous les barres suspendues. Chaque choc coûte un cœur.',
       ),
       L(
         'Some runs add birds (jump the low ones, duck the high ones), long tunnels (a duck holds under the roof) and springs that fling you over wide chasms: run onto them, don’t jump.',
@@ -77,16 +78,16 @@ export const runner: GameDef = {
         'Les pièces dessinent l’arc d’un grand saut : sautez pour que son sommet passe au-dessus de l’obstacle.',
       ),
       L(
-        `${COIN_POINTS} points per coin, ${LIFE_BONUS} per heart left at the finish.`,
-        `${COIN_POINTS} points par pièce, ${LIFE_BONUS} par cœur restant à l’arrivée.`,
+        `${COIN_POINTS} points per coin, ${LIFE_BONUS} per heart left at the finish. A close call, jumping at the last moment, pays up to ${CLOSE_POINTS} more.`,
+        `${COIN_POINTS} points par pièce, ${LIFE_BONUS} par cœur restant à l’arrivée. Frôler l’obstacle en sautant au dernier moment rapporte jusqu’à ${CLOSE_POINTS} de plus.`,
       ),
     ],
   }),
   stars: (d) => {
     const coins = coinsFor(d) * COIN_POINTS;
     const lives = livesFor(d);
-    // ★★★ is a perfect run: every coin, every heart.
-    return [Math.round(coins * byLevel(d, [0.5, 0.55, 0.6, 0.65, 0.7])) + (lives - 1) * LIFE_BONUS, coins + lives * LIFE_BONUS];
+    // ★★★ is every coin and every heart (or a few close calls for a coin missed); close calls go on past it.
+    return [Math.round(coins * byLevel(d, [0.7, 0.7, 0.7, 0.7, 0.7])) + (lives - 1) * LIFE_BONUS, coins + lives * LIFE_BONUS];
   },
   par: (d) => Math.round(lengthFor(d) / (speedFor(d) * 1.15)),
   pad: () => ({ left: [btn('ArrowDown', 'duck', L('Duck', 'Pencher'))], right: [btn(' ', 'jump', L('Jump', 'Sauter'))] }),
@@ -524,6 +525,12 @@ export const runner: GameDef = {
           fx.ring(RX, GROUND, c.p[1], 4, 30, 0.35, arena.lw * 1.2);
           sfx('jump', { pitch: 7 });
         }
+        if (ev.close) {
+          fx.text(RX + 30, feet - heightOf(s) - 40, L(`Close! +${ev.close}`, `Juste! +${ev.close}`), c.good, 12, 0.8);
+          sfx('coin', { pitch: 9, vol: 0.5 });
+        }
+        // A jump pressed just before landing went off on touchdown.
+        if (ev.landed && !s.grounded && !ev.sprung) sfx('jump', { vol: 0.6 });
         if (ev.combo && s.combo >= 2) comboPop(fx, RX + 22, feet - heightOf(s) - 26, s.combo, c.accent);
         if (ev.tier && ev.unlocked) {
           comboTier(fx, ev.tier, c.accent, POWER_NAMES[ev.unlocked]());

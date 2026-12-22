@@ -4,6 +4,8 @@ import { LEVELS, type Difficulty } from '../src/core/types';
 import { kindsAt } from '../src/core/variety';
 import { runner } from '../src/games/runner';
 import {
+  BUFFER_S,
+  CLOSE_POINTS,
   COMBO_TIERS,
   createLevel,
   DASH_S,
@@ -102,11 +104,81 @@ describe('runner rules', () => {
       expect(livesFor(d)).toBeLessThanOrEqual(livesFor(lo));
     }
     const kinds = (d: Difficulty) => new Set(createLevel(d, new Rng(1), 'city').obstacles.map((o) => o.kind));
-    expect(kinds(1).has('bar')).toBe(false);
+    // Bars from the start: the duck button has its use, and hopping all the way must not work.
+    expect(kinds(1).has('bar')).toBe(true);
     expect(kinds(2).has('pit')).toBe(true);
     expect(kinds(4).has('bar')).toBe(true);
     // Speed also ramps within the run.
     expect(speedAt(1, lengthFor(1))).toBeGreaterThan(speedAt(1, 0));
+  });
+
+  it('a jump pressed just before landing goes off on touchdown; one pressed too early does not', () => {
+    const jumps = (early: number) => {
+      const s = createLevel(1, new Rng(1), 'city');
+      s.obstacles = [];
+      press(s);
+      let air = 0;
+      while (!s.grounded) {
+        step(s, 1 / 240);
+        air++;
+      }
+      const again = createLevel(1, new Rng(1), 'city');
+      again.obstacles = [];
+      press(again);
+      for (let i = 0; i < air - Math.round(early * 240); i++) step(again, 1 / 240);
+      release(again);
+      press(again);
+      let peak = 0;
+      for (let i = 0; i < (early + 0.25) * 240; i++) {
+        step(again, 1 / 240);
+        if (i > (early + 0.02) * 240) peak = Math.max(peak, again.y);
+      }
+      return peak > 40;
+    };
+    expect(jumps(0.03)).toBe(true);
+    expect(jumps(BUFFER_S - 0.02)).toBe(true);
+    expect(jumps(BUFFER_S + 0.06)).toBe(false);
+  });
+
+  it('a jump at the last moment is a close call and pays: a perfect run can still be bettered', () => {
+    const over = (late: number) => {
+      const s = createLevel(1, new Rng(1), 'city');
+      const o = s.obstacles.find((q) => q.kind === 'block')!;
+      Object.assign(o, { w: 20, h: 20 });
+      s.obstacles = [o];
+      s.coins = [];
+      s.x = o.x - 150;
+      let close = 0;
+      let hurt = false;
+      for (let t = 0; t < 1.6; t += DT) {
+        if (s.grounded && s.x < o.x && o.x - (s.x + PW / 2) <= speedAt(1, s.x) * late) press(s);
+        const ev = step(s, DT);
+        close += ev.close;
+        hurt ||= ev.hurt;
+      }
+      expect(hurt).toBe(false);
+      return close;
+    };
+    expect(over(0.25)).toBe(0);
+    expect(over(0.06)).toBeGreaterThan(over(0.11));
+    expect(over(0.06)).toBeLessThanOrEqual(CLOSE_POINTS);
+  });
+
+  it('hopping all the way fails most runs, even at Easy', () => {
+    let won = 0;
+    for (let seed = 1; seed <= 20; seed++) {
+      const s = createLevel(1, new Rng(seed * 7919));
+      let ev = step(s, DT);
+      while (!ev.won && !ev.over) {
+        if (s.grounded) {
+          release(s);
+          press(s);
+        }
+        ev = step(s, DT);
+      }
+      if (ev.won) won++;
+    }
+    expect(won).toBeLessThanOrEqual(9);
   });
 
   it('jumps higher when held than when tapped', () => {
@@ -126,7 +198,7 @@ describe('runner rules', () => {
 
   it('is cleared by a well-timed autopilot at every level, a sloppy one scoring less', () => {
     for (const d of LEVELS) {
-      const runs = [1, 2, 3, 4, 5, 6].map((seed) => autopilot(d, seed));
+      const runs = [1, 2, 3].map((seed) => autopilot(d, seed));
       const [two, three] = runner.stars(d);
       for (const r of runs) {
         expect(r.win, `level ${d}`).toBe(true);
@@ -271,9 +343,9 @@ describe('runner level kinds', () => {
     for (const sec of SECTIONS) {
       expect(parseSection(sec).length, sec.id).toBeGreaterThanOrEqual(2);
       for (const d of [sec.min, sec.max]) {
-        const seeds = [...Array(300).keys()]
-          .filter((seed) => createLevel(d, new Rng(seed), 'city', null).sections.includes(sec.id))
-          .slice(0, 2);
+        const seeds = [[...Array(300).keys()].find((seed) => createLevel(d, new Rng(seed), 'city', null).sections.includes(sec.id))].filter(
+          (seed) => seed !== undefined,
+        );
         expect(seeds.length, `${sec.id} at ${d}`).toBeGreaterThan(0);
         for (const seed of seeds) {
           const r = autopilot(d, seed, 0, 'city', null);

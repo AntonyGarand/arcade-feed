@@ -49,6 +49,15 @@ export const DASH_S = 4;
 /** Coins this close to the runner's middle fly in while the magnet runs. */
 export const MAGNET_R = 26;
 
+/** A jump pressed this long before landing still counts: it goes off as you touch down. */
+export const BUFFER_S = 0.1;
+/**
+ * Close calls: a jump over a crate or a pit taken off this near its edge (seconds of running) pays up to
+ * `CLOSE_POINTS`, so a perfect run can still be bettered. Early, safe jumps pay nothing.
+ */
+export const CLOSE_S = 0.13;
+export const CLOSE_POINTS = 10;
+
 export const COIN_POINTS = 10;
 export const LIFE_BONUS = 100;
 
@@ -73,6 +82,9 @@ export interface State {
   holding: boolean;
   /** Feet height at the last take-off (a duck right after it cancels the hop). */
   jumpY: number;
+  /** Track x of the last take-off, and seconds left of a jump pressed just before landing. */
+  jumpX: number;
+  buffer: number;
   /** ↓ held, or seconds left of a swiped duck. */
   duckKey: boolean;
   duckTime: number;
@@ -120,6 +132,8 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, twistId?: 
     grounded: true,
     holding: false,
     jumpY: 0,
+    jumpX: 0,
+    buffer: 0,
     duckKey: false,
     duckTime: 0,
     falling: false,
@@ -139,15 +153,20 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, twistId?: 
   };
 }
 
-/** Press jump (tap, Space, ↑): jumps if on the ground. */
+/** Press jump (tap, Space, ↑): jumps if on the ground, or right after landing if that's a moment away. */
 export function press(s: State) {
   s.holding = true;
-  if (s.grounded && !s.falling) {
-    s.vy = JUMP;
-    s.jumpY = s.y;
-    s.grounded = false;
-    s.duckTime = 0;
+  if (s.falling) return;
+  if (!s.grounded) {
+    s.buffer = BUFFER_S;
+    return;
   }
+  s.vy = JUMP;
+  s.jumpY = s.y;
+  s.jumpX = s.x;
+  s.grounded = false;
+  s.duckTime = 0;
+  s.buffer = 0;
 }
 
 /** Let go of jump: a rising jump is cut short (not a spring's launch). */
@@ -162,6 +181,7 @@ export function release(s: State) {
  */
 export function duck(s: State) {
   s.duckTime = SWIPE_DUCK_S;
+  s.buffer = 0;
   if (!s.grounded && !s.falling && !s.sprung && s.vy > 0 && s.y - s.jumpY < HOP_UNDO) {
     s.y = s.jumpY;
     s.vy = 0;
@@ -216,6 +236,8 @@ export interface StepEvents {
   sprung: boolean;
   /** A diving bird dropped low this step. */
   dived: boolean;
+  /** Points for a close call passed this step (0: none). */
+  close: number;
   /** The combo grew this step (a clean pass or a whole coin group). */
   combo: boolean;
   /** A combo milestone reached this step (1-based), and what it unlocked; 0 for none. */
@@ -232,6 +254,13 @@ export function grant(s: State, p: Power) {
   if (p === 'magnet' || p === 'all') s.magnet = MAGNET_S;
   if (p === 'shield' || p === 'dashShield' || p === 'all') s.shield = Math.min(2, s.shield + 1);
   if (p === 'dash' || p === 'dashShield' || p === 'all') s.dash = DASH_S;
+}
+
+/** Points for how late the jump over crate or pit `o` was (0 if it wasn't jumped, or in good time). */
+function closeCall(s: State, o: Obstacle, v: number): number {
+  if ((o.kind !== 'block' && o.kind !== 'pit') || o.roof || o.chasm || s.sprung || s.dash > 0 || s.jumpX >= o.x) return 0;
+  const gap = (o.x - s.jumpX - PW / 2) / v;
+  return gap > CLOSE_S ? 0 : Math.round(CLOSE_POINTS * Math.min(1, 1.25 - (1.25 * Math.max(0, gap)) / CLOSE_S));
 }
 
 /** One more clean pass: count it, and fire a milestone's power. */
@@ -273,6 +302,7 @@ export function step(s: State, dt: number): StepEvents {
     landed: false,
     sprung: false,
     dived: false,
+    close: 0,
     combo: false,
     tier: 0,
     unlocked: null,
@@ -285,6 +315,7 @@ export function step(s: State, dt: number): StepEvents {
   s.invulnerable = Math.max(0, s.invulnerable - dt);
   s.duckTime = Math.max(0, s.duckTime - dt);
   s.magnet = Math.max(0, s.magnet - dt);
+  s.buffer = Math.max(0, s.buffer - dt);
   const v = speedOf(s);
   const before = s.y;
   s.x += v * dt;
@@ -331,6 +362,13 @@ export function step(s: State, dt: number): StepEvents {
     }
   }
 
+  // A jump pressed just before landing goes off now (a tap already let go is a short hop).
+  if (s.grounded && s.buffer > 0 && !ducking(s)) {
+    const held = s.holding;
+    press(s);
+    if (!held) release(s);
+  }
+
   // A spring under you on the ground launches you high.
   if (s.grounded && s.y === 0)
     for (const o of s.obstacles)
@@ -370,6 +408,9 @@ export function step(s: State, dt: number): StepEvents {
   for (const o of s.obstacles) {
     if (o.done || o.kind === 'spring' || !passed(s, o)) continue;
     o.done = true;
+    const close = closeCall(s, o, v);
+    s.score += close;
+    ev.close += close;
     addCombo(s, ev);
   }
 

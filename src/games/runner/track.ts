@@ -47,7 +47,7 @@ export const livesFor = (d: Difficulty) => byLevel(d, [3, 3, 2, 2, 1]);
 /** Reaction time we allow between landing and the next obstacle, in seconds. */
 const reactFor = (d: Difficulty) => byLevel(d, [0.45, 0.42, 0.4, 0.38, 0.36]);
 /** Extra room between obstacles, in seconds of running (less is denser). */
-export const slackFor = (d: Difficulty) => byLevel(d, [0.9, 0.6, 0.38, 0.25, 0.15]);
+export const slackFor = (d: Difficulty) => byLevel(d, [0.8, 0.55, 0.38, 0.25, 0.15]);
 /** Coin groups on offer. */
 const groupsFor = (d: Difficulty) => byLevel(d, [8, 9, 10, 11, 12]);
 export const coinsFor = (d: Difficulty) => groupsFor(d) * GROUP;
@@ -84,11 +84,11 @@ export function dealTwist(d: Difficulty, rng: Rng, kind: KindId): TwistId | null
  */
 type Piece = 'block' | 'pit' | 'bar' | 'tunnel' | 'spring' | 'bird' | 'barrel' | 'roofs';
 
-/** City obstacles by level: low blocks always, pits from Medium, overhead bars from Hard. */
+/** City obstacles by level: more pits and overhead bars as it climbs. Bars from the start: hopping all the way must not work. */
 const cityPieces = (d: Difficulty): Piece[] =>
   byLevel<Piece[]>(d, [
-    ['block'],
-    ['block', 'block', 'pit'],
+    ['block', 'block', 'pit', 'bar'],
+    ['block', 'block', 'pit', 'bar'],
     ['block', 'pit', 'bar'],
     ['block', 'pit', 'pit', 'bar'],
     ['block', 'pit', 'bar', 'bar', 'pit'],
@@ -99,7 +99,7 @@ function piecesFor(kind: KindId, d: Difficulty, twist: TwistId | null): Piece[] 
   const base = ((): Piece[] => {
     switch (kind) {
       case 'woods':
-        return d === 1 ? ['block', 'block', 'bird'] : ['block', 'pit', 'bird', 'bird'];
+        return d === 1 ? ['block', 'pit', 'bird', 'bar'] : ['block', 'pit', 'bird', 'bird'];
       case 'springs':
         return [...cityPieces(d).filter((p) => p !== 'bar'), 'spring', 'spring'];
       case 'underpass':
