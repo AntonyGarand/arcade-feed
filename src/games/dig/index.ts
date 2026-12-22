@@ -12,6 +12,7 @@ import { POWER_NAMES, variantOf } from './names';
 import {
   BRUSH,
   CELL,
+  BOOST,
   cleanFor,
   COLS,
   createLevel,
@@ -73,8 +74,8 @@ export const dig: GameDef = {
         'La lave rouge mange aussi l’eau, mais durcit en roche là où elle est touchée. Les taupes rampent vers vos gemmes : creusez dessus pour les renvoyer, ou noyez-les. Certaines boues s’étendent avec le temps.',
       ),
       L(
-        `Keep the water pouring into the pipe: every ${STREAK_TIERS[0] * 5}% in one go unlocks a reward: harmless hazards, water points ×2, then a gem magnet.`,
-        `Gardez l’eau qui coule dans le tuyau : chaque tranche de ${STREAK_TIERS[0] * 5} % d’un coup débloque une prime : dangers inoffensifs, points d’eau ×2, puis un aimant à gemmes.`,
+        `Keep the water pouring into the pipe: every ${STREAK_TIERS[0] * 5}% in one go unlocks a reward: hazards made harmless for a while, or water points ×1.5.`,
+        `Gardez l’eau qui coule dans le tuyau : chaque tranche de ${STREAK_TIERS[0] * 5} % d’un coup débloque une prime : dangers inoffensifs un moment, ou points d’eau ×1,5.`,
       ),
       L(
         `From Hard up, the dam holding the water bursts by itself after a while: have your tunnel ready. Once the water flows, if it stays still for ${SETTLE_S} seconds while you don’t dig, the run ends.`,
@@ -87,8 +88,8 @@ export const dig: GameDef = {
         'Creusez du tuyau vers l’eau, pour qu’elle coule d’un seul coup.',
       ),
       L(
-        `${PCT_POINTS} points per percent of the water delivered, ${GEM_POINTS} per gem.`,
-        `${PCT_POINTS} points par pourcentage d’eau livrée, ${GEM_POINTS} par gemme.`,
+        `${PCT_POINTS} points per percent of the water delivered, ${GEM_POINTS} per gem. Two stars take a gem, three stars all of them.`,
+        `${PCT_POINTS} points par pourcentage d’eau livrée, ${GEM_POINTS} par gemme. Deux étoiles demandent une gemme, trois les demandent toutes.`,
       ),
       L(
         'Keyboard: arrows or WASD move the digger, which digs as it goes; P to pause.',
@@ -96,12 +97,13 @@ export const dig: GameDef = {
       ),
     ],
   }),
-  // Three stars take every gem and the water in one go (the flow combo's double points from 30 % on).
+  // Two stars are out of reach of all the water without a gem, three of all the water with only two:
+  // three take every gem and a clean pour (in one go, for the flow combo's boost from 30 % on).
   stars: (d) => [
-    GEM_POINTS + (needFor(d) + 15) * PCT_POINTS,
-    3 * GEM_POINTS + cleanFor(d) * PCT_POINTS + (cleanFor(d) - STREAK_TIERS[1] * 5) * PCT_POINTS,
+    100 * PCT_POINTS + (100 - STREAK_TIERS[1] * 5) * PCT_POINTS * BOOST + 50,
+    3 * GEM_POINTS + cleanFor(d) * PCT_POINTS + (cleanFor(d) - STREAK_TIERS[1] * 5) * PCT_POINTS * BOOST,
   ],
-  par: (d) => byLevel(d, [25, 32, 38, 45, 50]),
+  par: (d) => byLevel(d, [14, 18, 22, 25, 28]),
   pad: () => ({ left: 'dpad' }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
@@ -534,27 +536,10 @@ export const dig: GameDef = {
         }
         // Flow combo: a ×N pop at the pipe each 5 %, a banner at each milestone.
         if (s.streak !== shownStreak) {
-          if (s.streak > shownStreak) comboPop(fx, mouth.x + 18, mouth.y - 8, s.streak, s.double ? c.p[3] : c.accent);
+          if (s.streak > shownStreak) comboPop(fx, mouth.x + 18, mouth.y - 8, s.streak, s.boost ? c.p[3] : c.accent);
           shownStreak = s.streak;
         }
         if (ev.unlocked) comboTier(fx, ev.tier, c.p[3], POWER_NAMES[ev.unlocked]());
-        if (ev.magnet >= 0) {
-          const gem = s.gems[ev.magnet];
-          fx.ring(mouth.x, mouth.y, c.p[6], 4, 30, 0.5, arena.lw * 1.2);
-          fx.burst(
-            (gem.x + 0.5) * CELL,
-            (gem.y + 0.5) * CELL,
-            c.p[6],
-            8,
-            60,
-            2.4,
-            0.6,
-            'spark',
-            0,
-            Math.atan2(mouth.y - (gem.y + 0.5) * CELL, mouth.x - (gem.x + 0.5) * CELL),
-            0.5,
-          );
-        }
         for (const k of ev.gems) {
           gotAt[k] = arena.time;
           const x = (s.gems[k].x + 0.5) * CELL;

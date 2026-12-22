@@ -33,6 +33,5 @@ export function variantOf(kind: KindId, twist: TwistId | null): Variant {
 /** What each flow-combo milestone unlocks, shown under its banner. */
 export const POWER_NAMES: Record<Power, () => string> = {
   purify: () => L('Purified: hazards harmless!', 'Purifié : dangers inoffensifs!'),
-  double: () => L('Water points ×2!', 'Points d’eau ×2!'),
-  magnet: () => L('Gem magnet!', 'Aimant à gemmes!'),
+  boost: () => L('Water points ×1.5!', 'Points d’eau ×1,5!'),
 };

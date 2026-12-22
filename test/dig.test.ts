@@ -9,6 +9,7 @@ import { MAPS } from '../src/games/dig/pack';
 import {
   BLOCK,
   BONK_S,
+  BOOST,
   damFor,
   floodFor,
   mapsAt,
@@ -24,6 +25,7 @@ import {
   digLine,
   DIRT,
   EMPTY,
+  GEM_POINTS,
   GEMS,
   KINDS,
   LAVA,
@@ -291,16 +293,36 @@ describe('dig hand-made maps', () => {
 const ROWS_BLOCKS = 16;
 
 describe('dig flow combo', () => {
-  it('a clean pour reaches the milestones: purify, then double water points', () => {
+  it('a clean pour reaches the milestones: purify, then a boost to water points', () => {
     const { s, unlocked } = solve(3, 1, 160, 'classic');
-    expect(unlocked.slice(0, 2)).toEqual(['purify', 'double']);
+    expect(unlocked.slice(0, 2)).toEqual(['purify', 'boost']);
     expect(s.bonus).toBeGreaterThan(0);
   });
 
-  it('the gem magnet pulls in a gem the water missed', () => {
-    const { s, unlocked } = solve(2, 2, 160, 'classic', false);
-    expect(unlocked).toContain('magnet');
-    expect(s.gems.filter((g) => g.got).length).toBeGreaterThanOrEqual(1);
+  it('only water collects gems: a pour that skips them leaves them, whatever its combo', () => {
+    let skipped = 0;
+    for (const d of LEVELS)
+      for (let seed = 1; seed <= 4; seed++) {
+        const { s, end, unlocked } = solve(d, seed, 160, 'classic', false);
+        expect(end).toBe('won');
+        expect(unlocked.length).toBeGreaterThanOrEqual(2);
+        const got = s.gems.filter((g) => g.got).length;
+        if (got < GEMS) skipped++;
+        // No gem: one star. All the water but not all the gems: never three.
+        const stars = starsFor(game, d, true, scoreOf(s));
+        expect(stars, `${d}/${seed} with ${got} gems, ${scoreOf(s)}`).toBeLessThanOrEqual([1, 2, 2, 3][got]);
+      }
+    expect(skipped).toBeGreaterThan(10);
+  });
+
+  it('no pour reaches two stars without a gem, or three without all of them', () => {
+    const pour = 100 * PCT_POINTS + (100 - STREAK_TIERS[1] * 5) * PCT_POINTS * BOOST;
+    for (const d of LEVELS) {
+      const [two, three] = game.stars(d);
+      expect(pour).toBeLessThan(two);
+      expect(pour + GEM_POINTS).toBeGreaterThanOrEqual(two);
+      expect(pour + 2 * GEM_POINTS).toBeLessThan(three);
+    }
   });
 
   it('purified hazards don’t eat water', () => {
@@ -314,14 +336,14 @@ describe('dig flow combo', () => {
     expect(s.lost).toBe(0);
   });
 
-  it('breaks when the flow stops, and the double points with it', () => {
+  it('breaks when the flow stops, and the boost with it', () => {
     const s = createLevel(1, new Rng(3), 'classic');
-    Object.assign(s, { released: true, streak: STREAK_TIERS[1], tier: 2, double: true });
+    Object.assign(s, { released: true, streak: STREAK_TIERS[1], tier: 2, boost: true });
     let broke = 0;
     for (let t = 0; t < STREAK_GAP + 0.2; t += DT) broke ||= step(s, DT).broke;
     expect(broke).toBe(STREAK_TIERS[1]);
     expect(s.streak).toBe(0);
-    expect(s.double).toBe(false);
+    expect(s.boost).toBe(false);
   });
 });
 

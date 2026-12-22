@@ -41,9 +41,9 @@ const TICK = 1 / 75;
 export const SETTLE_S = 3;
 /** Seconds of still water that end a run once the goal is met. */
 const DONE_S = 1.5;
-/** Points per percent of the water delivered, and per gem touched by water. */
+/** Points per percent of the water delivered, and per gem touched by water (gems weigh most: they cost a detour). */
 export const PCT_POINTS = 10;
-export const GEM_POINTS = 150;
+export const GEM_POINTS = 600;
 export const GEMS = 3;
 
 /** Share of the water the pipe must receive, in percent. */
@@ -105,8 +105,10 @@ const MOLE_FAR = 26;
  */
 export const STREAK_GAP = 1;
 export const STREAK_TIERS = [3, 6, 9, 12] as const;
-export type Power = 'purify' | 'double' | 'magnet';
-const TIER_POWERS: readonly Power[] = ['purify', 'double', 'magnet', 'magnet'];
+export type Power = 'purify' | 'boost';
+const TIER_POWERS: readonly Power[] = ['purify', 'boost', 'purify', 'purify'];
+/** Share of its points that water pays on top while the flow is boosted. */
+export const BOOST = 0.5;
 /** Seconds sludge and lava are harmless after a purify. */
 export const PURIFY_S = 6;
 
@@ -158,12 +160,12 @@ export interface State {
   streak: number;
   tier: number;
   gap: number;
-  /** 5 % steps delivered so far, and whole percents (for the double bonus). */
+  /** 5 % steps delivered so far, and whole percents (for the boost's bonus). */
   chunks: number;
   pcts: number;
-  /** Combo rewards: seconds of harmless hazards, double water points (until the streak breaks), points earned by it. */
+  /** Combo rewards: seconds of harmless hazards, boosted water points (until the streak breaks), points earned by it. */
   purify: number;
-  double: boolean;
+  boost: boolean;
   bonus: number;
   /** The water pockets (two on a twin level). */
   pockets: { x: number; y: number; w: number; h: number }[];
@@ -192,7 +194,7 @@ export interface Events {
   fell: number;
   delivered: number;
   lost: number;
-  /** Gems water touched (or a magnet pulled) this frame (indices). */
+  /** Gems water touched this frame (indices). */
   gems: number[];
   /** Lava cells cooled to rock by water this frame. */
   steam: number[];
@@ -202,8 +204,6 @@ export interface Events {
   /** A flow-combo milestone reached this frame (1-based) and what it unlocked; 0 / '' for none. */
   tier: number;
   unlocked: Power | '';
-  /** A gem pulled in by a magnet this frame, or -1. */
-  magnet: number;
   /** The streak just broke after this many steps (0: it didn't). */
   broke: number;
   /** The goal was just reached. */
@@ -466,7 +466,7 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, twistId?: 
     chunks: 0,
     pcts: 0,
     purify: 0,
-    double: false,
+    boost: false,
     bonus: 0,
     pockets,
     drain: { x: dx, y: DRAIN_Y, w: DRAIN_W },
@@ -563,14 +563,14 @@ function ooze(s: State): number {
   return grow.size;
 }
 
-/** Score so far: points per percent delivered, plus each gem, plus the flow combo's double points. */
+/** Score so far: points per percent delivered, plus each gem, plus the flow combo's boost. */
 export const scoreOf = (s: State) =>
   Math.floor((100 * s.delivered) / s.total) * PCT_POINTS + s.gems.filter((g) => g.got).length * GEM_POINTS + s.bonus;
 
-/** Water just arrived: feed the flow combo (a step per 5 % delivered) and the double points. */
+/** Water just arrived: feed the flow combo (a step per 5 % delivered) and the boost. */
 function streak(s: State, ev: Events) {
   const pcts = Math.floor((100 * s.delivered) / s.total);
-  if (s.double) s.bonus += (pcts - s.pcts) * PCT_POINTS;
+  if (s.boost) s.bonus += (pcts - s.pcts) * PCT_POINTS * BOOST;
   s.pcts = pcts;
   const chunks = Math.floor((20 * s.delivered) / s.total);
   if (chunks <= s.chunks) return;
@@ -578,17 +578,10 @@ function streak(s: State, ev: Events) {
   s.chunks = chunks;
   while (s.tier < STREAK_TIERS.length && s.streak >= STREAK_TIERS[s.tier]) {
     ev.tier = ++s.tier;
-    let p = TIER_POWERS[s.tier - 1];
-    const left = s.gems.findIndex((g) => !g.got && !g.stolen);
-    if (p === 'magnet' && left < 0) p = 'purify';
+    const p = TIER_POWERS[s.tier - 1];
     ev.unlocked = p;
     if (p === 'purify') s.purify = PURIFY_S;
-    else if (p === 'double') s.double = true;
-    else {
-      s.gems[left].got = true;
-      ev.gems.push(left);
-      ev.magnet = left;
-    }
+    else s.boost = true;
   }
 }
 
@@ -604,7 +597,6 @@ export function step(s: State, dt: number): Events {
     washed: [],
     tier: 0,
     unlocked: '',
-    magnet: -1,
     broke: 0,
     goal: false,
     burst: false,
@@ -635,7 +627,7 @@ export function step(s: State, dt: number): Events {
   } else if (s.streak && (s.gap += dt) >= STREAK_GAP) {
     ev.broke = s.streak;
     s.streak = s.tier = 0;
-    s.double = false;
+    s.boost = false;
   }
   ev.goal = !met && s.delivered >= s.need;
   if (!s.released) return ev;
