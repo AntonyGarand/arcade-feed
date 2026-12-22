@@ -4,7 +4,7 @@ import { btn, leftRight } from '../../core/pad';
 import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { outCubic } from '../../kits/arena/ease';
-import { gestures } from '../../kits/gesture/gesture';
+import { gestures, LeftRight } from '../../kits/gesture/gesture';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { haptic, sfx } from '../../kits/sound/sound';
 import {
@@ -26,7 +26,6 @@ import {
   shoot,
   SHOT_TIERS,
   step,
-  targetsFor,
   targetsLeft,
   W,
   type Power,
@@ -43,7 +42,7 @@ const POWER_NAMES: Record<Power, () => string> = {
 export const pegs: GameDef = {
   id: 'pegs',
   get name() {
-    return L('Pegs', 'Chevilles');
+    return L('Peg Shot', 'Ricochets');
   },
   get rules() {
     return L('Shoot the ball to clear every orange peg.', 'Lancez la balle pour retirer les chevilles orange.');
@@ -98,12 +97,13 @@ export const pegs: GameDef = {
       [5000, 6800],
       [5800, 7600],
     ] as const),
-  par: (d) => 30 + targetsFor(d) * 5,
+  par: (d) => byLevel(d, [40, 44, 48, 52, 60]),
   pad: () => ({ left: leftRight(), right: [btn(' ', 'fire', L('Shoot', 'Tirer'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     ctx.variant(variantOf(s));
     const max = ballsFor(ctx.difficulty);
+    const lr = new LeftRight();
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     const n = s.pegs.length;
@@ -555,13 +555,11 @@ export const pegs: GameDef = {
         else if (ev.over) ctx.lose();
       },
       onKey(e) {
-        const k = e.key.toLowerCase();
-        const dir = k === 'arrowleft' || k === 'a' ? -1 : k === 'arrowright' || k === 'd' ? 1 : 0;
-        if (dir) {
-          if (e.type === 'keydown') s.turn = dir;
-          else if (s.turn === dir) s.turn = 0;
+        if (lr.key(e)) {
+          s.turn = lr.dir;
           return true;
         }
+        const k = e.key.toLowerCase();
         if (k === ' ' || k === 'enter' || k === 'arrowdown' || k === 's') {
           if (e.type === 'keydown') fire();
           return true;

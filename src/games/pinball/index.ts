@@ -105,7 +105,7 @@ export const pinball: GameDef = {
     ],
   }),
   stars: (d) => starsFor(d),
-  par: (d) => byLevel(d, [60, 75, 85, 95, 105]),
+  par: (d) => byLevel(d, [36, 44, 46, 52, 60]),
   pad: () => ({
     left: [btn('ArrowLeft', 'left', L('Left flipper', 'Batteur gauche'))],
     right: [btn(' ', 'launch', L('Launch', 'Lancer')), btn('ArrowRight', 'right', L('Right flipper', 'Batteur droit'))],
