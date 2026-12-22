@@ -151,6 +151,11 @@ export interface GameDef {
    * three stars takes a clean, fast run.
    */
   stars: (d: Difficulty) => readonly [two: number, three: number];
+  /**
+   * Bump it (from 1) when the same seed now deals another level at any difficulty: challenge links made
+   * before then are refused instead of opening the wrong level.
+   */
+  genVersion?: number;
   /** A typical run's length in seconds at a level (shown on the start screen). */
   par: (d: Difficulty) => number;
   /**
