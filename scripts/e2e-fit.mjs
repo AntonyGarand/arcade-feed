@@ -70,7 +70,7 @@ function inspect() {
   }
   const meta = box($('.meta'));
   over('header too wide', meta.right - innerWidth);
-  over('header over the title', box($('.title h2')).right - meta.left);
+  over('header over the title', Math.max(box($('.title h2')).right, box($('.level-label')).right) - meta.left);
   for (const el of card.querySelectorAll('.gate-card :is(p, span, button), .title h2')) {
     if (el.clientWidth) over(`"${el.textContent.slice(0, 20)}" cut`, el.scrollWidth - el.clientWidth);
   }

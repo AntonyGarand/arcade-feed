@@ -130,7 +130,7 @@ export class PadView {
    */
   fit() {
     const [left, right] = this.el.children as unknown as [HTMLElement, HTMLElement];
-    const room = this.el.clientWidth;
+    const room = this.el.clientWidth - 3; // less the padding for the shadow
     if (!room) return;
     const fits = () => {
       const last = right.offsetWidth ? right : left;

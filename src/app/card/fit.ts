@@ -58,14 +58,21 @@ export function fitGate(gate: HTMLElement) {
   }
 }
 
-/** Keep the header's lives and score off the title: hearts become one heart and a count, then the name shrinks. */
+/**
+ * Keep the header's lives and score off the title and the level under it: hearts become one heart and a
+ * count, the name shrinks, then it wraps and the level's stars go (each only if it's what is too wide).
+ */
 export function fitHead(head: HTMLElement) {
-  head.classList.remove('count', 'small');
+  head.classList.remove('count', 'small', 'wrap', 'no-stars');
   const title = head.querySelector<HTMLElement>('.title');
   const name = title?.querySelector('h2');
-  if (!title?.clientWidth || !name) return;
+  const level = title?.querySelector<HTMLElement>('.level-label');
+  if (!title?.clientWidth || !name || !level) return;
+  const wide = (el: HTMLElement) => el.offsetWidth > title.clientWidth + 1;
   for (const step of ['count', 'small']) {
-    if (name.offsetWidth <= title.clientWidth + 1) return;
+    if (!wide(name) && !wide(level)) return;
     head.classList.add(step);
   }
+  if (wide(name)) head.classList.add('wrap');
+  if (wide(level)) head.classList.add('no-stars');
 }

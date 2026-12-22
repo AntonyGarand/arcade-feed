@@ -288,6 +288,16 @@
 :is(.lives.many, .count .lives) i:nth-of-type(n + 2) {
   display: none;
 }
+.card-head h2,
+.level-label {
+  white-space: nowrap;
+}
+.card-head.wrap h2 {
+  white-space: normal;
+}
+.card-head.no-stars .lvl-stars {
+  display: none;
+}
 .card-head.small {
   gap: 6px;
 }

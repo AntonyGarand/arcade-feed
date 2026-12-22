@@ -379,6 +379,10 @@
   justify-content: space-between;
   align-items: flex-end;
   gap: 12px;
+  width: 100%;
+  max-width: 460px; /* under both thumbs on a phone, under the field on a desktop */
+  align-self: center;
+  padding: 0 3px 3px 0; /* the buttons' shadow */
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
