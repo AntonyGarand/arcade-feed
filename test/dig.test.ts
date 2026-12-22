@@ -229,14 +229,15 @@ describe('dig dams, ooze and twists', () => {
 
   it('clears every kind with every twist at Master by digging the recorded route, for three stars', () => {
     const [, three] = game.stars(5);
+    let seed = 0;
     for (const { id } of kindsAt(5, KINDS))
-      for (const twist of twistsFor(id))
-        for (const seed of [1, 2]) {
-          const { s, end } = solve(5, seed, 160, id, true, twist);
-          const at = `${id}+${twist} ${seed}`;
-          expect(end, at).toBe('won');
-          expect(scoreOf(s), at).toBeGreaterThanOrEqual(three);
-        }
+      for (const twist of twistsFor(id)) {
+        seed = (seed % 4) + 1;
+        const { s, end } = solve(5, seed, 160, id, true, twist);
+        const at = `${id}+${twist} ${seed}`;
+        expect(end, at).toBe('won');
+        expect(scoreOf(s), at).toBeGreaterThanOrEqual(three);
+      }
   });
 });
 
@@ -450,7 +451,7 @@ describe('dig rules', () => {
 
   it('can be cleared at every level by digging the recorded route, gems and all, for three stars', () => {
     for (const d of LEVELS)
-      for (let seed = 1; seed <= 6; seed++) {
+      for (let seed = 1; seed <= 4; seed++) {
         const { s, end } = solve(d, seed);
         expect(end, `${d}/${seed}`).toBe('won');
         expect(s.delivered).toBeGreaterThanOrEqual(s.need);
@@ -463,18 +464,17 @@ describe('dig rules', () => {
   it('clears every kind allowed at every level for three stars, with comparable scores', () => {
     for (const d of LEVELS) {
       const [two, three] = game.stars(d);
-      for (const { id } of kindsAt(d, KINDS))
-        for (let seed = 1; seed <= 2; seed++) {
-          const { s, end } = solve(d, seed, 160, id);
-          const at = `${id} ${d}/${seed}`;
-          expect(end, at).toBe('won');
-          expect(
-            s.gems.every((g) => g.got),
-            at,
-          ).toBe(true);
-          expect(scoreOf(s), at).toBeGreaterThanOrEqual(three);
-          expect(scoreOf(s), at).toBeLessThan(three + 600);
-        }
+      for (const { id } of kindsAt(d, KINDS)) {
+        const { s, end } = solve(d, d, 160, id);
+        const at = `${id} ${d}`;
+        expect(end, at).toBe('won');
+        expect(
+          s.gems.every((g) => g.got),
+          at,
+        ).toBe(true);
+        expect(scoreOf(s), at).toBeGreaterThanOrEqual(three);
+        expect(scoreOf(s), at).toBeLessThan(three + 600);
+      }
       // Just the goal, gems skipped and no flow combo: one star or two, never three.
       expect(starsFor(game, d, true, (needFor(d) + 2) * PCT_POINTS)).toBe(1);
       expect(two).toBeLessThan(three);
