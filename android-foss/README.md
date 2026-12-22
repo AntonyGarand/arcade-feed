@@ -16,7 +16,7 @@ and players can turn them off in Settings. The service worker and source maps ar
   (`{sha, url, checksum}`). On launch, on resume, and every 30 minutes, the app (`src/app/update.ts`)
   compares that sha with its own. If they differ, `BundleUpdaterPlugin` downloads the zip, checks its
   sha256, unpacks it and points Capacitor's local server at it. The app switches to it the next time it
-  goes to the background, or right away from the "New version" banner.
+  goes to the background with no run in progress, or right away from the "New version" banner.
   If a downloaded build never confirms that it started, the next launch rolls back to the previous files.
 - **Native changes** (Capacitor, plugins, Android config, icons) need a new APK: tag a release.
   Installing a new APK drops the downloaded bundles, so it starts from its own files.
