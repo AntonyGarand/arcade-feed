@@ -22,6 +22,8 @@ import {
   CRATE_AMMO,
   fire,
   GROUND_Y,
+  citiesLeft,
+  holdFor,
   H,
   incoming,
   MISSILE_POINTS,
@@ -130,8 +132,8 @@ export const skyguard: GameDef = {
   category: 'aim',
   help: () => ({
     goal: L(
-      'Stop the wave of missiles with at least one city still standing.',
-      'Arrêtez la vague de missiles avec au moins une ville encore debout.',
+      `Stop the wave of missiles with enough cities still standing: ${holdFor(1)} at Easy and Medium, ${holdFor(3)} at Hard, one above.`,
+      `Arrêtez la vague de missiles avec assez de villes encore debout : ${holdFor(1)} en Facile et Moyen, ${holdFor(3)} en Difficile, une au-delà.`,
     ),
     steps: [
       L(
@@ -179,7 +181,7 @@ export const skyguard: GameDef = {
     const spare = Math.round(3 * ammoFor(d) * byLevel(d, [0.5, 0.6, 0.65, 0.5, 0.3]));
     return [Math.round(kills * 0.95) + Math.ceil(cities * 0.75) * CITY_POINTS, kills + cities * CITY_POINTS + spare * AMMO_POINTS];
   },
-  par: (d) => byLevel(d, [36, 39, 42, 45, 48]),
+  par: (d) => byLevel(d, [27, 30, 33, 36, 37]),
   pad: () => ({ left: 'dpad', right: [btn(' ', 'fire', L('Fire', 'Tirer'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
@@ -199,6 +201,7 @@ export const skyguard: GameDef = {
       ctx.status(
         [
           P(incoming(s), ['missile left', 'missiles left'], ['missile restant', 'missiles restants']),
+          holdFor(s.d) > 1 ? L(`keep ${holdFor(s.d)} of ${citiesLeft(s)} cities`, `gardez ${holdFor(s.d)} de ${citiesLeft(s)} villes`) : '',
           P(ammoLeft(s), ['interceptor', 'interceptors'], ['intercepteur', 'intercepteurs']),
           s.streak > 1 ? L(`streak ${s.streak}`, `série ${s.streak}`) : '',
         ]

@@ -27,6 +27,8 @@ export const AMMO_POINTS = 5;
 
 export const missilesFor = (d: Difficulty) => byLevel(d, [16, 22, 32, 38, 44]);
 export const citiesFor = (d: Difficulty) => byLevel(d, [6, 6, 5, 4, 4]);
+/** Cities that must still stand at the end: fewer is a loss (so sitting it out never clears an easy wave). */
+export const holdFor = (d: Difficulty) => byLevel(d, [3, 3, 2, 1, 1]);
 export const ammoFor = (d: Difficulty) => byLevel(d, [8, 9, 11, 12, 12]);
 /** Missile speed at the start of the wave (it rises 40% by the end) and the wave's length. */
 export const speedFor = (d: Difficulty) => byLevel(d, [30, 36, 48, 54, 60]);
@@ -535,7 +537,7 @@ export function step(s: State, dt: number): StepEvents {
   if (killed) addStreak(s, killed, ev);
   ev.killed = killed;
 
-  if (!citiesLeft(s)) {
+  if (citiesLeft(s) < holdFor(s.d)) {
     ev.over = true;
     return ev;
   }

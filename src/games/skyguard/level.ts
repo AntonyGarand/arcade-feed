@@ -153,29 +153,34 @@ function genPlan(kind: KindId, d: Difficulty, rng: Rng, targets: Target[], pickA
   const splitters = new Set(rng.shuffle(free).slice(0, splits));
   const plain = Array.from({ length: n }, (_, i) => i).filter((i) => !splitters.has(i) && !bomb.has(i));
   const heavy = new Set(rng.shuffle(plain).slice(0, kind === 'heavy' ? Math.round(n * 0.3) : 0));
-  // A swarm comes in tight packs of four from one spot; a volley in wide symmetric fans; other
+  // A swarm comes in tight packs of four from one spot; a volley in wide fans (small, frequent ones at the
+  // top levels: a big fan is easy to chain, then leaves a long lull); other
   // waves in salvos of about three (Hard up: sometimes a mirrored pincer).
-  const pack = kind === 'swarm' ? 4 : kind === 'volley' ? Math.max(4, Math.round(n / 6)) : 3;
+  const pack = kind === 'swarm' ? 4 : kind === 'volley' ? (d >= 4 ? 5 : Math.max(4, Math.round(n / 6))) : 3;
   let packX = W / 2;
   let mirror = false;
+  /** Volleys: how far sideways the whole fan leans. */
+  let lean = 0;
   const plan: Plan[] = [];
   for (let k = 0; k < n; k++) {
     const j = k % pack;
     if (j === 0) {
       packX = 40 + rng.next() * (W - 80);
+      lean = (rng.chance(0.5) ? 1 : -1) * (50 + rng.next() * 90);
       mirror = kind === 'barrage' && d >= 3 && rng.chance(0.35);
     }
-    const jitter = kind === 'swarm' ? 0.6 : kind === 'volley' ? 0.35 : 1.2;
+    const jitter = kind === 'swarm' ? 0.6 : kind === 'volley' ? 0.8 : 1.2;
     const t = 1 + Math.floor(k / pack) * ((pack * wave) / n) + rng.next() * jitter;
     const speed = speedFor(d) * speedK * (0.85 + rng.next() * 0.3) * (1 + (0.4 * k) / n);
     let x = 10 + rng.next() * (W - 20);
     if (kind === 'swarm') x = packX + (rng.next() - 0.5) * 40;
     else if (kind === 'volley') {
-      // Fans: evenly spread over the sky, each one aimed at the target under its mirror image.
+      // Fans: evenly spread over the sky, all leaning the same way (crossing paths would meet at one
+      // spot, where a single blast takes the whole fan).
       const slot = j % 2 ? pack - 1 - (j >> 1) : j >> 1;
       x = 16 + ((W - 32) * (slot + 0.5)) / pack + (rng.next() - 0.5) * 8;
     } else if (mirror && j > 0) x = W - plan[plan.length - 1].x;
-    let aim = kind === 'volley' ? nearest(targets, W - x) : pickAim();
+    let aim = kind === 'volley' ? nearest(targets, (x + lean + (rng.next() - 0.5) * 70 + W) % W) : pickAim();
     if (mirror && j > 0) {
       const prev = targets.find((tg) => tg.aim.city === plan[plan.length - 1].aim.city && tg.aim.i === plan[plan.length - 1].aim.i);
       aim = nearest(targets, W - (prev?.x ?? W / 2));
@@ -197,7 +202,7 @@ function genPlan(kind: KindId, d: Difficulty, rng: Rng, targets: Target[], pickA
     } else if (heavy.has(k)) {
       p.hp = 2;
       p.speed *= 0.8;
-    } else if (kind === 'weavers' && rng.chance(0.65)) p.wob = 14 + rng.next() * byLevel(d, [6, 8, 10, 12, 14]);
+    } else if (kind === 'weavers' && rng.chance(d >= 4 ? 0.5 : 0.65)) p.wob = 12 + rng.next() * byLevel(d, [6, 8, 9, 9, 10]);
     else if (kind === 'sprinters' && rng.chance(0.6)) p.boost = 150 + rng.next() * 90;
     else if (kind === 'flank' && rng.chance(0.5)) {
       // Low raiders from the edge, aimed across at the far half of the ground.

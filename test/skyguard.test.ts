@@ -25,6 +25,7 @@ import {
   flightTime,
   GROUND_Y,
   GROW_S,
+  holdFor,
   incoming,
   KINDS,
   type KindId,
@@ -169,12 +170,36 @@ describe('skyguard rules', () => {
     expect(s.score).toBe(killed * MISSILE_POINTS);
   });
 
-  it('is lost when every city falls', () => {
+  it('is lost without a shot fired, at every level (Easy included)', () => {
+    for (const d of LEVELS) {
+      let cleared = 0;
+      for (let seed = 1; seed <= 20; seed++) {
+        const s = createLevel(d, new Rng(seed * 7919));
+        let ev = step(s, DT);
+        for (let t = 0; t < 120 && !ev.cleared && !ev.over; t += DT) ev = step(s, DT);
+        if (ev.cleared) cleared++;
+      }
+      expect(cleared, `level ${d}`).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('no kind of wave is a gift at Master: a sloppy player clears volleys about as often as the others', () => {
+    const wins = (kind: KindId) =>
+      Array.from({ length: 16 }, (_, k) => autopilot(5, (k + 1) * 7919, true, { kind }).win).filter(Boolean).length;
+    for (const { id } of kindsAt(5, KINDS)) expect(wins(id), id).toBeLessThanOrEqual(11);
+  });
+
+  it('is lost when too few cities stand', () => {
     const s = createLevel(5, new Rng(5));
     let over = false;
     for (let t = 0; t < 120 && !over; t += DT) over = step(s, DT).over;
     expect(over).toBe(true);
     expect(citiesLeft(s)).toBe(0);
+    const easy = createLevel(1, new Rng(5));
+    easy.cities.forEach((c, i) => (c.alive = i < holdFor(1)));
+    expect(step(easy, DT).over).toBe(false);
+    easy.cities[0].alive = false;
+    expect(step(easy, DT).over).toBe(true);
   });
 
   it('is cleared by an autopilot at every level, with cities and ammo left; harder up the levels', () => {
@@ -189,7 +214,7 @@ describe('skyguard rules', () => {
         expect(incoming(r.s)).toBe(0);
         expect(r.s.score).toBe(r.s.kills * MISSILE_POINTS + citiesLeft(r.s) * CITY_POINTS + ammoLeft(r.s) * AMMO_POINTS);
         expect(r.s.kills).toBeLessThanOrEqual(waveSize(d));
-        expect(r.s.kills).toBeGreaterThanOrEqual(waveSize(d) * 0.9);
+        expect(r.s.kills).toBeGreaterThanOrEqual(waveSize(d) * 0.85);
       }
       const [two, three] = def.stars(d);
       const scores = wins.map((r) => r.s.score);
