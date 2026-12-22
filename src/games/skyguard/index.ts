@@ -574,15 +574,10 @@ export const skyguard: GameDef = {
         if (ev.killed || ev.impacts.length || ev.crates.length || ev.tier || ev.broke || incoming(s) !== before) status();
         if (ev.cleared || ev.over) {
           ended = true;
-          if (ev.cleared)
-            for (const ct of s.cities)
-              if (ct.alive) fx.burst(ct.x, GROUND_Y - 30, c.p[(ct.x | 0) % 5], 8, 160, 3.5, 0.9, 'square', 200);
-              else if (holdFor(s.d) > 1)
-                fx.banner(
-                  L('Too few cities!', 'Pas assez de villes!'),
-                  c.bad,
-                  L(`${holdFor(s.d)} needed`, `Il en fallait ${holdFor(s.d)}`),
-                );
+          if (ev.cleared) {
+            for (const ct of s.cities) if (ct.alive) fx.burst(ct.x, GROUND_Y - 30, c.p[(ct.x | 0) % 5], 8, 160, 3.5, 0.9, 'square', 200);
+          } else if (holdFor(s.d) > 1)
+            fx.banner(L('Too few cities!', 'Pas assez de villes!'), c.bad, L(`${holdFor(s.d)} needed`, `Il en fallait ${holdFor(s.d)}`));
           fx.flash(ev.cleared ? c.good : c.bad, 0.2, 0.5);
           arena.linger(1.4);
         }
