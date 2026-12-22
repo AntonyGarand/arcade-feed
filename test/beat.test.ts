@@ -211,15 +211,36 @@ describe('beat rules', () => {
     expect(release(s, posOf(s, h.lane))?.judge).toBe('miss');
   });
 
-  it('from Hard up, a tap on an empty lane breaks the combo', () => {
-    const s = createLevel(3, new Rng(6), 'groove');
-    const [n1, n2] = s.notes;
-    while (s.t < n1.t) step(s, DT);
-    press(s, posOf(s, n1.lane));
-    expect(s.combo).toBe(1);
-    while (s.t < (n1.t + n2.t) / 2) step(s, DT);
-    expect(press(s, posOf(s, (n2.lane + 1) % s.lanes))).toBeNull();
-    expect(s.combo).toBe(0);
+  it('a tap on an empty lane breaks the combo and costs life at every level', () => {
+    for (const d of LEVELS) {
+      const s = createLevel(d, new Rng(6), 'groove');
+      const [n1, n2] = s.notes;
+      while (s.t < n1.t) step(s, DT);
+      press(s, posOf(s, n1.lane));
+      expect(s.combo).toBe(1);
+      while (s.t < (n1.t + n2.t) / 2) step(s, DT);
+      const life = s.life;
+      expect(press(s, posOf(s, (n2.lane + 1) % s.lanes))).toBeNull();
+      expect(s.combo).toBe(0);
+      expect(s.life).toBeLessThan(life);
+    }
+  });
+
+  it('mashing every lane loses, at every level and pace', () => {
+    for (const d of LEVELS)
+      for (const every of [0.06, 0.12, 0.2, 0.28])
+        for (const seed of [1, 2, 3]) {
+          const s = createLevel(d, new Rng(seed));
+          let next = 0;
+          while (!s.over && s.t < s.end + 5) {
+            if (s.t >= next) {
+              next = s.t + every;
+              for (let p = 0; p < s.lanes; p++) press(s, p);
+            }
+            step(s, DT);
+          }
+          expect(s.over, `level ${d} every ${every} s, seed ${seed}`).toBe('lose');
+        }
   });
 
   it('combo milestones unlock points ×2, a shield that takes a miss, a fever and a heal', () => {

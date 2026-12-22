@@ -1,6 +1,5 @@
 import './style.css';
 import { L } from '../../core/i18n';
-import { btn } from '../../core/pad';
 import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { alpha } from '../../kits/arena/color';
@@ -97,8 +96,8 @@ export const beat: GameDef = {
         'Les notes descendent dans les voies. Touchez une voie quand sa note passe la ligne : pile dessus, c’est Parfait, tout près, c’est Bien.',
       ),
       L(
-        'A note that goes by is a miss and costs life. From Hard up, tapping an empty lane breaks your combo too.',
-        'Une note qui passe est ratée et coûte de la vie. À partir de Difficile, toucher une voie vide brise aussi le combo.',
+        'A note that goes by is a miss and costs life. Tapping an empty lane breaks your combo and costs a little too.',
+        'Une note qui passe est ratée et coûte de la vie. Toucher une voie vide brise le combo et en coûte un peu aussi.',
       ),
       L(
         'Hold long notes down until their end. Chords are notes side by side: tap them together.',
@@ -130,14 +129,6 @@ export const beat: GameDef = {
   }),
   stars: (d) => [Math.round(scaleFor(d) * byLevel(d, TWO)), Math.round(scaleFor(d) * byLevel(d, THREE))],
   par: (d) => Math.round(songSeconds(d)),
-  pad: () => ({
-    left: [btn('ArrowLeft', 'left', L('Lane 1', 'Voie 1')), btn('ArrowDown', 'down', L('Lane 2', 'Voie 2'))],
-    right: [
-      btn(' ', 'fire', L('Middle', 'Milieu')),
-      btn('ArrowUp', 'up', L('Lane 4', 'Voie 4')),
-      btn('ArrowRight', 'right', L('Last lane', 'Dernière')),
-    ],
-  }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     const [kindName, kindBlurb] = KIND_NAMES[s.kind]();

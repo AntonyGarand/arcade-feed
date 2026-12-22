@@ -37,9 +37,9 @@ const scrollFor = (d: Difficulty) => byLevel(d, [150, 175, 200, 230, 260]);
 /** Hit windows (seconds either side of the note): perfect and good. */
 const perfectFor = (d: Difficulty) => byLevel(d, [0.075, 0.065, 0.055, 0.05, 0.045]);
 export const goodFor = (d: Difficulty) => byLevel(d, [0.15, 0.135, 0.12, 0.11, 0.1]);
-/** Life lost to a miss, and to a tap on an empty lane (which also breaks the combo from Hard up). */
+/** Life lost to a miss, and to a tap on an empty lane (which also breaks the combo: mashing never pays). */
 const missDamage = (d: Difficulty) => byLevel(d, [7, 9, 11, 13, 15]);
-const ghostDamage = (d: Difficulty) => byLevel(d, [0, 0, 2, 3, 4]);
+const ghostDamage = (d: Difficulty) => byLevel(d, [1, 2, 2, 3, 4]);
 /** Accuracy needed at the end of the song to clear it. */
 export const passFor = (d: Difficulty) => byLevel(d, [0.5, 0.6, 0.68, 0.75, 0.8]);
 /** The most notes at once (chords), and the shortest gap between two notes in one lane. */
@@ -417,7 +417,7 @@ export function press(s: State, pos: number): Hit | null {
   if (s.over || pos < 0 || pos >= s.lanes) return null;
   const n = nextIn(s, laneAt(s, pos));
   if (!n) {
-    if (s.d >= 3 && s.t > barStart(s, 1) - 0.5) {
+    if (s.t > barStart(s, 1) - 0.5) {
       s.combo = 0;
       s.tier = 0;
       s.life = Math.max(0, s.life - ghostDamage(s.d));
