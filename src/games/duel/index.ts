@@ -7,6 +7,7 @@ import { alpha } from '../../kits/arena/color';
 import { outBack } from '../../kits/arena/ease';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { glyphPath } from '../../kits/glyph/glyph';
+import { LeftRight } from '../../kits/gesture/gesture';
 import { haptic, sfx } from '../../kits/sound/sound';
 import {
   AI_Y,
@@ -108,11 +109,12 @@ export const duel: GameDef = {
       [1020, 1300],
       [1150, 1520],
     ] as const),
-  par: (d) => goalFor(d) * 12 + 10,
+  par: (d) => goalFor(d) * 10 + 6,
   pad: () => ({ left: [btn('ArrowLeft', 'left', L('Left', 'Gauche'))], right: [btn('ArrowRight', 'right', L('Right', 'Droite'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     ctx.variant(variantOf(s));
+    const lr = new LeftRight();
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     const trail: { x: number; y: number }[] = [];
@@ -493,12 +495,9 @@ export const duel: GameDef = {
         else if (ev.over) ctx.lose();
       },
       onKey(e) {
-        const k = e.key.toLowerCase();
-        const dir = k === 'arrowleft' || k === 'a' ? -1 : k === 'arrowright' || k === 'd' ? 1 : 0;
-        if (!dir) return false;
+        if (!lr.key(e)) return false;
         s.target = null;
-        if (e.type === 'keydown') s.dir = dir;
-        else if (s.dir === dir) s.dir = 0;
+        s.dir = lr.dir;
         return true;
       },
       destroy() {

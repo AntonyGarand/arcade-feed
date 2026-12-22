@@ -3,7 +3,7 @@ import { L, P } from '../../core/i18n';
 import { btn, leftRight } from '../../core/pad';
 import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
-import { gestures, type Point } from '../../kits/gesture/gesture';
+import { gestures, LeftRight, type Point } from '../../kits/gesture/gesture';
 import { glyphPath } from '../../kits/glyph/glyph';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { haptic, sfx } from '../../kits/sound/sound';
@@ -160,6 +160,7 @@ export const bubbles: GameDef = {
       name: layout ? layout.name() : kindName,
       blurb: s.twist ? TWIST_NAMES[s.twist]() : kindBlurb,
     });
+    const lr = new LeftRight();
     const arena = new Arena(ctx.root, W, H, () => draw());
 
     let bursts: Burst[] = [];
@@ -600,10 +601,8 @@ export const bubbles: GameDef = {
       },
       onKey(e) {
         const k = e.key.toLowerCase();
-        const dir = k === 'arrowleft' || k === 'a' ? -1 : k === 'arrowright' || k === 'd' ? 1 : 0;
-        if (dir) {
-          if (e.type === 'keydown') s.turn = dir;
-          else if (s.turn === dir) s.turn = 0;
+        if (lr.key(e)) {
+          s.turn = lr.dir;
           return true;
         }
         const down = e.type === 'keydown';

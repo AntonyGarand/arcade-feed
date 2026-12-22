@@ -5,7 +5,7 @@ import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { mix } from '../../kits/arena/color';
 import { comboPop, comboTier } from '../../kits/combo/combo';
-import { gestures, type Point } from '../../kits/gesture/gesture';
+import { gestures, LeftRight, type Point } from '../../kits/gesture/gesture';
 import { haptic, sfx } from '../../kits/sound/sound';
 import { drawArrow, drawBalloons, drawRoof, drawWall, drawWind } from './draw';
 import {
@@ -112,12 +112,13 @@ export const archery: GameDef = {
       [70, 104],
       [72, 96],
     ] as const),
-  par: (d) => arrowsFor(d) * 6 + 8,
+  par: (d) => arrowsFor(d) * 4 + 4,
   pad: () => ({ left: aimUpDown(), right: [...power('ArrowLeft', 'ArrowRight'), btn(' ', 'fire', L('Shoot', 'Tirer'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     const v = variantText(s);
     ctx.variant({ id: variantId(s), name: L(...v.name), blurb: L(...v.blurb) });
+    const lr = new LeftRight();
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     /** When each arrow stuck (arena time), for its quiver. */
@@ -602,10 +603,8 @@ export const archery: GameDef = {
           else if (s.turn === turn) s.turn = 0;
           return true;
         }
-        const pull = k === 'arrowright' || k === 'd' ? 1 : k === 'arrowleft' || k === 'a' ? -1 : 0;
-        if (pull) {
-          if (down) s.pull = pull;
-          else if (s.pull === pull) s.pull = 0;
+        if (lr.key(e)) {
+          s.pull = lr.dir;
           return true;
         }
         if (k === ' ' || k === 'enter') {

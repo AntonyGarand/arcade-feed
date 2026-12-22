@@ -7,6 +7,7 @@ import { alpha, mix } from '../../kits/arena/color';
 import { approach } from '../../kits/arena/ease';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { glyphPath } from '../../kits/glyph/glyph';
+import { LeftRight } from '../../kits/gesture/gesture';
 import { haptic, sfx } from '../../kits/sound/sound';
 import {
   CHAIN_WINDOW,
@@ -60,14 +61,13 @@ export const hop: GameDef = {
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     ctx.variant(variantOf(s));
+    const lr = new LeftRight();
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     /** Squash after a landing, 1 → 0. */
     let squash = 0;
     /** Recently crumbled platforms, with when they broke (for their falling halves). */
     const broken: { p: Plat; t: number }[] = [];
-    let keyL = false;
-    let keyR = false;
     let pointerDir: -1 | 0 | 1 = 0;
     let pointerId = -1;
     let shown = '';
@@ -472,8 +472,7 @@ export const hop: GameDef = {
     return {
       draw,
       frame(dt) {
-        const keys = (keyR ? 1 : 0) - (keyL ? 1 : 0);
-        s.dir = (keys || pointerDir) as -1 | 0 | 1;
+        s.dir = lr.dir || pointerDir;
         const score = s.score;
         const chain = s.chain;
         const ev = step(s, dt);
@@ -585,12 +584,7 @@ export const hop: GameDef = {
         }
       },
       onKey(e) {
-        const k = e.key.toLowerCase();
-        const down = e.type === 'keydown';
-        if (k === 'arrowleft' || k === 'a') keyL = down;
-        else if (k === 'arrowright' || k === 'd') keyR = down;
-        else return false;
-        return true;
+        return lr.key(e);
       },
       destroy() {
         arena.canvas.removeEventListener('pointerdown', onDown);

@@ -4,7 +4,7 @@ import { btn, leftRight } from '../../core/pad';
 import { byLevel, type GameDef } from '../../core/types';
 import { Arena, type Trace } from '../../kits/arena/arena';
 import { mix } from '../../kits/arena/color';
-import { gestures } from '../../kits/gesture/gesture';
+import { gestures, LeftRight } from '../../kits/gesture/gesture';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { haptic, sfx } from '../../kits/sound/sound';
 import { glyphPath } from '../../kits/glyph/glyph';
@@ -129,6 +129,7 @@ export const formation: GameDef = {
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     ctx.variant(variantOf(s));
+    const lr = new LeftRight();
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     let offset = 0;
@@ -621,11 +622,9 @@ export const formation: GameDef = {
       onKey(e) {
         const k = e.key.toLowerCase();
         const down = e.type === 'keydown';
-        const dir = k === 'arrowleft' || k === 'a' ? -1 : k === 'arrowright' || k === 'd' ? 1 : 0;
-        if (dir) {
+        if (lr.key(e)) {
           s.target = null;
-          if (down) s.kdir = dir;
-          else if (s.kdir === dir) s.kdir = 0;
+          s.kdir = lr.dir;
           return true;
         }
         if (k === ' ' || k === 'enter' || k === 'arrowup' || k === 'w') {
