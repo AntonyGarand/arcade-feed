@@ -2,7 +2,7 @@
 import type { Arena, Trace } from '../../kits/arena/arena';
 import { alpha, mix } from '../../kits/arena/color';
 import { type Boss, COMBO_TIERS, DIVE_WARN, type Enemy, MAX_BOMBS, SAFE_S, SHIP_R, SPREAD_S, type State } from './rules';
-import { H, type Pattern, W } from './waves';
+import { H, type KindId, LOOK_K, type Pattern, W } from './waves';
 
 /** Shapes traced around (0, 0) for the gem helper. */
 const dartTrace: Trace = (g, r) => {
@@ -45,42 +45,195 @@ export function bulletColor(arena: Arena, p: Pattern): string {
   return { aimed: c.bad, fan: c.p[3], ring: c.p[4], spiral: c.p[5], curtain: c.p[0] }[p];
 }
 
-/** Sky, drifting specks at two speeds, and a ground strip of fields and roads for the turret kind. */
+/** Whole tiles scrolling down the field: calls `f` with each visible tile's index (it never changes for a tile) and top. */
+function tiles(s: State, size: number, speed: number, f: (i: number, y: number) => void) {
+  const at = s.scroll * speed;
+  for (let i = -Math.floor(at / size) - 1; i * size + at < H; i++) f(-i, i * size + at);
+}
+
+/** A steady pseudo-random number (0 to 1) for a backdrop tile: no rng, so it can't change the level. */
+const hash = (i: number, k: number) => {
+  const v = Math.sin(i * 127.1 + k * 311.7) * 43758.5453;
+  return v - Math.floor(v);
+};
+
+/** A soft cloud or island: three overlapping discs in one path. */
+function puff(g: CanvasRenderingContext2D, x: number, y: number, r: number, fill: string) {
+  g.fillStyle = fill;
+  g.beginPath();
+  g.arc(x - r * 0.9, y + r * 0.15, r * 0.65, 0, Math.PI * 2);
+  g.arc(x, y - r * 0.15, r, 0, Math.PI * 2);
+  g.arc(x + r * 0.95, y + r * 0.1, r * 0.7, 0, Math.PI * 2);
+  g.fill();
+}
+
+type Ground = (arena: Arena, g: CanvasRenderingContext2D, s: State) => void;
+
+/** Deep space: hazy bands and slow planets. */
+const space: Ground = (arena, g, s) => {
+  const c = arena.colors;
+  g.fillStyle = alpha(c.p[4], arena.dark ? 0.16 : 0.24);
+  g.fillRect(0, 0, W, H);
+  tiles(s, 170, 0.35, (i, y) => {
+    g.fillStyle = alpha(c.p[i % 2 ? 4 : 5], 0.09);
+    g.beginPath();
+    g.ellipse(W * hash(i, 1), y + 85, 190, 46, 0.35, 0, Math.PI * 2);
+    g.fill();
+  });
+  tiles(s, 260, 0.5, (i, y) => {
+    const r = 22 + hash(i, 2) * 26;
+    const x = W * (0.12 + 0.76 * hash(i, 3));
+    const col = c.p[[3, 1, 6][((i % 3) + 3) % 3]];
+    g.fillStyle = alpha(col, 0.28);
+    g.beginPath();
+    g.arc(x, y + 130, r, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = alpha(c.ink, 0.1);
+    g.beginPath();
+    g.arc(x + r * 0.2, y + 130 + r * 0.2, r * 0.7, 0, Math.PI * 2);
+    g.fill();
+    if (i % 2) return;
+    g.strokeStyle = alpha(col, 0.35);
+    g.lineWidth = 3;
+    g.beginPath();
+    g.ellipse(x, y + 130, r * 1.6, r * 0.4, -0.3, 0, Math.PI * 2);
+    g.stroke();
+  });
+};
+
+/** A blossoming valley: hills and trees, the swarm's home. */
+const valley: Ground = (arena, g, s) => {
+  const c = arena.colors;
+  g.fillStyle = alpha(c.p[6], arena.dark ? 0.12 : 0.1);
+  g.fillRect(0, 0, W, H);
+  tiles(s, 96, 1, (i, y) => {
+    g.fillStyle = alpha(c.p[i % 2 ? 6 : 2], 0.1);
+    g.beginPath();
+    g.ellipse(W * hash(i, 1), y + 48, 130, 52, 0, 0, Math.PI * 2);
+    g.fill();
+    for (let k = 0; k < 5; k++) {
+      const x = W * hash(i, k + 4);
+      const ty = y + 96 * hash(i, k + 12);
+      g.fillStyle = alpha(c.p[k % 2 ? 2 : 6], 0.26);
+      g.beginPath();
+      g.arc(x, ty, 7 + 4 * hash(i, k + 20), 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = alpha(c.ink, 0.1);
+      g.beginPath();
+      g.arc(x + 2, ty + 3, 4, 0, Math.PI * 2);
+      g.fill();
+    }
+  });
+};
+
+/** Farmland: striped fields and hedges, with the road the turrets guard. */
+const farmland: Ground = (arena, g, s) => {
+  const c = arena.colors;
+  const half = W / 2 - 18;
+  tiles(s, 110, 1, (i, y) => {
+    const k = ((i % 3) + 3) % 3;
+    for (const side of [0, 1]) {
+      const x = side ? W / 2 + 18 : 0;
+      const green = side === k % 2;
+      g.fillStyle = alpha(green ? c.good : c.p[3], 0.15 + k * 0.035);
+      g.fillRect(x, y, half, 106);
+      g.strokeStyle = alpha(c.ink, 0.08);
+      g.lineWidth = 2;
+      g.beginPath();
+      for (let r = 8; r < (green ? half : 106); r += 12) {
+        g.moveTo(green ? x + r : x, green ? y : y + r);
+        g.lineTo(green ? x + r : x + half, green ? y + 106 : y + r);
+      }
+      g.stroke();
+    }
+  });
+  g.fillStyle = alpha(c.ink, 0.12);
+  g.fillRect(half, 0, 36, H);
+  g.strokeStyle = alpha(c.paper, 0.6);
+  g.lineWidth = 2;
+  g.setLineDash([12, 14]);
+  g.lineDashOffset = -s.scroll;
+  g.beginPath();
+  g.moveTo(W / 2, 0);
+  g.lineTo(W / 2, H);
+  g.stroke();
+  g.setLineDash([]);
+};
+
+/** Above the clouds at dusk: the gunship's hunting ground. */
+const dusk: Ground = (arena, g, s) => {
+  const c = arena.colors;
+  const sky = g.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, alpha(c.p[0], 0.2));
+  sky.addColorStop(0.6, alpha(c.p[3], 0.14));
+  sky.addColorStop(1, alpha(c.p[1], 0.14));
+  g.fillStyle = sky;
+  g.fillRect(0, 0, W, H);
+  tiles(s, 120, 0.7, (i, y) => puff(g, W * hash(i, 1), y + 60, 34 + 16 * hash(i, 2), alpha(c.paper, arena.dark ? 0.07 : 0.5)));
+  tiles(s, 190, 1.3, (i, y) => puff(g, W * hash(i, 5), y + 95, 26, alpha(c.paper, arena.dark ? 0.1 : 0.7)));
+};
+
+/** A city: blocks with lit windows. */
+const city: Ground = (arena, g, s) => {
+  const c = arena.colors;
+  g.fillStyle = alpha(c.p[4], arena.dark ? 0.14 : 0.13);
+  g.fillRect(0, 0, W, H);
+  tiles(s, 84, 1, (i, y) => {
+    for (let k = 0; k < 4; k++) {
+      const x = k * 75 + 8;
+      g.fillStyle = alpha(c.ink, 0.07 + 0.05 * hash(i, k + 9));
+      g.fillRect(x, y + 6, 59, 44 + 28 * hash(i, k));
+      g.fillStyle = alpha(c.p[3], arena.dark ? 0.3 : 0.45);
+      for (let j = 0; j < 6; j++) if (hash(i, k * 8 + j + 30) > 0.45) g.fillRect(x + 9 + (j % 3) * 17, y + 16 + (j > 2 ? 18 : 0), 6, 5);
+    }
+  });
+};
+
+/** Open sea with islands under the convoy. */
+const sea: Ground = (arena, g, s) => {
+  const c = arena.colors;
+  g.fillStyle = alpha(c.p[1], arena.dark ? 0.16 : 0.34);
+  g.fillRect(0, 0, W, H);
+  tiles(s, 230, 1, (i, y) => {
+    const x = W * (hash(i, 1) > 0.5 ? 0.86 : 0.14);
+    puff(g, x, y + 110, 40, alpha(c.p[3], 0.3));
+    puff(g, x, y + 108, 29, alpha(c.good, 0.35));
+  });
+  g.strokeStyle = alpha(c.paper, arena.dark ? 0.14 : 0.6);
+  g.lineWidth = 2;
+  g.beginPath();
+  tiles(s, 46, 1, (i, y) => {
+    for (let k = 0; k < 2; k++) {
+      const x = 20 + (W - 60) * hash(i, k + 3);
+      const wy = y + 46 * hash(i, k + 7);
+      g.moveTo(x, wy);
+      g.quadraticCurveTo(x + 6, wy - 5, x + 12, wy);
+      g.quadraticCurveTo(x + 18, wy - 5, x + 24, wy);
+    }
+  });
+  g.stroke();
+};
+
+/** What each kind of raid flies over: pale enough for bullets to stand out. */
+const GROUND: Record<KindId, Ground> = { belt: space, swarm: valley, turrets: farmland, gunship: dusk, curtain: city, escort: sea };
+
+/** The ground of the raid's kind, scrolling, then stars or wind streaks at two speeds. */
 export function drawBackdrop(arena: Arena, g: CanvasRenderingContext2D, s: State) {
   const c = arena.colors;
   arena.field(g, 0, 0, W, H, 0, 0, false);
-  if (s.kind === 'turrets' || s.kind === 'escort') {
-    // Ground tiles scrolling under the fight: fields with hedges, a road down the middle.
-    const tile = 110;
-    const off = s.scroll % tile;
-    for (let y = -tile + off, i = Math.floor(s.scroll / tile); y < H; y += tile, i--) {
-      const k = ((i % 3) + 3) % 3;
-      g.fillStyle = alpha(s.kind === 'escort' ? c.p[4] : c.good, 0.08 + k * 0.03);
-      g.fillRect(0, y, W, tile - 4);
-      g.strokeStyle = alpha(c.ink, 0.12);
-      g.lineWidth = 1;
-      g.beginPath();
-      g.moveTo(0, y + tile - 2);
-      g.lineTo(W, y + tile - 2);
-      g.stroke();
-    }
-    g.fillStyle = alpha(c.ink, 0.07);
-    g.fillRect(W / 2 - 18, 0, 36, H);
-    g.strokeStyle = alpha(c.ink, 0.16);
-    g.setLineDash([12, 14]);
-    g.lineDashOffset = -s.scroll;
-    g.beginPath();
-    g.moveTo(W / 2, 0);
-    g.lineTo(W / 2, H);
-    g.stroke();
-    g.setLineDash([]);
-  }
-  for (let i = 0; i < 40; i++) {
+  GROUND[s.kind](arena, g, s);
+  const stars = s.kind === 'belt';
+  for (let i = 0; i < 24; i++) {
     const far = i % 3 !== 0;
     const x = (i * 97.3) % W;
     const y = ((((i * 61.7 + s.scroll * (far ? 0.6 : 1.6)) % (H + 20)) + H + 20) % (H + 20)) - 10;
-    g.fillStyle = alpha(c.fg, far ? 0.14 : 0.24);
-    g.fillRect(x, y, far ? 1.5 : 2, far ? 4 : 9);
+    if (stars) {
+      g.fillStyle = alpha(c.fg, far ? 0.3 : 0.5);
+      g.fillRect(x, y, 2, 2);
+    } else {
+      g.fillStyle = alpha(c.paper, arena.dark ? 0.12 : 0.55);
+      g.fillRect(x, y, far ? 1.5 : 2, far ? 6 : 14);
+    }
   }
 }
 
@@ -88,7 +241,8 @@ export function drawBackdrop(arena: Arena, g: CanvasRenderingContext2D, s: State
 export function drawEnemy(arena: Arena, g: CanvasRenderingContext2D, s: State, e: Enemy) {
   const c = arena.colors;
   const flash = e.hit < 0.06;
-  const { x, y, r } = e;
+  const { x, y } = e;
+  const r = e.r * LOOK_K;
   switch (e.type) {
     case 'dart':
       arena.gem(g, x, y, r, flash ? c.paper : c.p[1], dartTrace);

@@ -11,6 +11,7 @@ import {
   curtainGapFor,
   curtainStepFor,
   H,
+  LOOK_K,
   type BossSpec,
   type EType,
   type Fire,
@@ -61,7 +62,7 @@ export const COMBO_TIERS = [6, 14, 24, 36, 50] as const;
 const TIER_POWERS = ['spread', 'shield', 'bomb', 'spread', 'bomb'] as const;
 export type Power = (typeof TIER_POWERS)[number];
 export const SPREAD_S = 12;
-export const parFor = (d: Difficulty) => byLevel(d, [40, 45, 55, 70, 85]);
+export const parFor = (d: Difficulty) => byLevel(d, [40, 54, 62, 78, 95]);
 
 export interface Enemy {
   type: EType;
@@ -619,7 +620,7 @@ export function step(s: State, dt: number): StepEvents {
   s.shots = s.shots.filter((sh) => {
     if (sh.y < -10 || sh.x < -10 || sh.x > W + 10) return false;
     for (const e of s.enemies)
-      if (e.alive && e.y > -e.r && Math.hypot(sh.x - e.x, sh.y - e.y) < e.r + SHOT_R + 1) {
+      if (e.alive && e.y > -e.r && Math.hypot(sh.x - e.x, sh.y - e.y) < e.r * LOOK_K + SHOT_R) {
         damage(s, e, 1, ev);
         return false;
       }

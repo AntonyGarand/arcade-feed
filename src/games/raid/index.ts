@@ -4,7 +4,7 @@ import { btn } from '../../core/pad';
 import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { comboPop, comboTier } from '../../kits/combo/combo';
-import { gestures } from '../../kits/gesture/gesture';
+import { gestures, LeftRight } from '../../kits/gesture/gesture';
 import { haptic, sfx } from '../../kits/sound/sound';
 import { bulletColor, drawBackdrop, drawBoss, drawBullets, drawEnemy, drawHud, drawShip } from './draw';
 import { COMBO_TIERS, createLevel, LIFE_BONUS, livesFor, parFor, type Power, step } from './rules';
@@ -122,6 +122,7 @@ export const raid: GameDef = {
     const fx = arena.fx;
     const lives = livesFor(ctx.difficulty);
     let ended: 'won' | 'lost' | null = null;
+    const lr = new LeftRight();
     let volleys = 0;
     let lastTap = -1;
     let offset = { x: 0, y: 0 };
@@ -271,16 +272,17 @@ export const raid: GameDef = {
         else if (ev.over) ctx.lose();
       },
       onKey(e) {
+        if (lr.key(e)) {
+          s.target = null;
+          s.kx = lr.dir;
+          return true;
+        }
         const k = e.key.toLowerCase();
         const down = e.type === 'keydown';
-        const dx = k === 'arrowleft' || k === 'a' ? -1 : k === 'arrowright' || k === 'd' ? 1 : 0;
         const dy = k === 'arrowup' || k === 'w' ? -1 : k === 'arrowdown' || k === 's' ? 1 : 0;
-        if (dx || dy) {
+        if (dy) {
           s.target = null;
-          if (dx) {
-            if (down) s.kx = dx;
-            else if (s.kx === dx) s.kx = 0;
-          } else if (down) s.ky = dy;
+          if (down) s.ky = dy;
           else if (s.ky === dy) s.ky = 0;
           return true;
         }

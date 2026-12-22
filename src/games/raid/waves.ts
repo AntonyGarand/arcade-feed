@@ -320,6 +320,11 @@ export const PACK: readonly Script[] = [
 /** Enemy toughness and size. */
 const HP: Record<EType, number> = { dart: 2, gunner: 9, kamikaze: 1, rock: 6, turret: 5, weaver: 12, carrier: 26, escort: 3 };
 export const RADIUS: Record<EType, number> = { dart: 9, gunner: 13, kamikaze: 8, rock: 14, turret: 11, weaver: 14, carrier: 18, escort: 7 };
+/**
+ * Enemies are drawn this much bigger than their radius and shots hit what's drawn, while bumping into one
+ * still takes its smaller core: easy to see and to hit, never unfair to fly past.
+ */
+export const LOOK_K = 1.3;
 const BASE_SPEED: Record<Pattern, number> = { aimed: 128, fan: 112, ring: 96, spiral: 100, curtain: 86 };
 
 /** Bullet speed, time between volleys and bullets per volley, by level (the curve is steep). */
@@ -328,6 +333,12 @@ export const rateFor = (d: Difficulty) => byLevel(d, [1.5, 1.15, 0.9, 0.7, 0.56]
 export const countFor = (d: Difficulty) => byLevel(d, [0.6, 0.9, 1.15, 1.45, 1.8]);
 const hpFor = (d: Difficulty) => byLevel(d, [1, 1.25, 1.5, 1.85, 2.2]);
 export const wavesFor = (d: Difficulty) => byLevel(d, [4, 5, 5, 6, 7]);
+/**
+ * Time between volleys by kind at Expert and Master (above 1: calmer), so no kind is much deadlier than the
+ * others there: escorts and gunships fill the sky on their own, a swarm hardly fires.
+ */
+const CALM: Record<KindId, number> = { belt: 1, swarm: 0.75, turrets: 1.12, gunship: 1.35, curtain: 1.3, escort: 1.3 };
+const calmFor = (kind: KindId, d: Difficulty) => 1 + (CALM[kind] - 1) * byLevel(d, [0, 0, 0, 0.6, 1]);
 const gapFor = (d: Difficulty) => byLevel(d, [2, 1.6, 1.3, 1.1, 0.9]);
 /** Curtains: the width of their gap and the bullet spacing elsewhere. */
 export const curtainGapFor = (d: Difficulty) => byLevel(d, [96, 80, 66, 56, 48]);
@@ -344,7 +355,7 @@ const SPIRAL_MAX = 4;
 export const FAN_STEP = 0.16;
 
 /** A gun scaled to the level. */
-export function scaleFire(f: FireSpec, d: Difficulty): Fire {
+export function scaleFire(f: FireSpec, d: Difficulty, calm = 1): Fire {
   const n = Math.max(1, Math.round((f.n ?? 1) * countFor(d)));
   const max = { aimed: AIMED_MAX, fan: FAN_MAX, ring: RING_MAX, spiral: SPIRAL_MAX, curtain: 1 }[f.p];
   const count = f.p === 'ring' ? Math.max(6, Math.min(max, n)) : Math.min(max, n);
@@ -352,7 +363,7 @@ export function scaleFire(f: FireSpec, d: Difficulty): Fire {
   return {
     p: f.p,
     // Spirals speed up less: their arms must keep gaps a ship can slip through.
-    every: f.every * (f.p === 'spiral' ? Math.sqrt(rateFor(d)) : rateFor(d)),
+    every: f.every * (f.p === 'spiral' ? Math.sqrt(rateFor(d)) : rateFor(d)) * calm,
     n: count,
     spread,
     speed: (f.speed ?? BASE_SPEED[f.p]) * speedFor(d),
@@ -363,8 +374,9 @@ export function scaleFire(f: FireSpec, d: Difficulty): Fire {
 }
 
 /** An authored wave made concrete (points come later, once the whole level is known). */
-function expand(sc: Script, d: Difficulty): Wave {
+function expand(sc: Script, d: Difficulty, kind: KindId): Wave {
   const hp = hpFor(d);
+  const calm = calmFor(kind, d);
   return {
     id: sc.id,
     len: sc.len,
@@ -375,7 +387,11 @@ function expand(sc: Script, d: Difficulty): Wave {
       y: e.y ?? -RADIUS[e.e] - 6,
       path: e.path,
       // From Expert up, every dart shoots back.
-      fire: e.fire ? scaleFire(e.fire, d) : e.e === 'dart' && d >= 4 ? scaleFire(fire('aimed', 2.6, 1, 0, { delay: 0.8 }), d) : null,
+      fire: e.fire
+        ? scaleFire(e.fire, d, calm)
+        : e.e === 'dart' && d >= 4
+          ? scaleFire(fire('aimed', 2.6, 1, 0, { delay: 0.8 }), d, calm)
+          : null,
       hp: Math.max(1, Math.round(HP[e.e] * hp)),
       pts: 0,
     })),
@@ -483,7 +499,7 @@ export function makeBoss(kind: KindId, d: Difficulty): BossSpec {
         ...guns,
         ...(d >= 4 ? [fire('aimed', 1.7, 3, 0.5, { delay: 0.9 })] : []),
         ...(d >= 5 ? [fire('fan', 2.6, 5, 1.4, { delay: 1.7 })] : []),
-      ].map((f) => scaleFire(f, d)),
+      ].map((f) => scaleFire(f, d, calmFor(kind, d))),
     ),
     minions: id === 'hive' ? byLevel(d, [3, 2.6, 2.2, 1.9, 1.6]) : 0,
   };
@@ -524,7 +540,7 @@ export function buildLevel(d: Difficulty, rng: Rng, kindId?: KindId, only?: stri
     rng.shuffle(scripts);
     scripts.splice(rng.int(1, scripts.length), 0, generate(kind, d, rng));
   }
-  const waves = scripts.map((sc) => expand(sc, d));
+  const waves = scripts.map((sc) => expand(sc, d, kind));
   const boss = makeBoss(kind, d);
   const hp = waves.reduce((t, w) => t + w.spawns.reduce((u, sp) => u + sp.hp, 0), 0);
   const pool = pointsFor(d) - boss.pts;
