@@ -60,9 +60,9 @@ Tie-break: if every animation were instant and the player took an hour per move,
 | Category     | Game (id)                         | One level                                                                        |
 | ------------ | --------------------------------- | -------------------------------------------------------------------------------- |
 | Aim & bounce | Bricks (`bricks`)                 | break every brick with a paddle and three lives                                  |
-| Aim & bounce | Pegs (`pegs`)                     | shoot balls through a peg field to clear the orange pegs                         |
+| Aim & bounce | Peg Shot (`pegs`)                 | shoot balls through a peg field to clear the orange pegs                         |
 | Aim & bounce | Bubble Pop (`bubbles`)            | clear every bubble before the dropping ceiling crosses the line                  |
-| Aim & bounce | Sky Guard (`skyguard`)            | intercept a wave of missiles with at least one city standing                     |
+| Aim & bounce | Sky Guard (`skyguard`)            | intercept a wave of missiles with enough cities still standing                   |
 | Aim & bounce | Mini Golf (`golf`)                | sink one seeded hole within the stroke limit                                     |
 | Aim & bounce | Archery (`archery`)               | reach a points total with a few arrows, against gravity and wind                 |
 | Aim & bounce | Snip (`snip`)                     | cut ropes in the right order and timing to drop a sweet into a hungry critter    |
@@ -71,7 +71,7 @@ Tie-break: if every animation were instant and the player took an hour per move,
 | Reflex       | Dodge (`dodge`)                   | survive a timed run of falling and flying hazards                                |
 | Reflex       | Snake (`snake`)                   | eat a number of pellets on a walled map without crashing                         |
 | Reflex       | Whack (`whack`)                   | tap a number of critters before the timer, never the spiky decoys                |
-| Reflex       | Rocks (`rocks`)                   | shoot every rock and its fragments in a wrap-around field                        |
+| Reflex       | Rocks (`rocks`)                   | shoot every rock and its fragments in a wrap-around field; misses jam the gun    |
 | Reflex       | Formation (`formation`)           | clear a marching formation before it lands                                       |
 | Reflex       | Paddle Duel (`duel`)              | beat the rival paddle to a target score                                          |
 | Reflex       | Slice (`slice`)                   | swipe through every tossed fruit without slicing the bombs                       |
@@ -84,11 +84,11 @@ Tie-break: if every animation were instant and the player took an hour per move,
 | Run & fly    | Runner (`runner`)                 | jump and duck your way to the finish line                                        |
 | Run & fly    | Lander (`lander`)                 | touch down softly and upright on a pad with limited fuel                         |
 | Run & fly    | Crossing (`crossing`)             | hop across roads and rivers to fill the home slots in time                       |
-| Run & fly    | Tilt (`tilt`)                     | tilt the board to roll a marble past pits into the goal hole in time             |
+| Run & fly    | Marble Run (`tilt`)               | tilt the board to roll a marble past pits into the goal hole in time             |
 | Run & fly    | Hop (`hop`)                       | bounce from platform to platform up to the finish flag                           |
 | Stack & drop | Falling Blocks (`falling-blocks`) | clear a number of lines from a rubble start without topping out                  |
-| Stack & drop | Fruit Merge (`merge`)             | drop and merge pieces up to a target size before the jar overflows               |
-| Stack & drop | Tower (`tower`)                   | time each drop to stack a tower to a target height                               |
+| Stack & drop | Fruit Merge (`merge`)             | merge a limited crate of fruit up to a target size before the jar overflows      |
+| Stack & drop | Block Stack (`tower`)             | time each drop to stack a tower to a target height                               |
 | Stack & drop | Gem Fall (`gemfall`)              | drop sticks of three gems to line up colours and clear a number before overflow  |
 | Think        | Mines (`mines`)                   | open every safe cell of a no-guess mine field against the clock                  |
 | Think        | Memory (`memory`)                 | tap back the tiles that flashed, round after round, before the clock runs out    |
