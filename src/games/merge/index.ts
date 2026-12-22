@@ -4,7 +4,7 @@ import { btn, leftRight } from '../../core/pad';
 import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { outBack } from '../../kits/arena/ease';
-import { gestures } from '../../kits/gesture/gesture';
+import { gestures, LeftRight } from '../../kits/gesture/gesture';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { glyphPath } from '../../kits/glyph/glyph';
 import { haptic, sfx } from '../../kits/sound/sound';
@@ -18,8 +18,8 @@ import {
   CLOCK_BONUS,
   createLevel,
   drop,
-  dropBudget,
-  DROP_BONUS,
+  dropBonus,
+  dropsLeft,
   DROP_Y,
   FLOOR,
   floorOf,
@@ -47,8 +47,8 @@ export const merge: GameDef = {
   category: 'stack',
   help: () => ({
     goal: L(
-      'Grow a fruit to the target size before the jar overflows.',
-      'Faites grossir un fruit jusqu’à la taille visée avant que le bocal déborde.',
+      'Grow a fruit to the target size before the crate runs out or the jar overflows.',
+      'Faites grossir un fruit jusqu’à la taille visée avant que la caisse soit vide ou que le bocal déborde.',
     ),
     steps: [
       L(
@@ -56,8 +56,8 @@ export const merge: GameDef = {
         'Lâchez des fruits dans le bocal. Deux fruits de même taille qui se touchent fusionnent en la taille suivante.',
       ),
       L(
-        'Each size has its own colour and symbol; the row at the top shows the order up to the goal.',
-        'Chaque taille a sa couleur et son symbole; la rangée du haut montre l’ordre jusqu’à l’objectif.',
+        'The row at the top shows the sizes up to the goal. You only have so many pieces (counted below the jar), so make each drop count.',
+        'La rangée du haut montre les tailles jusqu’à l’objectif. Vos morceaux sont comptés (voir sous le bocal) : chaque lâcher compte.',
       ),
       L(
         'If fruit stays above the dashed line for a moment (shorter at higher levels), the jar overflows.',
@@ -86,8 +86,8 @@ export const merge: GameDef = {
         `Des fusions à moins de ${CHAIN_S} s d’écart font une chaîne : ${CHAIN_TIERS[0]} vous donnent un joker, ${CHAIN_TIERS[1]} font éclater les plus petits fruits et toutes les roches, ${CHAIN_TIERS[2]} font grossir les plus petits fruits.`,
       ),
       L(
-        `Reaching the goal in fewer drops earns ${DROP_BONUS} points per drop saved.`,
-        `Atteindre l’objectif en moins de lâchers rapporte ${DROP_BONUS} points par lâcher épargné.`,
+        `Each piece left in the crate at the end pays: ${dropBonus(1)} points at Easy, up to ${dropBonus(5)} at Master. Three stars take thrifty drops.`,
+        `Chaque morceau qui reste dans la caisse à la fin rapporte : de ${dropBonus(1)} points (Facile) à ${dropBonus(5)} (Maître). Trois étoiles demandent d’en garder.`,
       ),
       L(
         `Against the clock, each second left is worth ${CLOCK_BONUS} points.`,
@@ -97,13 +97,13 @@ export const merge: GameDef = {
   }),
   stars: (d) =>
     byLevel(d, [
-      [320, 380],
-      [760, 900],
+      [420, 500],
+      [660, 800],
       [1350, 1650],
-      [1400, 1700],
-      [2650, 3000],
+      [1360, 1700],
+      [2650, 3400],
     ] as const),
-  par: (d) => Math.round(dropBudget(d) * 1.6),
+  par: (d) => byLevel(d, [14, 22, 28, 28, 36]),
   pad: () => ({ left: leftRight(), right: [btn(' ', 'drop', L('Drop', 'Lâcher'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
@@ -116,6 +116,7 @@ export const merge: GameDef = {
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     let done = false;
+    const lr = new LeftRight();
     type Body = (typeof s.bodies)[number];
     /** Arena time each piece appeared (merged pieces pop in). */
     const born = new WeakMap<Body, number>();
@@ -129,7 +130,7 @@ export const merge: GameDef = {
       ctx.status(
         [
           L(`goal: size ${s.target + 1}`, `objectif : taille ${s.target + 1}`),
-          P(s.drops, ['drop', 'drops'], ['lâcher', 'lâchers']),
+          P(dropsLeft(s), ['piece left', 'pieces left'], ['morceau restant', 'morceaux restants']),
           Number.isFinite(s.clock) ? `${Math.ceil(s.clock)} s` : '',
           s.chain > 1 ? L(`chain ×${s.chain}`, `chaîne ×${s.chain}`) : '',
         ]
@@ -374,16 +375,22 @@ export const merge: GameDef = {
       }
       // Next fruit, top right.
       const nr = Math.min(12, RADII[s.next]);
-      if (s.blind) {
+      if (dropsLeft(s) < 2) {
         g.fillStyle = c.muted;
         g.font = `800 16px ${arena.family}`;
         g.textAlign = 'center';
-        g.fillText('?', W - 12 - nr, 24);
-      } else piece(g, s.nextType, s.next, W - 12 - nr, 18, nr, false);
+        g.fillText('–', W - 22, 24);
+      } else if (s.blind) {
+        g.fillStyle = c.muted;
+        g.font = `800 16px ${arena.family}`;
+        g.textAlign = 'center';
+        g.fillText('?', W - 22, 24);
+      } else piece(g, s.nextType, s.next, W - 22, 17, nr, false);
       g.fillStyle = c.muted;
-      g.font = `700 9px ${arena.family}`;
+      g.font = `700 8px ${arena.family}`;
       g.textAlign = 'center';
-      g.fillText(L('next', 'suivant'), W - 12 - nr, 18 + nr + 11);
+      // Under the fruit, clear of the piece in hand (its top is at 41 at most).
+      g.fillText(L('next', 'suivant'), W - 22, 38);
 
       // Overflow line: dashed, red and thicker while something is above it.
       g.strokeStyle = warn ? c.bad : c.muted;
@@ -462,7 +469,7 @@ export const merge: GameDef = {
         g.globalAlpha = 1;
       }
 
-      if (!done) {
+      if (!done && dropsLeft(s)) {
         // Piece in hand, its drop guide down to where it would land, and a ghost there.
         const r = RADII[s.current];
         let land = floorOf(s) - r;
@@ -491,6 +498,14 @@ export const merge: GameDef = {
         g.setLineDash([]);
         g.globalAlpha = ready ? 1 : 0.5;
         piece(g, s.currentType, s.current, s.aimX, DROP_Y + Math.sin(arena.time * 4) * 1.2);
+        if (dropsLeft(s) <= 5) {
+          // Running low: the count beside the piece in hand.
+          const side = s.aimX > W / 2 ? -1 : 1;
+          g.fillStyle = c.bad;
+          g.font = `800 14px ${arena.family}`;
+          g.textAlign = side > 0 ? 'left' : 'right';
+          g.fillText(`×${dropsLeft(s)}`, s.aimX + side * (r + 6), DROP_Y + 5);
+        }
         if (s.currentType === 'bomb') {
           // How far the blast reaches.
           g.strokeStyle = c.bad;
@@ -603,19 +618,18 @@ export const merge: GameDef = {
           done = true;
           fx.shake(4, 0.4);
           fx.flash(c.bad, 0.25, 0.45);
+          if (ev.empty) fx.banner(L('Crate empty!', 'Caisse vide!'), c.bad, '', 1.1);
           arena.linger();
           draw();
           ctx.lose();
         } else draw();
       },
       onKey(e) {
-        const k = e.key.toLowerCase();
-        const dir = k === 'arrowleft' || k === 'a' ? -1 : k === 'arrowright' || k === 'd' ? 1 : 0;
-        if (dir) {
-          if (e.type === 'keydown') s.dir = dir;
-          else if (s.dir === dir) s.dir = 0;
+        if (lr.key(e)) {
+          s.dir = lr.dir;
           return true;
         }
+        const k = e.key.toLowerCase();
         if (k === ' ' || k === 'enter' || k === 'arrowdown' || k === 's') {
           if (e.type === 'keydown' && !done && drop(s)) {
             sfx('tick', { vol: 0.5, pitch: -5 });

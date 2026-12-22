@@ -12,6 +12,7 @@ import {
   createLevel,
   drop,
   DROP_Y,
+  dropsLeft,
   FLOOR,
   floorOf,
   grant,
@@ -25,6 +26,7 @@ import {
   RADII,
   RISE_S,
   rushFor,
+  SETTLE_S,
   step,
   targetFor,
   TWISTS,
@@ -123,6 +125,8 @@ describe('merge rules', () => {
     const a = createLevel(3, new Rng(4));
     const b = createLevel(3, new Rng(4));
     expect(a.kind).toBe(b.kind);
+    // Endless crate: these loops drop more than a level deals.
+    a.budget = b.budget = Infinity;
     const seq = (s: State) =>
       Array.from({ length: 20 }, () => {
         const k = `${s.currentType}${s.current}`;
@@ -189,9 +193,53 @@ describe('merge rules', () => {
     }
   });
 
+  it('where you drop matters: planned drops clear far more often than random ones from Medium up, and Expert is harder than Hard', () => {
+    const N = 40;
+    const won = (d: Difficulty, choose: (s: State, r: Rng) => number) =>
+      wins(N, (k) => {
+        const s = createLevel(d, new Rng(k * 7919));
+        const r = new Rng(k * 3 + d);
+        let since = 1;
+        for (;;) {
+          since += DT;
+          if (since >= 1) {
+            aim(s, choose(s, r));
+            if (drop(s)) since = 0;
+          }
+          const ev = step(s, DT);
+          if (ev.won || ev.lost) return { win: ev.won };
+        }
+      });
+    const planned = LEVELS.map((d) => won(d, chooseX));
+    const random = LEVELS.map((d) => won(d, (s, r) => s.left + r.next() * (s.right - s.left)));
+    for (const d of LEVELS.slice(1)) {
+      expect(
+        planned[d - 1] - random[d - 1],
+        `level ${d}: ${planned[d - 1]} planned, ${random[d - 1]} random of ${N}`,
+      ).toBeGreaterThanOrEqual(N * 0.2);
+      expect(random[d - 1], `level ${d} random`).toBeLessThanOrEqual(N * 0.5);
+    }
+    expect(planned[3]).toBeLessThan(planned[2]);
+  });
+
+  it('the run ends when the crate is empty and nothing merges any more', () => {
+    const s = createLevel(2, new Rng(5), 'classic');
+    s.budget = 1;
+    expect(dropsLeft(s)).toBe(1);
+    expect(drop(s)).toBe(true);
+    s.cooldown = 0;
+    expect(drop(s)).toBe(false);
+    let ev = step(s, DT);
+    let t = 0;
+    for (; t < 10 && !ev.lost; t += DT) ev = step(s, DT);
+    expect(ev.empty).toBe(true);
+    expect(t).toBeGreaterThan(SETTLE_S - 0.1);
+  });
+
   it('overflows when pieces pile above the line', () => {
     const s = createLevel(3, new Rng(5), 'classic');
     s.target = RADII.length; // out of reach: only the overflow can end this run
+    s.budget = Infinity;
     let lost = false;
     for (let t = 0; t < 120 && !lost; t += DT) {
       // Never merge on purpose: alternate the two ends of the jar with whatever comes.
@@ -320,6 +368,7 @@ describe('merge kinds and special pieces', () => {
       const out = new Set<string>();
       for (let seed = 0; seed < 4; seed++) {
         const s = createLevel(3, new Rng(seed), k);
+        s.budget = Infinity;
         for (let i = 0; i < 60; i++) {
           out.add(s.currentType);
           s.cooldown = 0;

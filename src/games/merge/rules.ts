@@ -8,15 +8,17 @@ export const H = 400;
 export const FLOOR = 390;
 /** Pieces resting above the line (this high, lower with the "low lid" twist) for a while end the run. */
 export const LINE = 96;
-export const DROP_Y = 48;
+export const DROP_Y = 64;
 /** Seconds above the line before the jar overflows. */
 export const overflowFor = (d: Difficulty) => byLevel(d, [2.5, 2, 1.8, 1.6, 1.6]);
 /** Radius of each size; two pieces of size k merge into one of size k + 1. */
 export const RADII: readonly number[] = [10, 14, 18, 23, 29, 36, 44, 53];
 /** Points for making a piece of size k. */
 export const mergePoints = (k: number) => 5 * 2 ** k;
-/** Bonus per drop left of the level's budget when the target appears. */
-export const DROP_BONUS = 15;
+/** Bonus per piece left in the crate when the target appears: well over what an extra merge pays. */
+export const dropBonus = (d: Difficulty) => byLevel(d, [20, 45, 70, 100, 130]);
+/** Once the crate is empty, the run ends when nothing has merged for this long. */
+export const SETTLE_S = 2.5;
 
 const GRAVITY = 900;
 /** Physics runs at a fixed rate, so the same drops always settle the same way. */
@@ -93,8 +95,13 @@ const WIDTH_BY_KIND: Partial<Record<KindId, number>> = { narrow: -35, rainbow: -
 const kindWidth = (d: Difficulty, kind: KindId) => jarWidth(d) + (WIDTH_BY_KIND[kind] ?? 0);
 /** Largest size that can be dropped (sizes 0…max, small ones likelier). */
 const dropMax = (d: Difficulty) => byLevel(d, [2, 2, 3, 3, 3]);
-/** Drops expected to make the target; fewer earns the bonus. */
-export const dropBudget = (d: Difficulty) => byLevel(d, [20, 36, 50, 46, 80]);
+/**
+ * Pieces in the crate: make the target before it runs out. Tight enough that where you drop matters
+ * (random drops waste space and fruit), with room for a few mistakes.
+ */
+export const dropBudget = (d: Difficulty) => byLevel(d, [22, 20, 26, 22, 32]);
+/** A few more pieces where some are no use (rocks, bombs) or bounce off (pegs). */
+const BUDGET_BY_KIND: Partial<Record<KindId, number>> = { rocks: 3, bombs: 3, pegs: 3 };
 /** Rush levels: seconds to make the target. */
 export const rushFor = (d: Difficulty) => byLevel(d, [90, 80, 60, 50, 65]);
 /** Points per second left on a rush clock. */
@@ -172,6 +179,9 @@ export interface State {
   dir: number;
   cooldown: number;
   drops: number;
+  /** Pieces in the crate, and seconds since the last drop or merge. */
+  budget: number;
+  idle: number;
   target: number;
   biggest: number;
   /** Seconds a piece has been resting above the line. */
@@ -287,6 +297,8 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, opts: Leve
     dir: 0,
     cooldown: 0,
     drops: 0,
+    budget: dropBudget(d) + (BUDGET_BY_KIND[kind] ?? 0) + (twist === 'rocks' ? 2 : 0),
+    idle: 0,
     target: targetFor(d),
     biggest: 0,
     over: 0,
@@ -331,12 +343,16 @@ export function aim(s: State, x: number) {
   s.aimX = Math.max(s.left + r, Math.min(s.right - r, x));
 }
 
-/** Drop the piece in hand at the aim. False while the last drop is still clearing the spout. */
+/** Pieces left to drop (the one in hand included). */
+export const dropsLeft = (s: State) => Math.max(0, s.budget - s.drops);
+
+/** Drop the piece in hand at the aim. False while the last drop is still clearing the spout, or with the crate empty. */
 export function drop(s: State): boolean {
-  if (s.cooldown > 0) return false;
+  if (s.cooldown > 0 || !dropsLeft(s)) return false;
   aim(s, s.aimX);
   s.bodies.push({ x: s.aimX, y: DROP_Y, px: s.aimX, py: DROP_Y, k: s.current, type: s.currentType, age: 0 });
   s.drops++;
+  s.idle = 0;
   advance(s);
   s.cooldown = COOLDOWN_S;
   aim(s, s.aimX);
@@ -353,9 +369,11 @@ export interface StepEvents {
   power: Power | null;
   won: boolean;
   lost: boolean;
+  /** Lost because the crate ran out (not an overflow or the clock). */
+  empty: boolean;
 }
 
-const none = (): StepEvents => ({ merged: false, blasts: [], crumbled: [], tier: 0, power: null, won: false, lost: false });
+const none = (): StepEvents => ({ merged: false, blasts: [], crumbled: [], tier: 0, power: null, won: false, lost: false, empty: false });
 
 const merges = (a: Body, b: Body) =>
   (a.type === 'fruit' && b.type === 'fruit' && a.k === b.k) ||
@@ -367,6 +385,7 @@ function scored(s: State, k: number, ev: StepEvents) {
   s.score += mergePoints(k);
   s.biggest = Math.max(s.biggest, k);
   ev.merged = true;
+  s.idle = 0;
   if (k >= 3) s.lift = Math.max(0, s.lift - SINK * (k - 2));
   s.chain = s.chainLeft > 0 ? s.chain + 1 : 1;
   s.chainLeft = CHAIN_S;
@@ -545,7 +564,7 @@ export function step(s: State, dt: number): StepEvents {
     s.acc -= STEP;
     tick(s, ev);
     if (s.biggest >= s.target) {
-      s.score += Math.max(0, dropBudget(s.d) - s.drops) * DROP_BONUS;
+      s.score += dropsLeft(s) * dropBonus(s.d);
       if (Number.isFinite(s.clock)) s.score += Math.ceil(s.clock) * CLOCK_BONUS;
       ev.won = true;
       return ev;
@@ -554,6 +573,8 @@ export function step(s: State, dt: number): StepEvents {
   const above = s.bodies.some((b) => b.age > GRACE_S && b.y - RADII[b.k] < s.line);
   s.over = above ? s.over + dt : 0;
   if (s.over >= s.overflowS) ev.lost = true;
+  s.idle += dt;
+  if (!dropsLeft(s) && s.idle >= SETTLE_S && !ev.lost) ev.lost = ev.empty = true;
   if (Number.isFinite(s.clock) && (s.clock -= dt) <= 0) {
     s.clock = 0;
     ev.lost = true;
