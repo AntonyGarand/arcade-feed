@@ -65,24 +65,24 @@ const MAGNET_R = 3;
 /** Balls per run. */
 export const livesFor = (d: Difficulty) => byLevel(d, [5, 4, 3, 3, 3]);
 /** Seconds allowed per cell of the planned route, and the slack on top: the clock tightens steeply. */
-export const secPerCellFor = (d: Difficulty) => byLevel(d, [0.6, 0.45, 0.34, 0.27, 0.22]);
-const slackFor = (d: Difficulty) => byLevel(d, [8, 6, 4, 3, 2]);
+export const secPerCellFor = (d: Difficulty) => byLevel(d, [0.6, 0.42, 0.3, 0.26, 0.22]);
+const slackFor = (d: Difficulty) => byLevel(d, [8, 5, 3, 3, 3]);
 /** How far the light reaches in the dark (cells). */
 export const lightFor = (d: Difficulty) => byLevel(d, [4.5, 4, 3.4, 3, 2.6]);
 /** Sliding walls: gap width (cells) and speed (cells/s). */
-export const gapFor = (d: Difficulty) => byLevel(d, [3, 2.6, 2.2, 1.8, 1.5]);
-export const slideSpeedFor = (d: Difficulty) => byLevel(d, [1.1, 1.5, 1.9, 2.3, 2.7]);
-export const parFor = (d: Difficulty) => byLevel(d, [40, 45, 50, 55, 60]);
+export const gapFor = (d: Difficulty) => byLevel(d, [3, 2.5, 2.1, 1.9, 1.7]);
+export const slideSpeedFor = (d: Difficulty) => byLevel(d, [1.1, 1.5, 1.9, 2.2, 2.5]);
+export const parFor = (d: Difficulty) => byLevel(d, [16, 21, 25, 30, 32]);
 
 /** The kinds of board a level can deal; kinds slower to cross get a little more time per cell. */
 export const KINDS = [
-  { id: 'maze', weight: 2, pace: 1 },
-  { id: 'ice', pace: 1.35 },
+  { id: 'maze', weight: 2, pace: 1.12 },
+  { id: 'ice', pace: 1.05 },
   { id: 'pits', pace: 1.2 },
   { id: 'slide', pace: 1.2 },
-  { id: 'dark', min: 2, pace: 1.4 },
-  { id: 'keys', min: 2, pace: 1.4 },
-  { id: 'bumpers', pace: 1 },
+  { id: 'dark', min: 2, pace: 1.55 },
+  { id: 'keys', min: 2, pace: 1.55 },
+  { id: 'bumpers', pace: 0.92 },
 ] as const satisfies readonly (Kind & { id: KindId; pace: number })[];
 
 /** A pickup (gem or key), its centre in cells. */

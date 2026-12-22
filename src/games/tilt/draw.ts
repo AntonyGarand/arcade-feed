@@ -18,11 +18,73 @@ export const viewOf = (s: State): View => {
 
 const gemTrace: Trace = (g, r) => glyphPath(g, 3, 0, 0, r);
 
+/** The board's floor: pale wood, light enough in dark mode too that pits read as holes. */
+const floorOf = (arena: Arena) => {
+  const c = arena.colors;
+  return arena.dark ? mix(mix(c.cell, c.paper, 0.24), c.p[0], 0.16) : mix(c.paper, c.p[3], 0.2);
+};
+
+/** Walls by kind: hedges in the mazes, frosty blocks round the rink, wooden rails elsewhere. */
+function wallOf(arena: Arena, s: State): string {
+  const c = arena.colors;
+  if (s.kind === 'maze' || s.kind === 'dark') return mix(c.p[2], c.coal, arena.dark ? 0.32 : 0.22);
+  if (s.kind === 'ice') return mix(c.p[1], c.paper, arena.dark ? 0.25 : 0.4);
+  return mix(c.p[0], c.coal, 0.42);
+}
+
+/** The board: planks from edge to edge, under everything. */
+export function drawFloor(arena: Arena, g: CanvasRenderingContext2D, s: State, v: View) {
+  const w = s.cols * v.c;
+  const h = s.rows * v.c;
+  g.fillStyle = floorOf(arena);
+  g.fillRect(v.ox, v.oy, w, h);
+  g.strokeStyle = alpha(arena.colors.ink, arena.dark ? 0.07 : 0.06);
+  g.lineWidth = 1;
+  g.beginPath();
+  for (let y = 1; y < s.rows; y++) {
+    g.moveTo(v.ox, v.oy + y * v.c);
+    g.lineTo(v.ox + w, v.oy + y * v.c);
+  }
+  g.stroke();
+}
+
+/** A pit: a dark hole with a raised rim along every side that isn't more pit (so pits side by side make one hole). */
+function drawPit(arena: Arena, g: CanvasRenderingContext2D, s: State, x: number, y: number, px: number, py: number, k: number) {
+  const c = arena.colors;
+  const pit = (dx: number, dy: number) => {
+    const nx = x + dx;
+    const ny = y + dy;
+    return nx >= 0 && ny >= 0 && nx < s.cols && ny < s.rows && s.tiles[ny * s.cols + nx] === PIT;
+  };
+  const [up, right, down, left] = [pit(0, -1), pit(1, 0), pit(0, 1), pit(-1, 0)];
+  const rad = (a: boolean, b: boolean, r: number) => (a || b ? 0 : r);
+  const corners = (r: number) => [rad(up, left, r), rad(up, right, r), rad(down, right, r), rad(down, left, r)];
+  const rim = k * 0.12;
+  const shape = (e: number, r: number) => {
+    const l = left ? 0 : e;
+    const t = up ? 0 : e;
+    g.beginPath();
+    g.roundRect(px + l, py + t, k - l - (right ? -0.3 : e), k - t - (down ? -0.3 : e), corners(r));
+  };
+  g.fillStyle = mix(c.p[0], c.coal, arena.dark ? 0.1 : 0.35);
+  shape(0.5, k * 0.38);
+  g.fill();
+  g.fillStyle = mix(c.coal, '#000000', 0.45);
+  shape(rim, k * 0.3);
+  g.fill();
+  // The far wall catches a little light, so it looks deep.
+  if (up) return;
+  g.fillStyle = alpha(c.p[0], 0.28);
+  g.beginPath();
+  g.roundRect(px + (left ? 0 : rim), py + rim, k - (left ? 0 : rim) - (right ? 0 : rim), k * 0.16, [...corners(k * 0.3).slice(0, 2), 0, 0]);
+  g.fill();
+}
+
 /** Floors (ice, mud), pits, walls, doors and gates. */
 export function drawTiles(arena: Arena, g: CanvasRenderingContext2D, s: State, v: View) {
   const c = arena.colors;
   const { c: k, ox, oy } = v;
-  const ice = alpha(c.p[5], arena.dark ? 0.28 : 0.35);
+  const ice = mix(floorOf(arena), arena.dark ? c.p[1] : c.p[5], arena.dark ? 0.42 : 0.45);
   const mud = mix(c.p[0], c.coal, 0.5);
   for (let y = 0; y < s.rows; y++)
     for (let x = 0; x < s.cols; x++) {
@@ -52,15 +114,11 @@ export function drawTiles(arena: Arena, g: CanvasRenderingContext2D, s: State, v
           g.fill();
         }
       } else if (t === PIT) {
-        g.fillStyle = mix(c.coal, c.cellAlt, 0.12);
-        g.beginPath();
-        g.roundRect(px + k * 0.04, py + k * 0.04, k * 0.92, k * 0.92, k * 0.3);
-        g.fill();
-        const grad = g.createRadialGradient(px + k / 2, py + k * 0.62, k * 0.05, px + k / 2, py + k / 2, k * 0.6);
-        grad.addColorStop(0, alpha(c.coal, 1));
-        grad.addColorStop(1, alpha(c.coal, 0));
-        g.fillStyle = grad;
-        g.fill();
+        if (s.kind === 'ice') {
+          g.fillStyle = ice;
+          g.fillRect(px, py, k + 0.3, k + 0.3);
+        }
+        drawPit(arena, g, s, x, y, px, py, k);
       } else if (t >= GATE_R && t <= GATE_D) {
         const [dx, dy] = GATE_DIRS[t - GATE_R];
         g.save();
@@ -84,6 +142,7 @@ export function drawTiles(arena: Arena, g: CanvasRenderingContext2D, s: State, v
       }
     }
   // Walls: one bevelled block per horizontal run.
+  const wall = wallOf(arena, s);
   for (let y = 0; y < s.rows; y++)
     for (let x = 0; x < s.cols;) {
       if (s.tiles[y * s.cols + x] !== WALL) {
@@ -92,7 +151,7 @@ export function drawTiles(arena: Arena, g: CanvasRenderingContext2D, s: State, v
       }
       let e = x;
       while (e < s.cols && s.tiles[y * s.cols + e] === WALL) e++;
-      arena.block(g, ox + x * k, oy + y * k, (e - x) * k, k, c.muted, 2, false, 0.6);
+      arena.block(g, ox + x * k, oy + y * k, (e - x) * k, k, wall, 2, false, 0.6);
       x = e;
     }
   for (let y = 0; y < s.rows; y++)
@@ -154,7 +213,7 @@ export function drawPieces(arena: Arena, g: CanvasRenderingContext2D, s: State, 
     const wave = Math.sin(arena.time * 6) * k * 0.04;
     arena.box(g, x + k * 0.35, y + k * 0.15 + wave, k * 0.4, k * 0.28, ch.on ? c.good : c.muted, 1, false);
   }
-  // The goal: a hole with a pulsing ring.
+  // The goal: a hole in a green collar (pits have none), with a pulsing ring.
   const gx = ox + (s.goal.x + 0.5) * k;
   const gy = oy + (s.goal.y + 0.5) * k;
   const pulse = 0.5 + 0.5 * Math.sin(arena.time * 4);
@@ -165,7 +224,8 @@ export function drawPieces(arena: Arena, g: CanvasRenderingContext2D, s: State, 
   g.arc(gx, gy, GOAL_R * k * (1.1 + 0.25 * pulse), 0, Math.PI * 2);
   g.stroke();
   g.globalAlpha = 1;
-  arena.disc(g, gx, gy, GOAL_R * k, c.coal);
+  arena.disc(g, gx, gy, GOAL_R * k * 1.12, c.good);
+  arena.disc(g, gx, gy, GOAL_R * k * 0.78, c.coal);
   for (const q of s.keys) {
     if (q.got) continue;
     const x = ox + q.x * k;
@@ -184,7 +244,7 @@ export function drawPieces(arena: Arena, g: CanvasRenderingContext2D, s: State, 
   for (const q of s.gems) {
     if (q.got) continue;
     const bob = Math.sin(arena.time * 3 + q.x * 2 + q.y) * k * 0.05;
-    arena.gem(g, ox + q.x * k, oy + q.y * k + bob, k * 0.24, c.p[4], gemTrace, true, 1, Math.sin(arena.time * 2 + q.y) * 0.2);
+    arena.gem(g, ox + q.x * k, oy + q.y * k + bob, k * 0.3, c.p[4], gemTrace, true, 1, Math.sin(arena.time * 2 + q.y) * 0.2);
   }
 }
 

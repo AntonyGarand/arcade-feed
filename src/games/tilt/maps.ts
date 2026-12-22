@@ -236,8 +236,8 @@ function carve(rng: Rng, cw: number, ch: number, braid: number): Board {
 }
 
 /** Lattice size of generated mazes. */
-const mazeW = (d: Difficulty) => byLevel(d, [5, 5, 6, 7, 7]);
-const mazeH = (d: Difficulty) => byLevel(d, [6, 7, 8, 9, 10]);
+const mazeW = (d: Difficulty) => byLevel(d, [5, 6, 7, 7, 7]);
+const mazeH = (d: Difficulty) => byLevel(d, [6, 7, 9, 9, 10]);
 /** Gems on a generated board. */
 const gemsFor = (d: Difficulty) => byLevel(d, [5, 6, 7, 8, 9]);
 /** Open-room size (ice rink, bumper room, pit field). */
@@ -249,7 +249,7 @@ function genMaze(rng: Rng, d: Difficulty, kind: KindId): Board {
   const b = carve(rng, mazeW(d), mazeH(d), kind === 'keys' ? 0 : kind === 'dark' ? 0.25 : 0.4);
   if (kind === 'keys') addLocks(b, rng, d);
   // Pits at the end of some dead ends: overshoot a junction and you're in.
-  const pits = kind === 'maze' ? byLevel(d, [0, 1, 2, 3, 4]) : kind === 'dark' ? byLevel(d, [0, 1, 2, 2, 3]) : byLevel(d, [0, 0, 1, 1, 2]);
+  const pits = kind === 'maze' ? byLevel(d, [0, 2, 4, 5, 6]) : kind === 'dark' ? byLevel(d, [0, 1, 2, 3, 3]) : byLevel(d, [0, 0, 1, 1, 2]);
   for (const e of rng.shuffle(deadEnds(b).filter((c) => !taken(b, c))).slice(0, pits)) set(b, e.x, e.y, PIT);
   placeGems(b, rng, gemsFor(d));
   return b;
@@ -293,15 +293,15 @@ function addLocks(b: Board, rng: Rng, d: Difficulty) {
   }
 }
 
-/** A winding bridge over a pit field, `w` cells wide, with gem spurs off its sides. */
+/** A winding bridge over a pit field, `w` cells wide (at Master its crossings are one cell wide), with gem spurs off its sides. */
 function genPits(rng: Rng, d: Difficulty): Board {
   const b = empty(roomW(d), roomH(d), PIT);
-  const w = byLevel(d, [3, 2, 2, 1, 1]);
-  const lay = (x: number, y: number) => {
-    for (let i = 0; i < w; i++)
-      for (let j = 0; j < w; j++) {
-        const cx = Math.min(b.cols - 2, x + i - Math.floor((w - 1) / 2));
-        const cy = Math.min(b.rows - 2, y + j - Math.floor((w - 1) / 2));
+  const w = byLevel(d, [3, 3, 2, 2, 2]);
+  const lay = (x: number, y: number, wide = w) => {
+    for (let i = 0; i < wide; i++)
+      for (let j = 0; j < wide; j++) {
+        const cx = Math.min(b.cols - 2, x + i - Math.floor((wide - 1) / 2));
+        const cy = Math.min(b.rows - 2, y + j - Math.floor((wide - 1) / 2));
         if (cx > 0 && cy > 0) set(b, cx, cy, FLOOR);
       }
   };
@@ -313,7 +313,7 @@ function genPits(rng: Rng, d: Difficulty): Board {
   while (y > 1) {
     let nx = rng.int(1 + Math.floor(w / 2), b.cols - 2 - Math.floor(w / 2));
     if (Math.abs(nx - x) < 2) nx = x < b.cols / 2 ? Math.min(b.cols - 2, x + 3) : Math.max(1, x - 3);
-    for (; x !== nx; x += Math.sign(nx - x)) lay(x, y);
+    for (; x !== nx; x += Math.sign(nx - x)) lay(x, y, d === 5 ? 1 : w);
     lay(x, y);
     turns.push({ x, y });
     const up = Math.min(y - 1, rng.int(2, 3));
@@ -341,7 +341,7 @@ function genSlide(rng: Rng, d: Difficulty): Board {
   const walls = byLevel(d, [3, 4, 4, 5, 6]);
   const cols = byLevel(d, [11, 11, 13, 13, 13]);
   const b = empty(cols, 3 + walls * 3 + 1, FLOOR);
-  const edgePits = byLevel(d, [0, 0, 0.5, 0.8, 1]);
+  const edgePits = byLevel(d, [0, 0.35, 0.7, 0.7, 0.8]);
   for (let k = 0; k < walls; k++) {
     const y = 3 + k * 3;
     b.slides.push({ y, x0: 1, x1: cols - 1, gap: 2, at: rng.int(1, cols - 4), dir: rng.chance(0.5) ? 1 : -1, speed: 1 });
@@ -355,7 +355,7 @@ function genSlide(rng: Rng, d: Difficulty): Board {
   return b;
 }
 
-/** An open room: an ice rink with islands, or a bumper room with mud; pits from Hard up. */
+/** An open room: an ice rink with islands, or a bumper room with mud; pits from Medium up. */
 function genRoom(rng: Rng, d: Difficulty, kind: KindId): Board {
   for (let tries = 0; ; tries++) {
     const ice = kind === 'ice';
@@ -365,7 +365,7 @@ function genRoom(rng: Rng, d: Difficulty, kind: KindId): Board {
     const near = (c: Cell, q: Cell, r: number) => Math.abs(c.x - q.x) <= r && Math.abs(c.y - q.y) <= r;
     const inner = cellsWhere(b, (x, y) => x > 0 && y > 0 && x < b.cols - 1 && y < b.rows - 1);
     const fresh = (c: Cell) => !near(c, b.start, 1) && !near(c, b.goal, 1) && at(b, c.x, c.y) !== WALL && !taken(b, c);
-    const pits = Math.max(0, byLevel(d, [0, 0, 0.05, 0.08, 0.11]) - tries * 0.01);
+    const pits = Math.max(0, byLevel(d, [0, 0.04, 0.08, 0.1, 0.12]) - tries * 0.01);
     for (const c of inner) {
       if (!fresh(c)) continue;
       const r = rng.next();

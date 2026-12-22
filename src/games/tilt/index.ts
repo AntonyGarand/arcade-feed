@@ -1,11 +1,11 @@
 import './style.css';
 import { L, P } from '../../core/i18n';
-import type { GameDef } from '../../core/types';
+import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { comboPop, comboTier } from '../../kits/combo/combo';
 import { gestures, keyDir } from '../../kits/gesture/gesture';
 import { haptic, sfx } from '../../kits/sound/sound';
-import { drawBall, drawDark, drawHud, drawPieces, drawTiles, viewOf } from './draw';
+import { drawBall, drawDark, drawFloor, drawHud, drawPieces, drawTiles, viewOf } from './draw';
 import {
   COMBO_TIERS,
   createLevel,
@@ -63,7 +63,7 @@ const POWER_NAMES: Record<Power, () => string> = {
 export const tilt: GameDef = {
   id: 'tilt',
   get name() {
-    return L('Tilt', 'Bascule');
+    return L('Marble Run', 'Roule-bille');
   },
   get rules() {
     return L('Tilt the maze to roll the ball into the hole.', 'Inclinez le labyrinthe pour mener la bille au trou.');
@@ -113,11 +113,11 @@ export const tilt: GameDef = {
     ],
   }),
   stars: (d) => {
-    // Two: most gems, a ball lost at most. Three: every gem, no fall and a good share of the clock left.
+    // Two: most gems, a ball lost at most. Three: every gem, no fall and a good share of the clock left (over half up to Medium).
     const lives = livesFor(d);
     return [
       Math.round(GEM_POINTS * 0.6) + LIFE_POINTS * (lives - 1) + Math.round(TIME_POINTS * 0.1),
-      GEM_POINTS + LIFE_POINTS * lives + Math.round(TIME_POINTS * [0.25, 0.25, 0.22, 0.2, 0.18][d - 1]),
+      GEM_POINTS + LIFE_POINTS * lives + Math.round(TIME_POINTS * byLevel(d, [0.6, 0.55, 0.45, 0.35, 0.27])),
     ];
   },
   par: (d) => parFor(d),
@@ -153,7 +153,7 @@ export const tilt: GameDef = {
     function draw() {
       const g = arena.begin();
       if (!g) return;
-      arena.field(g, view.ox, view.oy, s.cols * view.c, s.rows * view.c, view.c, 0, false);
+      drawFloor(arena, g, s, view);
       drawTiles(arena, g, s, view);
       drawPieces(arena, g, s, view);
       drawBall(arena, g, s, view);
