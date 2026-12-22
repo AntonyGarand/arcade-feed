@@ -12,7 +12,6 @@ import {
   DRAG_FULL,
   FOOT_X,
   FOOT_Y,
-  fuelFor,
   groundAt,
   H,
   MAX_TILT,
@@ -51,7 +50,7 @@ export const lander: GameDef = {
       [380, 630],
       [330, 555],
     ] as const),
-  par: (d) => Math.round(fuelFor(d) * 2 + 6),
+  par: (d) => byLevel(d, [16, 15, 14, 14, 14]),
   pad: () => ({
     left: [btn('ArrowLeft', 'ccw', L('Tilt left', 'Pencher à gauche')), btn('ArrowRight', 'cw', L('Tilt right', 'Pencher à droite'))],
     right: [btn('ArrowUp', 'thrust', L('Engine', 'Moteur'))],

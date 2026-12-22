@@ -37,7 +37,7 @@ const HATCH_MAX = 3;
 export const EGG_POINTS = 60;
 /** The clock of a blitz field, in seconds. */
 const limitFor = (d: Difficulty) => byLevel(d, [80, 80, 85, 95, 100]);
-export const parFor = (d: Difficulty) => byLevel(d, [60, 70, 80, 90, 100]);
+export const parFor = (d: Difficulty) => byLevel(d, [45, 55, 62, 72, 80]);
 /** Gems hidden in the open field: claim the ground under one to collect it. */
 export const gemsFor = (d: Difficulty) => byLevel(d, [2, 2, 3, 3, 3]);
 export const GEM_POINTS = 40;
@@ -82,14 +82,14 @@ const SAME: Partial<Record<TwistId, KindId>> = { fuse: 'fuse', blitz: 'blitz', m
 
 /**
  * Two stars: a clear with a life to spare and some big captures. Three: no life lost, mostly big
- * captures with a streak of double points or gems, and a good share of the par time to spare.
+ * captures with a streak of double points or gems, and a few seconds under par.
  */
 export const starGoals = (d: Difficulty): [number, number] => {
   const base = goalFor(d) * 10;
   const lives = livesFor(d);
   return [
     Math.round(base * byLevel(d, [1.3, 1.4, 1.5, 1.6, 1.7])) + (lives - 1) * LIFE_BONUS,
-    Math.round(base * byLevel(d, [1.7, 1.9, 2.1, 2.25, 2.35])) + lives * LIFE_BONUS + Math.round(parFor(d) * 0.3) * TIME_POINTS,
+    Math.round(base * byLevel(d, [1.7, 1.9, 2.1, 2.25, 2.35])) + lives * LIFE_BONUS + byLevel(d, [3, 6, 6, 9, 10]) * TIME_POINTS,
   ];
 };
 

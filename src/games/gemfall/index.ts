@@ -119,7 +119,7 @@ export const gemfall: GameDef = {
   }),
   // Points per gem climb with the level (deeper cascades, more rubble): three stars takes chained clears all the way.
   stars: (d) => [goalFor(d) * byLevel(d, [17, 19, 21, 22, 24]), goalFor(d) * byLevel(d, [26, 29, 33, 37, 44])],
-  par: (d) => Math.round(goalFor(d) * 1.5 + 20),
+  par: (d) => Math.round(goalFor(d) * 0.9 + 2),
   pad: () => ({
     left: [
       btn('ArrowLeft', 'left', L('Left', 'Gauche'), true),

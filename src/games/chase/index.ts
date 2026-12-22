@@ -96,7 +96,7 @@ export const chase: GameDef = {
       base + LIVES * LIFE_BONUS + byLevel(d, [900, 1100, 1400, 1600, 1700]),
     ];
   },
-  par: (d) => byLevel(d, [40, 45, 60, 65, 75]),
+  par: (d) => byLevel(d, [28, 30, 36, 45, 50]),
   pad: () => ({ left: 'dpad' }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);

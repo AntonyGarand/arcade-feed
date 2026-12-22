@@ -26,7 +26,7 @@ const BONUS_AT = [0.3, 0.7];
 /** The first owl leaves the nest after this many seconds. */
 export const FIRST_OUT = 3.2;
 /** Seconds of each chase phase, between the scatters. */
-const chaseFor = (d: Difficulty) => byLevel(d, [20, 20, 24, 28, 32]);
+const CHASE = [20, 20, 24, 28, 32];
 
 /**
  * Owl personalities: in release order 0 chases directly (by the shortest way from Expert up), 1
@@ -90,13 +90,14 @@ const MAGNET_REACH = 2;
 export const chasersFor = (d: Difficulty) => byLevel(d, [2, 3, 4, 4, 5]);
 /** Hero speed in cells per second, and the owls' speed as a share of it. */
 export const heroSpeedFor = (d: Difficulty) => byLevel(d, [5, 5.4, 5.8, 6.1, 6.4]);
-export const paceFor = (d: Difficulty) => byLevel(d, [0.72, 0.8, 0.86, 0.88, 0.91]);
+const PACE = [0.72, 0.8, 0.86, 0.88, 0.91];
+export const paceFor = (d: Difficulty) => PACE[d - 1];
 /** Seconds a berry scares the owls. */
 export const frightFor = (d: Difficulty) => byLevel(d, [7, 5.5, 4, 3, 2.3]);
 /** Seconds between two owls leaving the nest. */
 const gapFor = (d: Difficulty) => byLevel(d, [7, 5.5, 4, 3.2, 2.6]);
 /** Seconds of each scatter phase (owls head for their corners), between the chase phases. */
-const scatterFor = (d: Difficulty) => byLevel(d, [7, 6, 4.5, 3.5, 2.5]);
+const SCATTER = [7, 6, 4.5, 3.5, 2.5];
 const bonusFor = (d: Difficulty) => byLevel(d, [100, 200, 300, 500, 700]);
 /** About the fewest seeds (and berries) a level deals, for the star goals. */
 export const seedsFor = (d: Difficulty) => byLevel(d, [74, 86, 122, 139, 153]);
@@ -639,7 +640,7 @@ function tick(s: State, dt: number, ev: StepEvents) {
       s.fright = 0;
       for (const ch of s.chasers) ch.fright = false;
     }
-  } else if (s.phase < 3 && (s.phaseT += dt) >= (s.phase % 2 ? chaseFor(s.d) : scatterFor(s.d))) {
+  } else if (s.phase < 3 && (s.phaseT += dt) >= (s.phase % 2 ? CHASE : SCATTER)[s.d - 1]) {
     s.phase++;
     s.phaseT = 0;
     for (const ch of s.chasers) if (ch.mode === 'run') reverse(s, ch);
