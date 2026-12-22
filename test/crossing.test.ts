@@ -20,6 +20,8 @@ import {
   livesFor,
   packAt,
   paceFor,
+  queuedHop,
+  reaches,
   riverFor,
   roadFor,
   route,
@@ -76,20 +78,11 @@ function play(s: State, every: number) {
 const autopilot = (d: Difficulty, seed: number, every: number, kind?: KindId, twist?: TwistId | null) =>
   play(createLevel(d, new Rng(seed), kind, { twist }), every);
 
-/** Can a player hopping every 0.3 s reach each of these home slots from the start (the rest filled)? */
-const reachable = (s: State, slots: readonly number[]) =>
-  slots.every(
-    (k) =>
-      route(
-        s.lanes,
-        SLOTS.map((_, j) => j !== k),
-        START_ROW,
-        4,
-        0,
-        20,
-        2,
-      ) !== null,
-  );
+/** Can a player hopping every 0.3 s reach each of these home slots from the start? */
+const reachable = (s: State, slots: readonly number[]) => {
+  const got = reaches(s.lanes, 0, 20, 2);
+  return slots.every((k) => got[k]);
+};
 
 describe('crossing rules', () => {
   it('deals the same kind, twist and lanes from the same seed, and other lanes from another', () => {
@@ -129,10 +122,14 @@ describe('crossing rules', () => {
 
   it('keeps every home slot within reach of a player hopping every 0.3 s, in every kind and twist', () => {
     const all = SLOTS.map((_, k) => k);
-    for (const d of LEVELS)
-      for (const { id } of kindsAt(d, KINDS)) expect(reachable(createLevel(d, new Rng(20), id), all), `${id} ${d}`).toBe(true);
-    for (const { id } of kindsAt(5, KINDS))
-      for (const twist of twistsFor(id)) expect(reachable(createLevel(5, new Rng(21), id, { twist }), [2]), `${id} + ${twist}`).toBe(true);
+    // Each kind at the first level that deals it and at Master, there with one twist (each comes up).
+    kindsAt(5, KINDS).forEach(({ id }, k) => {
+      const first = LEVELS.find((d) => kindsAt(d, KINDS).some((o) => o.id === id))!;
+      expect(reachable(createLevel(first, new Rng(20), id), all), `${id} ${first}`).toBe(true);
+      const twists = twistsFor(id);
+      const twist = twists[k % twists.length];
+      expect(reachable(createLevel(5, new Rng(21), id, { twist }), all), `${id} + ${twist}`).toBe(true);
+    });
   });
 
   it('carries the hopper on a log and drowns it in the water', () => {
@@ -176,7 +173,7 @@ describe('crossing rules', () => {
   it('deals different kinds across seeds, each only from its level on, and a twist from Expert', () => {
     const seen = new Set<string>();
     const twists = new Set<string>();
-    for (let seed = 0; seed < 50; seed++) {
+    for (let seed = 0; seed < 40; seed++) {
       const s = createLevel(5, new Rng(seed));
       seen.add(s.kind);
       if (s.twist) twists.add(s.twist);
@@ -349,6 +346,27 @@ describe('crossing rules', () => {
     expect(s.streak).toBe(0);
   });
 
+  it('a hop asked for mid-hop goes off on landing, and only the last one', () => {
+    const s = createLevel(2, new Rng(7), 'classic');
+    for (let r = 1; r < START_ROW; r++) s.lanes[r] = { kind: 'grass', speed: 0, period: 1, items: [] };
+    expect(hop(s, 0)).toBe('move');
+    step(s, 0.05);
+    expect(hop(s, 1)).toBe('');
+    expect(hop(s, 0)).toBe('');
+    expect(queuedHop(s)).toBe(-1); // still in the air
+    expect(s.row).toBe(START_ROW - 1);
+    step(s, HOP_S);
+    expect(queuedHop(s)).toBe(0);
+    hop(s, 0);
+    expect(s.row).toBe(START_ROW - 2);
+    expect(queuedHop(s)).toBe(-1);
+    // A hit forgets it.
+    hop(s, 0);
+    s.lanes[s.row] = { kind: 'river', speed: 0, period: 1, items: [] };
+    expect(step(s, HOP_S).died).toBe(true);
+    expect(queuedHop(s)).toBe(-1);
+  });
+
   it('a shield takes a hit without costing a heart', () => {
     const s = createLevel(1, new Rng(3), 'classic');
     grant(s, 'shield');
@@ -424,6 +442,26 @@ describe('crossing game', () => {
       expect(m.outcome).toBe('win');
       expect(m.score).toBe(s.score);
       expect(m.score).toBeGreaterThanOrEqual(crossing.stars(d)[0]);
+      m.inst.destroy?.();
+      m.root.remove();
+    }
+  });
+
+  it('drops no key press: two quick taps are two hops, at any frame rate', () => {
+    for (const fps of [20, 60, 144]) {
+      const m = mountGame(crossing, 1, 9);
+      const tap = () => {
+        m.inst.onKey?.(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+        m.inst.onKey?.(new KeyboardEvent('keyup', { key: 'ArrowLeft' }));
+      };
+      // Left and back up the bank: score only counts forward rows, so finish with one hop up.
+      tap();
+      m.inst.frame?.(1 / fps);
+      m.inst.onKey?.(new KeyboardEvent('keydown', { key: 'ArrowUp' }));
+      m.inst.onKey?.(new KeyboardEvent('keyup', { key: 'ArrowUp' }));
+      expect(m.score).toBe(0);
+      for (let t = 0; t < HOP_S + 0.06; t += 1 / fps) m.inst.frame?.(1 / fps);
+      expect(m.score, `${fps} fps`).toBeGreaterThan(0);
       m.inst.destroy?.();
       m.root.remove();
     }

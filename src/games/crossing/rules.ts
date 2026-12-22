@@ -189,23 +189,23 @@ export function gatorSoon(lanes: Lane[], slot: number, t: number): number {
   return g ? GATOR_S - mod(t + g[slot], GATOR_S) : Infinity;
 }
 
-/** Would a hopper at column `x` (left edge of its cell) of `row` be hit, drowned or swept away at lane clock `t`? */
-export function hazard(lanes: Lane[], row: number, x: number, t: number): boolean {
+/** Would a hopper at column `x` (left edge of its cell) of `row` be hit, drowned or swept away at lane clock `t`? `at`: its items' places then, if known. */
+export function hazard(lanes: Lane[], row: number, x: number, t: number, at?: readonly number[]): boolean {
   const lane = lanes[row];
   if (lane.kind === 'goal') {
     const slot = SLOTS.indexOf(Math.round(x));
     return slot >= 0 && gatorAt(lanes, slot, t);
   }
   if (lane.kind === 'road')
-    return lane.items.some((it) => {
-      const ix = itemX(lane, it, t);
+    return lane.items.some((it, k) => {
+      const ix = at ? at[k] : itemX(lane, it, t);
       return ix < x + 0.5 + HALF && ix + it.len > x + 0.5 - HALF;
     });
   if (lane.kind !== 'river') return false;
   if (x < -0.45 || x > COLS - 0.55) return true;
   const c = x + 0.5;
-  return !lane.items.some((it) => {
-    const ix = itemX(lane, it, t);
+  return !lane.items.some((it, k) => {
+    const ix = at ? at[k] : itemX(lane, it, t);
     if (c < ix || c >= ix + it.len) return false;
     if (it.type === 'turtle' || it.type === 'lily') return sunk(it, t) < 1;
     // A crocodile's back is safe; its jaws (the end it swims towards) bite.
@@ -256,6 +256,8 @@ export interface State {
   x: number;
   /** Seconds before the next hop is allowed. */
   cool: number;
+  /** A hop asked for mid-hop: it goes off as soon as this one lands (-1: none). Only the last one counts. */
+  next: Dir | -1;
   /** Seconds left of the splash/squash before respawning (0 = alive). */
   dead: number;
   lives: number;
@@ -473,6 +475,7 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, deal: Deal
     row: START_ROW,
     x: START_COL,
     cool: 0,
+    next: -1,
     dead: 0,
     lives,
     maxLives: lives,
@@ -485,22 +488,16 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, deal: Deal
   };
 }
 
-function fair(lanes: Lane[]): boolean {
-  return SLOTS.every((_, k) => {
-    const filled = SLOTS.map((__, j) => j !== k);
-    return [0, 6.3, 13.7].every((t0) => route(lanes, filled, START_ROW, START_COL, t0, 20, 2) !== null);
-  });
-}
+const fair = (lanes: Lane[]) => [0, 6.3, 13.7].every((t0) => reaches(lanes, t0, 20, 2).every(Boolean));
 
 /** Steps per hop slot used by the solver (and by anything that wants to replay its plan exactly). */
 export const SUBSTEPS = 3;
 const SUB = HOP_S / SUBSTEPS;
 
 /**
- * Fastest plan from (row, x) at lane clock t0 into a free home slot, searching hop slots in time (BFS):
- * one action per HOP_S (-1 = wait), each followed by SUBSTEPS steps of HOP_S / SUBSTEPS. Null when no
- * plan reaches a slot within `maxS` seconds. With `every` > 1 it only hops on every `every`-th slot (a
- * slower player). `freeze` is the frozen traffic left (seconds) at the start.
+ * Fastest plan from (row, x) at lane clock t0 into a free home slot. Null when none gets there within
+ * `maxS` seconds. With `every` > 1 it only hops on every `every`-th slot (a slower player). `freeze` is
+ * the frozen traffic left (seconds) at the start.
  */
 export function route(
   lanes: Lane[],
@@ -512,6 +509,39 @@ export function route(
   every = 1,
   freeze = 0,
 ): (Dir | -1)[] | null {
+  let found: (Dir | -1)[] | null = null;
+  explore(lanes, filled, row, x, t0, maxS, every, freeze, (_, plan) => {
+    found = plan();
+    return true;
+  });
+  return found;
+}
+
+/** Which home slots a player hopping every `every`-th slot can reach from the start within `maxS` seconds. */
+export function reaches(lanes: Lane[], t0: number, maxS: number, every: number): boolean[] {
+  const got = SLOTS.map(() => false);
+  explore(lanes, got.slice(), START_ROW, START_COL, t0, maxS, every, 0, (slot) => {
+    got[slot] = true;
+    return got.every(Boolean);
+  });
+  return got;
+}
+
+/**
+ * Search hop slots in time (BFS): one action per HOP_S (-1 = wait), each followed by SUBSTEPS steps of
+ * HOP_S / SUBSTEPS. Calls `home` each time a path gets into a free slot (with its plan), until it returns true.
+ */
+function explore(
+  lanes: Lane[],
+  filled: boolean[],
+  row: number,
+  x: number,
+  t0: number,
+  maxS: number,
+  every: number,
+  freeze: number,
+  home: (slot: number, plan: () => (Dir | -1)[]) => boolean,
+): void {
   interface Node {
     row: number;
     x: number;
@@ -534,6 +564,13 @@ export function route(
       frz = k2.freeze;
       times.push(tt);
     }
+    // How far each lane carries a rider in each substep (the same for every path in this slot).
+    const drift = lanes.map((lane) =>
+      lane.kind === 'river' && lane.speed !== 0 ? times.map((u, j) => travel(lane, u) - travel(lane, j ? times[j - 1] : t)) : null,
+    );
+    // Where each lane's items are after each substep, worked out the first time a path needs them.
+    const spots: (number[] | undefined)[] = [];
+    const itemsAt = (r: number, j: number) => (spots[r * SUBSTEPS + j] ??= lanes[r].items.map((it) => itemX(lanes[r], it, times[j])));
     const seen = new Set<number>();
     const next: number[] = [];
     for (const i of layer) {
@@ -543,17 +580,20 @@ export function route(
         if (!to) continue;
         if (to.slot >= 0) {
           if (gatorAt(lanes, to.slot, t)) continue;
-          const plan: (Dir | -1)[] = [a];
-          for (let p = i; nodes[p].prev >= 0; p = nodes[p].prev) plan.push(nodes[p].act);
-          return plan.reverse();
+          const plan = () => {
+            const out: (Dir | -1)[] = [a];
+            for (let p = i; nodes[p].prev >= 0; p = nodes[p].prev) out.push(nodes[p].act);
+            return out.reverse();
+          };
+          if (home(to.slot, plan)) return;
+          continue;
         }
         let nx = to.x;
         let dead = false;
-        const lane = lanes[to.row];
-        const drifts = lane.kind === 'river' && lane.speed !== 0;
+        const carry = drift[to.row];
         for (let j = 0; j < SUBSTEPS; j++) {
-          if (drifts) nx += travel(lane, times[j]) - travel(lane, j ? times[j - 1] : t);
-          if (hazard(lanes, to.row, nx, times[j])) {
+          if (carry) nx += carry[j];
+          if (hazard(lanes, to.row, nx, times[j], itemsAt(to.row, j))) {
             dead = true;
             break;
           }
@@ -569,7 +609,6 @@ export function route(
     layer = next;
     t = tt;
   }
-  return null;
 }
 
 export type HopResult = '' | 'move' | 'home' | 'win';
@@ -580,9 +619,17 @@ export function grant(s: State, r: Reward) {
   else s.freeze = Math.max(s.freeze, r === 'freeze' ? FREEZE_S : BIG_FREEZE_S);
 }
 
-/** Hop one cell in `dir` (if the hopper is alive and rested). Scores new rows and home slots; quick forward hops build a streak. */
+/** The queued hop, once the hopper has landed from the last one (-1: none, or not yet). */
+export const queuedHop = (s: State): Dir | -1 => (s.next !== -1 && s.cool <= 1e-6 && s.dead <= 0 && !s.done ? s.next : -1);
+
+/** Hop one cell in `dir` (if the hopper is alive; mid-hop, it's queued for the landing). Scores new rows and home slots; quick forward hops build a streak. */
 export function hop(s: State, dir: Dir): HopResult {
-  if (s.done || s.dead > 0 || s.cool > 1e-6) return '';
+  if (s.done || s.dead > 0) return '';
+  if (s.cool > 1e-6) {
+    s.next = dir;
+    return '';
+  }
+  s.next = -1;
   const to = hopTarget(s.lanes, s.filled, s.row, s.x, dir);
   if (!to) return '';
   s.cool = HOP_S;
@@ -669,6 +716,7 @@ export function step(s: State, dt: number): StepEvents {
   if (lane.kind === 'river' && lane.speed) s.x += travel(lane, s.clock) - travel(lane, before);
   if (hazard(s.lanes, s.row, s.x, s.clock)) {
     ev.died = true;
+    s.next = -1;
     endStreak(s, ev);
     if (s.shield) {
       // The shield takes it: back to the start, no heart lost.

@@ -16,6 +16,7 @@ import {
   hop,
   HOP_S,
   itemX,
+  queuedHop,
   RESPAWN_S,
   ROWS,
   SLOTS,
@@ -587,6 +588,9 @@ export const crossing: GameDef = {
           ctx.lives(s.lives, s.maxLives);
         }
         if (ev.respawned) from = { x: s.x, row: s.row };
+        // A tap that came mid-hop goes off now that the hopper has landed.
+        const queued = queuedHop(s);
+        if (queued !== -1) go(queued);
         if (secondsLeft() !== shown) status();
         if (ev.over && !ended) {
           ended = true;
