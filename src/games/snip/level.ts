@@ -46,14 +46,17 @@ const sprinklesFor = (d: Difficulty) => byLevel(d, [4, 5, 5, 6, 6]);
 export const puffsFor = (d: Difficulty) => byLevel(d, [3, 2, 2, 1, 1]);
 /** How close (to the solution path) a hazard must sit to be a threat. */
 const nearFor = (d: Difficulty) => byLevel(d, [80, 75, 65, 55, 45]);
-/** Scores for ★★ and ★★★: three stars take every star, most sprinkles, a chain power and the speed bonus. */
+/**
+ * Scores for ★★ and ★★★: two take two stars and a steady hand, or all of them slowly; three take every star,
+ * most sprinkles, a chain power and most of the speed bonus.
+ */
 export const starGoals = (d: Difficulty) =>
   byLevel<readonly [number, number]>(d, [
-    [260, 430],
-    [300, 440],
-    [340, 450],
-    [380, 480],
-    [410, 500],
+    [330, 510],
+    [340, 520],
+    [360, 522],
+    [380, 530],
+    [400, 535],
   ]);
 /** Twists that would only repeat their kind. */
 const CLASH: Partial<Record<TwistId, KindId>> = { gust: 'breeze', restless: 'pacer', saw: 'saws', zap: 'blink' };

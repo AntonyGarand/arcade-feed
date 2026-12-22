@@ -41,11 +41,14 @@ export const CHAIN_S = 1.6;
  * (the delivery counts double), then a feast (the critter's mouth grows).
  */
 export const CHAIN_TIERS = [3, 5, 8] as const;
-/** Quick-clear bonus: full within the plan's time plus a grace, then a few points less per second. */
-export const SPEED_PTS = 50;
-/** Seconds past the plan's time before the speed bonus starts to drain, and how fast it drains. */
-const graceFor = (d: Difficulty) => byLevel(d, [4, 3, 2.5, 2, 1.5]);
-const decayFor = (d: Difficulty) => byLevel(d, [4, 5, 6, 8, 10]);
+/**
+ * Quick-clear bonus, timed from the first cut (reading the level is free): full within the plan's time plus
+ * a grace, then draining. It's what tells a sure hand (★★★) from a hesitant one with every star (★★).
+ */
+export const SPEED_PTS = 100;
+/** Seconds past the plan's time before the speed bonus starts to drain, and points it loses per second. */
+const graceFor = (d: Difficulty) => byLevel(d, [1.7, 1.6, 1.6, 1.6, 1.6]);
+const decayFor = (d: Difficulty) => byLevel(d, [30, 32, 35, 38, 40]);
 
 /** The kinds of level Snip deals. */
 export const KINDS = [
@@ -213,7 +216,7 @@ export interface State {
   acc: number;
   phase: 'play' | 'won' | 'lost';
   why: '' | 'spike' | 'out';
-  /** The generator's solution, and the time (s) a quick clear takes. */
+  /** The generator's solution, and the time (s) a quick clear takes from the first cut. */
   plan: Action[];
   par: number;
   /** Speed bonus lost per second past `par`. */
@@ -279,7 +282,7 @@ export function build(l: Layout, chains: boolean): State {
     phase: 'play',
     why: '',
     plan: l.plan,
-    par: l.plan.reduce((t, a) => t + a.wait, 0) / FPS + graceFor(l.d),
+    par: l.plan.slice(1).reduce((t, a) => t + a.wait, 0) / FPS + graceFor(l.d),
     decay: decayFor(l.d),
     chains,
   };
@@ -451,7 +454,7 @@ export const catchR = (s: State) => CATCH * s.mouth * (s.power >= 3 ? FEAST : 1)
 /** The delivery's worth (double with a golden sweet). */
 const deliverPts = (s: State) => DELIVER_PTS * (s.power >= 2 ? 2 : 1);
 
-const speedBonus = (s: State) => clamp(Math.round(SPEED_PTS - s.decay * Math.max(0, s.time - s.par)), 0, SPEED_PTS);
+const speedBonus = (s: State) => clamp(Math.round(SPEED_PTS - s.decay * Math.max(0, s.clock - s.par)), 0, SPEED_PTS);
 
 /** Advance by `dt` seconds in fixed sub-steps (the same path at any frame rate). */
 export function step(s: State, dt: number): StepEvents {

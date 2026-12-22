@@ -140,8 +140,8 @@ export const snip: GameDef = {
     ],
     tips: [
       L(
-        `Each star is worth ${STAR_PTS} points, the delivery ${DELIVER_PTS}, and a quick clear up to ${SPEED_PTS} more.`,
-        `Chaque étoile vaut ${STAR_PTS} points, la livraison ${DELIVER_PTS}, et une réussite rapide jusqu’à ${SPEED_PTS} de plus.`,
+        `Each star is worth ${STAR_PTS} points, the delivery ${DELIVER_PTS}, and a quick clear, timed from your first cut, up to ${SPEED_PTS} more.`,
+        `Chaque étoile vaut ${STAR_PTS} points, la livraison ${DELIVER_PTS}, et une réussite rapide, comptée dès la première coupe, jusqu’à ${SPEED_PTS} de plus.`,
       ),
       L(
         `Sprinkles are worth ${SPRINKLE_PTS} points times the chain multiplier; a golden sweet doubles the delivery; if the sweet leaves the field, the level is lost.`,
@@ -157,9 +157,9 @@ export const snip: GameDef = {
       ),
     ],
   }),
-  // A clean run is worth 430–620: ★★★ asks for every star, most sprinkles, a chain power and speed.
+  // A clean run is worth 480–670: ★★★ asks for every star, most sprinkles, a chain power and speed.
   stars: starGoals,
-  par: (d) => byLevel(d, [8, 10, 12, 13, 14]),
+  par: (d) => byLevel(d, [5, 6, 7, 8, 9]),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     const [kindName, kindBlurb, short] = KIND_NAMES[s.kind]();
