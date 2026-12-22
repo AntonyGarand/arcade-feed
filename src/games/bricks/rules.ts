@@ -50,8 +50,10 @@ export const livesFor = (d: Difficulty) => byLevel(d, [3, 3, 3, 3, 3]);
 /** Seconds between two breaks before the streak ends. */
 const streakWindow = (d: Difficulty) => byLevel(d, [6, 6, 5, 4.5, 4]);
 /** Seconds to beat for the clear's time bonus, and the points per second under it. */
-export const parTime = (d: Difficulty) => 30 + brickCount(d) * 1.6;
+export const parTime = (d: Difficulty) => byLevel(d, [32, 34, 36, 42, 44]);
 export const TIME_PTS = 5;
+/** The combo (breaks without a paddle bounce) stops raising a brick's points here. */
+const COMBO_MAX = 12;
 
 /**
  * A brick's special trait: `bomb` blows up its neighbours, `gift` drops a power-up, `steel` never
@@ -154,6 +156,8 @@ export interface State {
   maxSpeed: number;
   /** Ball resting on the paddle, launching after `hold` seconds. */
   held: boolean;
+  /** Nothing moves (and no time runs) until the player's first input. */
+  waiting: boolean;
   hold: number;
   holdS: number;
   /** Launch angle of the resting ball (radians from straight up), rolled when it lands on the paddle. */
@@ -349,6 +353,7 @@ export function createLevel(d: Difficulty, rng: Rng, opts: LevelOptions = {}): S
     speed,
     maxSpeed: byLevel(d, [1.25, 1.3, 1.33, 1.36, 1.4]) * (twist === 'rush' ? 1.1 : 1),
     held: true,
+    waiting: true,
     hold: holdS,
     holdS,
     aim: rollAim(rng),
@@ -420,6 +425,7 @@ const rollAim = (rng: Rng) => (rng.next() - 0.5) * (Math.PI / 3);
 
 /** Launch the ball off the paddle now (tap or Space), at the angle rolled for it. */
 export function launch(s: State) {
+  s.waiting = false;
   if (!s.held) return;
   s.held = false;
   const a = s.aim;
@@ -484,6 +490,9 @@ export function step(s: State, dt: number): StepEvents {
     cleared: false,
     over: false,
   };
+  // The run starts with the player: a paddle left alone never plays the ball.
+  if (s.waiting && s.target == null && !s.dir) return ev;
+  s.waiting = false;
   s.t += dt;
   s.wide = Math.max(0, s.wide - dt);
   s.fire = Math.max(0, s.fire - dt);
@@ -643,13 +652,16 @@ function moveBall(s: State, ball: Ball, dt: number, ev: StepEvents): boolean {
 /** Points for clearing under the par time. */
 const timeBonus = (s: State) => Math.max(0, Math.round((parTime(s.d) - s.t) * TIME_PTS));
 
-/** Break brick `b` (already out of hits): score it, count the streak, drop its gift, set off its bomb. */
-function breakBrick(s: State, b: Brick, ev: StepEvents) {
+/**
+ * Break brick `b` (already out of hits): score it, count the streak, drop its gift, set off its bomb.
+ * Bricks `blown` up by a bomb pay at the combo so far without raising it.
+ */
+function breakBrick(s: State, b: Brick, ev: StepEvents, blown = false) {
   const i = s.bricks.indexOf(b);
   if (i < 0) return;
   s.bricks.splice(i, 1);
-  s.combo++;
-  s.score += 10 * s.combo;
+  if (!blown) s.combo++;
+  s.score += 10 * Math.min(COMBO_MAX, s.combo);
   s.streak++;
   s.streakLeft = s.window;
   if (s.kind === 'regrow') s.sprouts.push({ brick: b, at: s.t + regrowAfter(s.d) });
@@ -667,7 +679,7 @@ function breakBrick(s: State, b: Brick, ev: StepEvents) {
     ev.blasts.push({ x: cx, y: cy });
     for (const o of s.bricks.slice()) {
       if (o.trait === 'steel') continue;
-      if (Math.abs(o.x + o.w / 2 - cx) <= BRICK_W * 1.6 && Math.abs(o.y + o.h / 2 - cy) <= BRICK_H * 1.8) breakBrick(s, o, ev);
+      if (Math.abs(o.x + o.w / 2 - cx) <= BRICK_W * 1.6 && Math.abs(o.y + o.h / 2 - cy) <= BRICK_H * 1.8) breakBrick(s, o, ev, true);
     }
   }
 }

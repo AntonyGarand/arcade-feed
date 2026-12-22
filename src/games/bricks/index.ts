@@ -4,6 +4,7 @@ import { btn, leftRight } from '../../core/pad';
 import { byLevel, type GameDef } from '../../core/types';
 import { Arena } from '../../kits/arena/arena';
 import { comboPop, comboTier } from '../../kits/combo/combo';
+import { LeftRight } from '../../kits/gesture/gesture';
 import { haptic, sfx } from '../../kits/sound/sound';
 import {
   BALL_R,
@@ -47,7 +48,10 @@ export const bricks: GameDef = {
     ),
     steps: [
       L('Drag anywhere on the field to move the paddle.', 'Glissez n’importe où sur le terrain pour déplacer la raquette.'),
-      L('The ball launches by itself; tap to launch it sooner.', 'La balle part toute seule; touchez pour la lancer plus tôt.'),
+      L(
+        'The ball waits for your first move, then launches; tap to launch it right away.',
+        'La balle attend votre premier geste, puis part; touchez pour la lancer tout de suite.',
+      ),
       L(
         'Where the ball lands on the paddle sets its angle: the edges send it sideways.',
         'L’endroit où la balle touche la raquette donne son angle : les bords l’envoient de côté.',
@@ -80,17 +84,18 @@ export const bricks: GameDef = {
   // Measured on autopilot runs: ★★ about a typical clear, ★★★ a clean, fast, combo-heavy one.
   stars: (d) =>
     byLevel(d, [
-      [1000, 1250],
-      [1300, 1650],
-      [1800, 2450],
-      [2250, 3150],
-      [2750, 4200],
+      [800, 1050],
+      [1000, 1350],
+      [1300, 1950],
+      [1700, 2550],
+      [2050, 3300],
     ]),
-  par: (d) => Math.round(parTime(d)),
+  par: (d) => parTime(d),
   pad: () => ({ left: leftRight(), right: [btn(' ', 'launch', L('Launch', 'Lancer'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);
     ctx.variant(variantFor(s.kind, s.layout, s.twist));
+    const lr = new LeftRight();
     const arena = new Arena(ctx.root, W, H, () => draw());
     const fx = arena.fx;
     type Brick = (typeof s.bricks)[number];
@@ -114,6 +119,7 @@ export const bricks: GameDef = {
     const status = () =>
       ctx.status(
         [
+          s.waiting ? L('move or tap to launch', 'bougez ou touchez pour lancer') : '',
           P(left(s), ['brick left', 'bricks left'], ['brique restante', 'briques restantes']),
           s.streak > 1 ? L(`streak ${s.streak}`, `série ${s.streak}`) : '',
         ]
@@ -403,6 +409,7 @@ export const bricks: GameDef = {
         const b0 = s.balls[0];
         const vy = b0.vy;
         const held = s.held;
+        const waiting = s.waiting;
         const bx = b0.x;
         const ev = step(s, dt);
         const ball = s.balls[0];
@@ -457,7 +464,7 @@ export const bricks: GameDef = {
           fx.burst(Math.min(W - 10, Math.max(10, bx)), H - 4, c.bad, 12, 140, 3.5, 0.5, 'square', 300, -Math.PI / 2, Math.PI * 0.7);
           trailN = 0;
         }
-        if (ev.hit || ev.lostLife || combo !== s.combo || (streak && !s.streak)) status();
+        if (ev.hit || ev.lostLife || combo !== s.combo || (streak && !s.streak) || waiting !== s.waiting) status();
         if (!s.held && !ev.lostLife) {
           trail[trailAt * 2] = ball.x;
           trail[trailAt * 2 + 1] = ball.y;
@@ -480,11 +487,9 @@ export const bricks: GameDef = {
       },
       onKey(e) {
         const k = e.key.toLowerCase();
-        const dir = k === 'arrowleft' || k === 'a' ? -1 : k === 'arrowright' || k === 'd' ? 1 : 0;
-        if (dir) {
+        if (lr.key(e)) {
           s.target = null;
-          if (e.type === 'keydown') s.dir = dir;
-          else if (s.dir === dir) s.dir = 0;
+          s.dir = lr.dir;
           return true;
         }
         if (k === ' ' && e.type === 'keydown') {

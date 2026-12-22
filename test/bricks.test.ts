@@ -93,6 +93,23 @@ describe('bricks rules', () => {
     expect(seen.size).toBe(TWISTS.length);
   });
 
+  it('waits for the first input: a level left alone never plays itself', () => {
+    for (const d of LEVELS)
+      for (let seed = 1; seed <= 10; seed++) {
+        const s = createLevel(d, new Rng(seed));
+        for (let i = 0; i < 600; i++) step(s, DT);
+        expect([s.held, s.t, s.score, s.lives], `${d}/${seed}`).toEqual([true, 0, 0, livesFor(d)]);
+      }
+    // Moving the paddle starts the run; the ball then leaves by itself.
+    for (const move of [(s: State) => (s.dir = 1), (s: State) => (s.target = 40)]) {
+      const s = createLevel(1, new Rng(1));
+      move(s);
+      for (let i = 0; i < 300 && s.held; i++) step(s, DT);
+      expect(s.held).toBe(false);
+      expect(s.t).toBeGreaterThan(0);
+    }
+  });
+
   it('rests the ball on the paddle, then launches it upwards', () => {
     const s = createLevel(1, new Rng(3));
     step(s, DT);
