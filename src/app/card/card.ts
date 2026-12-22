@@ -71,6 +71,8 @@ export class Card {
   private head!: HTMLElement;
   private stage!: HTMLElement;
   private gate!: HTMLElement;
+  /** What the gate shows, so it isn't rebuilt for nothing. */
+  private showing = '';
   private foot!: HTMLElement;
   private statusEl!: HTMLElement;
   private levelEl!: HTMLElement;
@@ -353,6 +355,9 @@ export class Card {
     this.fit();
     this.inst.draw?.();
     this.syncGate();
+    // First visit: the header, pad and gate were measured in the fallback font.
+    const fonts = document.fonts as FontFaceSet | undefined;
+    if (fonts?.status === 'loading') void fonts.ready.then(() => gen === this.gen && this.fit());
   }
 
   /** Start or resume the run (the gate's tap, Space or Enter). */
@@ -391,19 +396,18 @@ export class Card {
     this.gate.hidden = !show;
     this.pad?.el.classList.toggle('idle', !live);
     if (this.root) this.root.inert = !live;
-    if (show) {
-      this.gate.replaceChildren(this.phase === 'ready' ? this.readyGate() : pauseGate(this.score));
-      fitGate(this.gate);
-    }
-    if (!live) this.opts.onQuiet?.();
-  }
-
-  private readyGate() {
-    const { def, level, variant } = this;
+    // Scrolling syncs the gate several times: only rebuild it for something new to show.
+    const { def, level, variant, score } = this;
     const { fixed } = this.opts;
     // On a fixed level, the score that matters is the one on that very level.
     const best = fixed ? seedHistory(def.id, level, this.seed).best : stats(def.id).best[level];
-    return readyGate({ def, level, variant, best, fixed });
+    const showing = !show ? '' : this.phase === 'ready' ? `${this.gen} ready ${best}` : `${this.gen} paused ${score}`;
+    if (show && showing !== this.showing) {
+      this.gate.replaceChildren(this.phase === 'ready' ? readyGate({ def, level, variant, best, fixed }) : pauseGate(score));
+      fitGate(this.gate);
+    }
+    this.showing = showing;
+    if (!live) this.opts.onQuiet?.();
   }
 
   setActive(on: boolean) {

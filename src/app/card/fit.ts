@@ -45,12 +45,21 @@ export function fitBoard(stage: HTMLElement) {
 /** Ways to shorten the gate's card, tried in order until it fits the stage (styles/arcade.css). */
 const GATE_STEPS = ['snug', 'no-art', 'bare'];
 
+/** Heights a gate card was last fitted at: the feed asks often, and measuring each step costs a layout. */
+const fitted = new WeakMap<Element, string>();
+const heights = (gate: HTMLElement, card: HTMLElement) => `${gate.clientHeight} ${card.offsetHeight}`;
+
 /** Trim the start / pause gate until its card fits: the name, the kind of level and Play always show. */
 export function fitGate(gate: HTMLElement) {
+  const content = gate.firstElementChild as HTMLElement | null;
+  if (!content || !gate.clientHeight || fitted.get(content) === heights(gate, content)) return;
+  trimGate(gate, content);
+  fitted.set(content, heights(gate, content));
+}
+
+function trimGate(gate: HTMLElement, card: HTMLElement) {
   gate.classList.remove(...GATE_STEPS);
   const room = gate.clientHeight - 20; // its padding and the card's shadow
-  const card = gate.firstElementChild as HTMLElement | null;
-  if (!card || room <= 0) return;
   for (const step of GATE_STEPS) {
     // offsetHeight ignores the card's entrance animation.
     if (card.offsetHeight <= room) return;
