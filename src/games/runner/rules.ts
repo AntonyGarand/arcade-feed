@@ -55,7 +55,7 @@ export const BUFFER_S = 0.1;
  * Close calls: a jump over a crate or a pit taken off this near its edge (seconds of running) pays up to
  * `CLOSE_POINTS`, so a perfect run can still be bettered. Early, safe jumps pay nothing.
  */
-export const CLOSE_S = 0.13;
+const CLOSE_S = 0.13;
 export const CLOSE_POINTS = 10;
 
 export const COIN_POINTS = 10;

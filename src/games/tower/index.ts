@@ -22,7 +22,6 @@ import {
   PERFECT_POINTS,
   POWER_FLOORS,
   REGROW_EVERY,
-  speedFor,
   step,
   STREAK_TIERS,
   tolerance,
@@ -94,7 +93,7 @@ export const tower: GameDef = {
     const n = goalFor(d);
     return [n * byLevel(d, [26, 24, 22, 20, 18]), n * byLevel(d, [48, 50, 51, 46, 42])];
   },
-  par: (d) => Math.round(goalFor(d) * (W / speedFor(d)) * 0.9 + 8),
+  par: (d) => byLevel(d, [16, 20, 22, 25, 28]),
   pad: () => ({ right: [btn(' ', 'drop', L('Drop', 'Lâcher'))] }),
   create(ctx) {
     const s = createLevel(ctx.difficulty, ctx.rng);

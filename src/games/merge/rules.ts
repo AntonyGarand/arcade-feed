@@ -99,7 +99,7 @@ const dropMax = (d: Difficulty) => byLevel(d, [2, 2, 3, 3, 3]);
  * Pieces in the crate: make the target before it runs out. Tight enough that where you drop matters
  * (random drops waste space and fruit), with room for a few mistakes.
  */
-export const dropBudget = (d: Difficulty) => byLevel(d, [22, 20, 26, 22, 32]);
+const dropBudget = (d: Difficulty) => byLevel(d, [22, 20, 26, 22, 32]);
 /** A few more pieces where some are no use (rocks, bombs) or bounce off (pegs). */
 const BUDGET_BY_KIND: Partial<Record<KindId, number>> = { rocks: 3, bombs: 3, pegs: 3 };
 /** Rush levels: seconds to make the target. */
