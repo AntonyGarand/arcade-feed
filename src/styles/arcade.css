@@ -393,6 +393,7 @@
 }
 .pad-group {
   display: flex;
+  flex: none; /* never squeezed: PadView.fit measures the groups, then picks one of the narrower forms below */
   align-items: center;
   gap: 8px;
 }
@@ -464,6 +465,24 @@
   stroke-width: 2.8;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+.pad.tight {
+  gap: 8px;
+}
+.pad.tight .pad-group:not(.dpad) {
+  gap: 6px;
+}
+.pad.tight .pad-btn {
+  min-width: 46px;
+  padding: 0 8px;
+  gap: 4px;
+}
+.pad.tight .pad-btn.icon-only {
+  padding: 0;
+}
+.pad.icons-side .pad-btn:not(.pad-group.right .pad-btn:last-child) span,
+.pad.icons-main .pad-btn span {
+  display: none;
 }
 :root[data-style='soft'] .pad-btn {
   box-shadow: 0 3px 8px var(--drop);
