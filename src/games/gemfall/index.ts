@@ -221,7 +221,7 @@ export const gemfall: GameDef = {
       } else if (!res.booms.length) sfx('hit', { vol: 0.6 });
       if (ev.tier) comboTier(fx, ev.tier, c.accent, REWARD_NAMES[ev.rewards[0]]());
       else if (ev.rewards.includes('wild')) {
-        fx.banner(L('Cascade!', 'Cascade!'), c.accent, REWARD_NAMES.wild(), 1.2);
+        fx.strip(L('Cascade!', 'Cascade!'), c.accent, REWARD_NAMES.wild(), 1.2);
         sfx('power', { pitch: 2 });
       }
       if (ev.rose) {

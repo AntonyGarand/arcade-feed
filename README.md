@@ -92,7 +92,7 @@ Tie-break: if every animation were instant and the player took an hour per move,
 | Stack & drop | Gem Fall (`gemfall`)              | drop sticks of three gems to line up colours and clear a number before overflow  |
 | Think        | Mines (`mines`)                   | open every safe cell of a no-guess mine field against the clock                  |
 | Think        | Memory (`memory`)                 | tap back the tiles that flashed, round after round, before the clock runs out    |
-| Think        | Echo (`echo`)                     | repeat a growing sequence of pads for a number of rounds                         |
+| Think        | Copycat (`echo`)                  | repeat a growing sequence of pads for a number of rounds                         |
 | Think        | Dig (`dig`)                       | dig tunnels to lead a share of the water into the pipe, avoiding rock and sludge |
 | Think        | Pipeline (`pipeline`)             | lay pipes so the flow passes enough of them before it spills                     |
 | Think        | Bastion (`bastion`)               | build and upgrade towers to hold the keep through every wave of creeps           |

@@ -1,4 +1,5 @@
 import { getProfile } from '../../core/store';
+import { needsResume } from '../../kits/sound/sound';
 
 /**
  * Beat's little band, synthesised with Web Audio (no files): a plucked lead for the notes you hit, a
@@ -37,7 +38,7 @@ function audio(): AudioContext | null {
       data[i] = r / 0x8000 - 1;
     }
   }
-  if (ac.state === 'suspended') void ac.resume();
+  if (needsResume(ac.state)) ac.resume().catch(() => {});
   return ac.state === 'running' ? ac : null;
 }
 

@@ -49,7 +49,7 @@ const TAP_S = 0.22;
 export const echo: GameDef = {
   id: 'echo',
   get name() {
-    return L('Echo', 'Écho');
+    return L('Copycat', 'À répéter');
   },
   get rules() {
     return L('Watch the pads light up, then repeat the sequence.', 'Regardez les pastilles s’allumer, puis répétez la suite.');
