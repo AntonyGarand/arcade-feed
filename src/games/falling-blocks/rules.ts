@@ -64,12 +64,12 @@ const lockFor = (d: Difficulty) => byLevel(d, [0.5, 0.5, 0.45, 0.4, 0.34]);
 const resetsFor = (d: Difficulty) => byLevel(d, [15, 15, 12, 10, 8]);
 /** Points for clearing 1 to 5 lines at once (only a five-cell bar can clear five). */
 export const LINE_POINTS = [0, 100, 300, 500, 800, 1100] as const;
-/** Dig levels: points per second left on the clock when the last rubble goes. */
-export const DIG_POINTS = 40;
 /** Dig levels: seconds to dig out `rows` rows of rubble. */
-export const digClockFor = (d: Difficulty, rows: number) => 30 + rows * byLevel(d, [14, 12, 10, 9, 8]);
+export const digClockFor = (d: Difficulty, rows: number) => 30 + rows * byLevel(d, [20, 19, 18, 16, 15]);
 
 export const goalFor = (d: Difficulty) => byLevel(d, [6, 10, 14, 17, 20]);
+/** Dig levels: points for digging out with the whole clock left (the time left pays its share of them). */
+export const digBonusFor = (d: Difficulty) => goalFor(d) * byLevel(d, [210, 210, 250, 260, 260]);
 export const garbageFor = (d: Difficulty) => byLevel(d, [2, 5, 7, 9, 10]);
 /** Seconds per row of fall. */
 export const gravityFor = (d: Difficulty) => byLevel(d, [0.8, 0.55, 0.38, 0.24, 0.15]);
@@ -135,9 +135,10 @@ export interface State {
   lines: number;
   /** Lines to clear, or (dig levels) rows of rubble at the start. */
   goal: number;
-  /** Dig levels: cleared when no rubble is left, lost when the `clock` (seconds left) runs out first. */
+  /** Dig levels: cleared when no rubble is left, lost when the `clock` (seconds left of `clock0`) runs out first. */
   dig: boolean;
   clock: number;
+  clock0: number;
   score: number;
   gravity: number;
   fall: number;
@@ -283,7 +284,7 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, opts: Leve
   } else {
     // Rising rubble and sieges start lower: more comes up. Dig levels start deeper.
     const base = garbageFor(d);
-    const rows = kind === 'rising' || kind === 'siege' ? Math.max(1, base - 3) : base;
+    const rows = kind === 'rising' || kind === 'siege' ? Math.max(1, base - 3) : kind === 'dig' ? base + byLevel(d, [3, 1, 1, 0, 0]) : base;
     rubble(grid, rng, d, kind, rows + deep);
   }
   const dig = kind === 'dig' || kind === 'pack';
@@ -300,6 +301,7 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, opts: Leve
     goal: goalFor(d),
     dig,
     clock: 0,
+    clock0: 0,
     score: 0,
     // Speed-up starts slower and gets faster with every line.
     gravity: gravityFor(d) * (kind === 'speed' ? 1.5 : 1) * (fast ? 0.7 : 1),
@@ -324,7 +326,7 @@ export function createLevel(d: Difficulty, rng: Rng, kindId?: KindId, opts: Leve
   // Dig goals count the rubble rows.
   if (dig) {
     s.goal = rubbleLeft(s);
-    s.clock = digClockFor(d, s.goal);
+    s.clock = s.clock0 = digClockFor(d, s.goal);
   }
   spawn(s);
   return s;
@@ -389,6 +391,8 @@ export interface StepEvents {
   rose: boolean;
   /** Dig levels: the bonus for the seconds left on the clock. */
   bonus: number;
+  /** Points for the rows cleared and blasted. */
+  pts: number;
   won: boolean;
   over: boolean;
 }
@@ -402,6 +406,7 @@ const none = (): StepEvents => ({
   reward: null,
   rose: false,
   bonus: 0,
+  pts: 0,
   won: false,
   over: false,
 });
@@ -456,15 +461,19 @@ function lockPiece(s: State): StepEvents {
   for (const r of ev.cleared) blast.delete(r);
   ev.blasted = [...blast].sort((a, b) => a - b);
   const gone = new Set([...ev.cleared, ...ev.blasted]);
+  const before = rubbleLeft(s);
   if (gone.size) {
     const keep = s.grid.filter((_, i) => !gone.has(Math.floor(i / COLS)));
     s.grid = [...Array<number>(gone.size * COLS).fill(-1), ...keep];
   }
   s.lines += gone.size;
-  s.score += LINE_POINTS[Math.min(5, ev.cleared.length)] + ev.blasted.length * BLAST_POINTS;
+  // Dig levels pay for rubble only (and the time left), so that stacking other lines never beats digging.
+  if (!s.dig || rubbleLeft(s) < before) {
+    ev.pts = LINE_POINTS[Math.min(5, ev.cleared.length)] + ev.blasted.length * BLAST_POINTS + COMBO_POINTS * s.clears;
+    s.score += ev.pts;
+  }
   // Combo: lines from locks that clear one after the other.
   if (gone.size) {
-    s.score += COMBO_POINTS * s.clears;
     s.clears++;
     s.combo += gone.size;
     if (s.tier < COMBO_TIERS.length && s.combo >= COMBO_TIERS[s.tier]) {
@@ -480,7 +489,7 @@ function lockPiece(s: State): StepEvents {
   if (s.dig ? rubbleLeft(s) === 0 : s.lines >= s.goal) {
     ev.won = true;
     if (s.dig) {
-      ev.bonus = Math.ceil(Math.max(0, s.clock)) * DIG_POINTS;
+      ev.bonus = Math.round((Math.max(0, s.clock) / s.clock0) * digBonusFor(s.d));
       s.score += ev.bonus;
     }
   } else if (above) ev.over = true;
@@ -494,21 +503,21 @@ function lockPiece(s: State): StepEvents {
   return ev;
 }
 
-/** One row down (soft drop): a point per row. Locks if it can't. */
+/** One row down (soft drop): a point per row (none on dig levels, where time pays). Locks if it can't. */
 export function softDrop(s: State): StepEvents {
   if (move0(s, 1)) {
-    s.score += 1;
+    if (!s.dig) s.score += 1;
     s.fall = 0;
     return none();
   }
   return lockPiece(s);
 }
 
-/** Straight down and lock: two points per row. */
+/** Straight down and lock: two points per row (none on dig levels). */
 export function hardDrop(s: State): StepEvents {
   const n = dropDistance(s);
   s.piece = { ...s.piece, y: s.piece.y + n };
-  s.score += 2 * n;
+  if (!s.dig) s.score += 2 * n;
   return lockPiece(s);
 }
 

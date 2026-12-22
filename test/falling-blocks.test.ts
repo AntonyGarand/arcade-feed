@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { _setLocaleForTests } from '../src/core/i18n';
 import { Rng } from '../src/core/rng';
-import { LEVELS, type Difficulty } from '../src/core/types';
+import { LEVELS, starsFor, type Difficulty } from '../src/core/types';
 import { kindsAt } from '../src/core/variety';
 import { fallingBlocks } from '../src/games/falling-blocks';
 import { PACK, packAt } from '../src/games/falling-blocks/pack';
@@ -10,6 +10,7 @@ import {
   BOMB_PIECE,
   COLS,
   createLevel,
+  digBonusFor,
   digClockFor,
   dropDistance,
   fits,
@@ -258,7 +259,30 @@ describe('falling blocks rules', () => {
     expect(ev.won).toBe(true);
     expect(ev.bonus).toBeGreaterThan(0);
     expect(progress(s)).toBe(s.goal);
-    expect(s.score).toBeGreaterThan(score + ev.bonus);
+    expect(s.score).toBe(score + ev.bonus + ev.pts);
+  });
+
+  it('dig stars follow the clock: quick digs take three, last-second ones one, and stacking pays nothing', () => {
+    for (const d of LEVELS) {
+      const end = (left: number) => {
+        const s = createLevel(d, new Rng(4), 'dig', { twist: null });
+        // The rubble pays its rows one by one; the last one falls with `left` of the clock to go.
+        s.score = (s.goal - 1) * 100;
+        s.grid.fill(-1);
+        for (let c = 1; c < COLS; c++) s.grid[(ROWS - 1) * COLS + c] = GARBAGE;
+        s.piece = { k: 0, rot: 1, x: -2, y: 0 };
+        s.clock = s.clock0 * left;
+        const ev = hardDrop(s);
+        expect(ev.bonus).toBeLessThanOrEqual(digBonusFor(d));
+        return starsFor(fallingBlocks, d, ev.won, s.score);
+      };
+      expect([end(0.01), end(0.95)], `level ${d}`).toEqual([1, 3]);
+      const s = createLevel(d, new Rng(4), 'dig', { twist: null });
+      hardDrop(s);
+      expect(s.score, `level ${d}`).toBe(0);
+    }
+    // Hand-made boards at Easy and Medium leave about twenty seconds a row.
+    for (const d of [1, 2] as const) expect(digClockFor(d, 6)).toBeGreaterThanOrEqual(140);
   });
 
   it('loses a dig level when the clock runs out', () => {
@@ -283,8 +307,9 @@ describe('falling blocks rules', () => {
   it('snakes a dig level’s holes down a winding channel', () => {
     const s = createLevel(2, new Rng(9), 'dig');
     const first = (r: number) => [...Array(COLS).keys()].find((c) => s.grid[r * COLS + c] < 0)!;
-    for (let r = ROWS - garbageFor(2) + 1; r < ROWS; r++) expect(Math.abs(first(r) - first(r - 1))).toBeLessThanOrEqual(COLS);
-    expect(rubbleLeft(s)).toBe(garbageFor(2));
+    for (let r = ROWS - s.goal + 1; r < ROWS; r++) expect(Math.abs(first(r) - first(r - 1))).toBeLessThanOrEqual(COLS);
+    // A row more than the other kinds' rubble (three more at Easy, where two rows were gone in a blink).
+    expect(rubbleLeft(s)).toBe(garbageFor(2) + 1);
   });
 
   it('a bomb in a cleared row blows up the rows next to it', () => {

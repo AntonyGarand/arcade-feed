@@ -15,7 +15,7 @@ import {
   COLS,
   COMBO_TIERS,
   createLevel,
-  DIG_POINTS,
+  digBonusFor,
   dropDistance,
   GARBAGE,
   goalFor,
@@ -139,8 +139,8 @@ export const fallingBlocks: GameDef = {
       ),
       L('Dropping a block early earns 2 points per row.', 'Lâcher un bloc tôt rapporte 2 points par rangée.'),
       L(
-        `Digging out early earns ${DIG_POINTS} points per second left.`,
-        `Finir l’excavation tôt rapporte ${DIG_POINTS} points par seconde restante.`,
+        `Digging out pays for rubble rows and time only: up to ${digBonusFor(1)} points on Easy, ${digBonusFor(5)} on Master.`,
+        `L’excavation ne paie que les débris et le temps restant : jusqu’à ${digBonusFor(1)} points en Facile, ${digBonusFor(5)} en Maître.`,
       ),
       L(
         `Clear lines with block after block for a combo: ${COMBO_TIERS[0]} lines slow the fall, ${COMBO_TIERS[1]} bring a bomb block, ${COMBO_TIERS[2]} two of them. Bombs blast ${BLAST_POINTS} points a row.`,
@@ -148,8 +148,8 @@ export const fallingBlocks: GameDef = {
       ),
     ],
   }),
-  stars: (d) => [goalFor(d) * byLevel(d, [115, 125, 135, 145, 150]) + 400, goalFor(d) * byLevel(d, [165, 185, 200, 215, 225]) + 700],
-  par: (d) => goalFor(d) * 7 + 20,
+  stars: (d) => [goalFor(d) * byLevel(d, [115, 125, 135, 145, 150]) + 400, goalFor(d) * byLevel(d, [145, 178, 186, 191, 195]) + 700],
+  par: (d) => goalFor(d) * 5 + 20,
   pad: () => ({
     left: [
       btn('ArrowLeft', 'left', L('Left', 'Gauche'), true),
@@ -254,14 +254,14 @@ export const fallingBlocks: GameDef = {
           lockCells = [];
           const n = ev.cleared.length;
           const my = FY + (clearRows.reduce((a, r) => a + r, 0) / clearRows.length + 0.5) * CELL;
-          const pts = LINE_POINTS[Math.min(4, n)] + ev.blasted.length * BLAST_POINTS;
-          fx.text(
-            FX + (COLS * CELL) / 2,
-            my,
-            `+${pts}`,
-            n > 1 || ev.blasted.length ? c.accent : c.fg,
-            13 + Math.min(4, clearRows.length) * 2,
-          );
+          if (ev.pts)
+            fx.text(
+              FX + (COLS * CELL) / 2,
+              my,
+              `+${ev.pts}`,
+              n > 1 || ev.blasted.length ? c.accent : c.fg,
+              13 + Math.min(4, clearRows.length) * 2,
+            );
           if (s.clears >= 2) comboPop(fx, FX + COLS * CELL - 18, my - 4, s.clears, c.accent);
           if (n > 1) {
             const word = ['', '', L('Double!', 'Double!'), L('Triple!', 'Triple!'), L('Quadruple!', 'Quadruple!')][Math.min(4, n)];
