@@ -1,6 +1,6 @@
 // Anonymous gameplay events -> https://t.garand.dev -> SigNoz (service arcade-feed).
 // Only random ids and game metrics: never the profile name.
-// Players can turn this off in Settings. The same key also stops the Plausible pageviews in index.html.
+// Players can turn this off in Settings. The same key also stops Google Analytics in index.html.
 import { locale } from './i18n';
 import { createTelemetry } from './telemetry';
 
